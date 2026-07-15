@@ -1,0 +1,49 @@
+{
+  // Bind the gateway on all interfaces. The default (127.0.0.1) is only
+  // reachable inside the container, so the published port would be dead.
+  "gateway": {
+    "host": "0.0.0.0",
+    "port": 18789
+  },
+
+  // Local llama-server, spoken to over the OpenAI-compatible HTTP surface.
+  // api_key must be non-empty or InitProviders skips the provider entirely;
+  // llama-server itself ignores it.
+  "providers": {
+    "llama": {
+      "kind": "openai-compatible",
+      "base_url": "http://llama-server:8080/v1",
+      "api_key": "sk-local"
+    }
+  },
+
+  "agents": {
+    "list": [
+      {
+        "id": "default",
+        "name": "VideoAgent",
+        "model": "llama/local-model",
+        "workspace": "/home/goclaw/.goclaw/workspace-default",
+        "maxTurns": 6,
+        "tools": {
+          "allow": ["bash"]
+        }
+      }
+    ]
+  },
+
+  // Two-layer safety gate: the bash tool is exposed, but in allowlist mode only
+  // the transcription wrapper can run (matched by basename), and shell
+  // metacharacters ($(), backticks, <(), ${}) are rejected.
+  "security": {
+    "execApprovals": {
+      "level": "allowlist",
+      "allowlist": ["transcribe_and_store.sh"]
+    }
+  },
+
+  // BM25 keyword search over ~/.goclaw/memory/entries/*.md, injected per turn.
+  "memory": {
+    "enabled": true
+  }
+}

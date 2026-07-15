@@ -1,0 +1,96 @@
+diff --git a/internal/memory/watch.go b/internal/memory/watch.go
+new file mode 100644
+index 0000000..74b078c
+--- /dev/null
++++ b/internal/memory/watch.go
+@@ -0,0 +1,59 @@
++package memory
++
++import (
++	"log/slog"
++	"path/filepath"
++	"time"
++
++	"github.com/fsnotify/fsnotify"
++)
++
++// StartWatch watches the memory entries directory and rebuilds the in-memory
++// BM25 index whenever files change on disk. Without this, entries written
++// directly to entries/ by an external tool (e.g. the transcription wrapper)
++// are only indexed at process startup and stay invisible to Search until a
++// restart. Mirrors the debounce pattern used by the config watcher.
++func (m *Manager) StartWatch() error {
++	entriesDir := filepath.Join(m.baseDir, "entries")
++
++	fw, err := fsnotify.NewWatcher()
++	if err != nil {
++		return err
++	}
++	if err := fw.Add(entriesDir); err != nil {
++		fw.Close()
++		return err
++	}
++
++	go func() {
++		var debounce *time.Timer
++		for {
++			select {
++			case event, ok := <-fw.Events:
++				if !ok {
++					return
++				}
++				if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) != 0 {
++					if debounce != nil {
++						debounce.Stop()
++					}
++					debounce = time.AfterFunc(500*time.Millisecond, func() {
++						if err := m.Load(); err != nil {
++							slog.Error("memory reload failed", "error", err)
++							return
++						}
++						slog.Info("memory reloaded after disk change")
++					})
++				}
++			case err, ok := <-fw.Errors:
++				if !ok {
++					return
++				}
++				slog.Error("memory watcher error", "error", err)
++			}
++		}
++	}()
++
++	slog.Info("memory watcher started", "dir", entriesDir)
++	return nil
++}
+diff --git a/internal/startup/startup.go b/internal/startup/startup.go
+index f5c0c55..26a4ec2 100644
+--- a/internal/startup/startup.go
++++ b/internal/startup/startup.go
+@@ -225,6 +225,9 @@ func StartGateway(configPath, version string, opts ...Options) (*Result, error)
+ 		if err := memMgr.Load(); err != nil {
+ 			slog.Warn("failed to load memory", "error", err)
+ 		}
++		if err := memMgr.StartWatch(); err != nil {
++			slog.Warn("failed to start memory watcher", "error", err)
++		}
+ 	}
+ 
+ 	// Init Cortex knowledge graph
+diff --git a/internal/tools/bash.go b/internal/tools/bash.go
+index 82bea10..eeeb8a7 100644
+--- a/internal/tools/bash.go
++++ b/internal/tools/bash.go
+@@ -12,7 +12,11 @@ import (
+ 	"time"
+ )
+ 
+-const defaultBashTimeout = 120 * time.Second
++// Raised from the upstream 120s: this deployment's only allowlisted command is
++// a video-transcription wrapper whose Whisper-on-CPU fallback can run for
++// several minutes. A tight timeout would orphan the tool_use (no tool_result)
++// and corrupt the session. The model can still pass a smaller per-call timeout.
++const defaultBashTimeout = 3600 * time.Second
+ 
+ // ExecPolicy controls which commands the bash tool is allowed to execute.
+ type ExecPolicy struct {

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The ONLY exec-allowlisted command. The model calls:
+#     transcribe_and_store.sh "<youtube-url>"
+#
+# Everything here is deterministic. The only model-influenced value is the URL
+# argument, which is validated and canonicalized to a bare watch URL before use.
+# The bounded, model-generated part (summary + tags) is produced by a separate
+# helper and schema-validated before anything is written.
+set -euo pipefail
+
+TOOLS_DIR="${TOOLS_DIR:-/tools}"
+MEM_DIR="${MEM_DIR:-/home/goclaw/.goclaw/memory/entries}"
+
+URL_RAW="${1:-}"
+if [[ -z "$URL_RAW" ]]; then
+  echo "ERROR: no URL provided" >&2
+  exit 2
+fi
+
+# --- validate + canonicalize: pull an 11-char video id out of common forms ---
+VID=""
+if [[ "$URL_RAW" =~ (v=|/shorts/|youtu\.be/)([A-Za-z0-9_-]{11}) ]]; then
+  VID="${BASH_REMATCH[2]}"
+elif [[ "$URL_RAW" =~ ^[A-Za-z0-9_-]{11}$ ]]; then
+  VID="$URL_RAW"
+fi
+if [[ -z "$VID" ]]; then
+  echo "ERROR: could not parse a YouTube video id from: $URL_RAW" >&2
+  exit 3
+fi
+URL="https://www.youtube.com/watch?v=${VID}"
+
+# --- 1. DETERMINISTIC: transcript + metadata from the media-worker ----------
+if ! RESP="$("$TOOLS_DIR/_acquire_and_meta.sh" "$URL")"; then
+  echo "ERROR: transcription service failed for $URL" >&2
+  exit 4
+fi
+META="$(printf '%s' "$RESP" | jq -c '.metadata')"
+RAW="$(printf '%s' "$RESP" | jq -r '.transcript')"
+SOURCE="$(printf '%s' "$RESP" | jq -r '.source')"
+if [[ -z "$RAW" || "$RAW" == "null" ]]; then
+  echo "ERROR: empty transcript for $URL" >&2
+  exit 5
+fi
+
+# --- 2. VARIABLE but VALIDATED: {summary, tags} (never blocks ingest) -------
+GEN="$("$TOOLS_DIR/_model_metadata.sh" "$RAW" 2>/dev/null || true)"
+if ! printf '%s' "$GEN" | jq -e '.summary and (.tags | type == "array")' >/dev/null 2>&1; then
+  GEN="$("$TOOLS_DIR/_model_metadata.sh" "$RAW" 2>/dev/null || true)"   # one retry
+  if ! printf '%s' "$GEN" | jq -e '.summary and (.tags | type == "array")' >/dev/null 2>&1; then
+    GEN='{"summary":"","tags":[]}'   # enrichment failed; store transcript anyway
+  fi
+fi
+
+# --- 3. DETERMINISTIC: chunk + write one memory entry per chunk -------------
+COUNT="$("$TOOLS_DIR/_write_memory_entries.sh" "$META" "$GEN" "$RAW" "$SOURCE" "$MEM_DIR")"
+
+TITLE="$(printf '%s' "$META" | jq -r '.title // "unknown"')"
+echo "Ingested \"$TITLE\" (id=${VID}, source=${SOURCE}) — wrote ${COUNT} memory chunk(s). You can now ask questions about it."

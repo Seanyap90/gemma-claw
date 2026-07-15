@@ -1,0 +1,84 @@
+name: gemma-openclaw
+
+networks:
+  agentnet:
+    driver: bridge
+
+volumes:
+  goclaw-memory:      # persistent transcript chunks (BM25-searched)
+  goclaw-sessions:    # chat session JSONL
+  whisper-models:     # cached ggml-<model>.bin
+  media-spool:        # scratch audio/subtitles
+
+services:
+  # ── GPU-owning model server ────────────────────────────────────────────
+  llama-server:
+    build:
+      context: ./llama          # built from source vs CUDA 12.1 (driver 566.14 can't run the :server-cuda image, which needs CUDA >= 12.8)
+    image: gemma-openclaw-llama-server:latest
+    container_name: llama-server
+    networks: [agentnet]
+    ports:
+      - "8080:8080"          # host-side, for curl debugging only
+    volumes:
+      - ${MODEL_DIR}:/models:ro
+      - ./llama/templates:/templates:ro
+    command: >
+      -m /models/${LLAMA_MODEL}
+      --alias local-model
+      -ngl ${LLAMA_N_GPU_LAYERS}
+      -c ${LLAMA_CTX_SIZE}
+      --temp ${LLAMA_TEMP}
+      --jinja
+      --host 0.0.0.0
+      --port 8080
+    gpus: all
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+
+  # ── CPU-only transcription worker (yt-dlp + whisper.cpp) ────────────────
+  media-worker:
+    build: ./media-worker
+    container_name: media-worker
+    networks: [agentnet]
+    environment:
+      - WHISPER_MODEL=${WHISPER_MODEL}
+    volumes:
+      - whisper-models:/models
+      - media-spool:/spool
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ── Harness + web chat + BM25 memory ────────────────────────────────────
+  goclaw:
+    build:
+      context: ./goclaw
+    container_name: goclaw
+    networks: [agentnet]
+    depends_on:
+      - llama-server       # service_started: goclaw calls the model lazily at chat time
+      - media-worker
+    ports:
+      - "${GOCLAW_PORT}:18789"    # -> http://localhost:18789/chat
+    environment:
+      - LLAMA_URL=http://llama-server:8080
+      - LLAMA_MODEL_NAME=local-model
+      - MEDIA_URL=http://media-worker:9000
+      - MEM_DIR=/home/goclaw/.goclaw/memory/entries
+      - TOOLS_DIR=/tools
+    volumes:
+      - ./goclaw/goclaw.json5:/home/goclaw/.goclaw/goclaw.json5:ro
+      - ./goclaw/workspace-default:/home/goclaw/.goclaw/workspace-default:ro
+      - goclaw-memory:/home/goclaw/.goclaw/memory
+      - goclaw-sessions:/home/goclaw/.goclaw/sessions
+    restart: unless-stopped
