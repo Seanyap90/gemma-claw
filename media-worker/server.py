@@ -260,12 +260,18 @@ def _extract_frames(video, workdir, max_frames):
     out, t, i = [], 0.0, 0
     while t < dur and i < max_frames:
         fp = os.path.join(workdir, f"frame_{i:04d}.jpg")
-        subprocess.run(
-            ["ffmpeg", "-nostdin", "-ss", f"{t:.2f}", "-i", video, "-frames:v", "1",
-             "-vf", "scale=448:448:force_original_aspect_ratio=decrease,"
-                    "pad=448:448:(ow-iw)/2:(oh-ih)/2",
-             "-q:v", "3", "-y", "-loglevel", "error", fp],
-            check=True, timeout=120)
+        try:
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-ss", f"{t:.2f}", "-i", video, "-frames:v", "1",
+                 "-vf", "scale=448:448:force_original_aspect_ratio=decrease,"
+                        "pad=448:448:(ow-iw)/2:(oh-ih)/2",
+                 "-q:v", "3", "-y", "-loglevel", "error", fp],
+                check=True, timeout=120)
+        except subprocess.CalledProcessError as e:
+            # near-EOF seeks can leave the mjpeg encoder with no frame to init on
+            app.logger.warning("frame extraction at t=%.2f failed: %s", t, e)
+            t += stride; i += 1
+            continue
         mm, ss = divmod(int(round(t)), 60)
         out.append((fp, f"[{mm:02d}:{ss:02d}]"))
         t += stride; i += 1
@@ -405,16 +411,27 @@ def retrieve_endpoint():
     n   = int(body.get("n", 5))
     db  = get_db()
     qv  = model.encode(q).tolist()
+    # When scoped to one video, widen both candidate pools enough to cover its
+    # whole chunk set — otherwise a corpus-wide top-20 can starve a specific
+    # video down to near-zero surviving matches once the corpus has many videos.
+    bm_sql = "SELECT rowid, rank FROM chunks_fts WHERE text MATCH ?"
+    bm_params = [q]
+    if sid:
+        bm_sql += " AND source_id = ?"
+        bm_params.append(sid)
+    bm_sql += " ORDER BY rank LIMIT ?"
+    bm_params.append(200 if sid else 20)
     try:
-        bm = db.execute("SELECT rowid, rank FROM chunks_fts WHERE text MATCH ? "
-                        "ORDER BY rank LIMIT 20", (q,)).fetchall()
+        bm = db.execute(bm_sql, bm_params).fetchall()
     except sqlite3.OperationalError:
         bm = []
+    vec_k = 200 if sid else 20
     vec = db.execute("SELECT rowid, distance FROM chunks_vec "
-                     "WHERE embedding MATCH ? AND k = 20 ORDER BY distance",
-                     (serialize_vec(qv),)).fetchall()
+                     "WHERE embedding MATCH ? AND k = ? ORDER BY distance",
+                     (serialize_vec(qv), vec_k)).fetchall()
     results = []
-    for rowid in rrf_fuse(bm, vec, top_n=max(n * 4, 20)):
+    fuse_top_n = 200 if sid else max(n * 4, 20)
+    for rowid in rrf_fuse(bm, vec, top_n=fuse_top_n):
         row = db.execute("SELECT source_id, timestamp, content_type, text, md_path "
                          "FROM chunks WHERE id=?", (rowid,)).fetchone()
         if not row or (sid and row[0] != sid):

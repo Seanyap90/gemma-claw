@@ -9,6 +9,7 @@ volumes:
   goclaw-sessions:    # chat session JSONL
   whisper-models:     # cached ggml-<model>.bin
   media-spool:        # scratch audio/subtitles
+  smolvlm-models:     # cached SmolVLM2 GGUFs (visual pass)
 
 services:
   # ── GPU-owning model server ────────────────────────────────────────────
@@ -27,11 +28,14 @@ services:
       -m /models/${LLAMA_MODEL}
       --alias local-model
       -ngl ${LLAMA_N_GPU_LAYERS}
-      -c ${LLAMA_CTX_SIZE}
+      -c ${LLAMA_CTX_SIZE:-32768}
       --temp ${LLAMA_TEMP}
       --jinja
       --host 0.0.0.0
       --port 8080
+      --flash-attn on
+      --cache-type-k ${LLAMA_CACHE_TYPE_K:-q8_0}
+      --cache-type-v ${LLAMA_CACHE_TYPE_V:-q8_0}
     gpus: all
     restart: unless-stopped
     healthcheck:
@@ -48,9 +52,17 @@ services:
     networks: [agentnet]
     environment:
       - WHISPER_MODEL=${WHISPER_MODEL}
+      - INGEST_VISUAL=1
+      - SMOLVLM_MODEL_DIR=/models/smolvlm2
+      - SMOLVLM_NGL=0
+      - SMOLVLM_MMPROJ_CPU=1        # non-empty => mmproj on CPU (8GB profile)
+      - SMOLVLM_MAX_FRAMES=${SMOLVLM_MAX_FRAMES:-50}
+      - SMOLVLM_THREADS=${SMOLVLM_THREADS:-4}
     volumes:
       - whisper-models:/models
       - media-spool:/spool
+      - goclaw-memory:/home/goclaw/.goclaw/memory   # shared corpus + retrieval.db
+      - smolvlm-models:/models/smolvlm2
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health || exit 1"]
@@ -77,6 +89,7 @@ services:
       - MEDIA_URL=http://media-worker:9000
       - MEM_DIR=/home/goclaw/.goclaw/memory/entries
       - TOOLS_DIR=/tools
+      - INGEST_VISUAL=1           # goclaw's _acquire_and_meta.sh sends visual:true
     volumes:
       - ./goclaw/goclaw.json5:/home/goclaw/.goclaw/goclaw.json5:ro
       - ./goclaw/workspace-default:/home/goclaw/.goclaw/workspace-default:ro

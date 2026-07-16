@@ -35,6 +35,8 @@ RUN python -c "from sentence_transformers import SentenceTransformer as S; \
     S('all-MiniLM-L6-v2')"                                 # bake weights into the image
 COPY backfill.py /app/backfill.py
 COPY --from=llama-build /src/build/bin/llama-server /usr/local/bin/llama-server
+COPY --from=llama-build /src/build/bin/*.so* /usr/local/lib/
+RUN ldconfig
 COPY init_models.sh entrypoint.sh /app/
 RUN chmod +x /app/init_models.sh /app/entrypoint.sh
 
