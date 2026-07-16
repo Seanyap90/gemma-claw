@@ -6,10 +6,11 @@ set -euo pipefail
 
 MEDIA_URL="${MEDIA_URL:-http://media-worker:9000}"
 URL="${1:?url required}"
+VISUAL="${INGEST_VISUAL:-false}"
 
 # --max-time is generous: the Whisper fallback transcribes on CPU and can run
 # for several minutes on a longer video.
 curl -sS --fail-with-body --max-time 3600 \
   -X POST "${MEDIA_URL}/ingest" \
   -H 'Content-Type: application/json' \
-  --data "$(jq -nc --arg u "$URL" '{url: $u}')"
+  --data "$(jq -nc --arg u "$URL" --argjson v "$VISUAL" '{url: $u, visual: $v}')"

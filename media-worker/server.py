@@ -11,6 +11,8 @@ Strategy (deterministic, CPU-only):
 Both paths emit WebVTT, normalized to plain text with [mm:ss] anchors, so the
 downstream chunker and answer citations look identical regardless of source.
 """
+import base64
+import fcntl
 import glob
 import json
 import os
@@ -20,7 +22,9 @@ import sqlite3
 import struct
 import subprocess
 import tempfile
+import time
 
+import requests
 import sqlite_vec
 from flask import Flask, jsonify, request
 from sentence_transformers import SentenceTransformer
@@ -29,6 +33,7 @@ WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 MODELS_DIR = os.environ.get("WHISPER_MODELS_DIR", "/models")
 WHISPER_BIN = os.environ.get("WHISPER_BIN", "/opt/whisper.cpp/build/bin/whisper-cli")
 SPOOL_DIR = os.environ.get("SPOOL_DIR", "/spool")
+LOCK_PATH = "/spool/ingest.lock"
 
 app = Flask(__name__)
 
@@ -229,31 +234,146 @@ def health():
     return jsonify(status="ok", whisper_model=WHISPER_MODEL)
 
 
+def download_video(url, workdir):
+    """Download a <=480p mp4 for frame extraction. Returns the file path."""
+    out = os.path.join(workdir, "video.mp4")
+    subprocess.run(
+        ["yt-dlp", "-f", "bv*[height<=480]+ba/b[height<=480]/b",
+         "--no-playlist", "--merge-output-format", "mp4", "-o", out, url],
+        check=True, capture_output=True, text=True, timeout=1800)
+    return out
+
+
+def _probe_duration(video):
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=nk=1:nw=1", video],
+        capture_output=True, text=True, check=True, timeout=60)
+    return float(r.stdout.strip())
+
+
+def _extract_frames(video, workdir, max_frames):
+    """Return [(path, '[mm:ss]'), ...] spread across the whole video."""
+    dur = _probe_duration(video)
+    stride = max(dur / max_frames, 1.0)
+    out, t, i = [], 0.0, 0
+    while t < dur and i < max_frames:
+        fp = os.path.join(workdir, f"frame_{i:04d}.jpg")
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-ss", f"{t:.2f}", "-i", video, "-frames:v", "1",
+             "-vf", "scale=448:448:force_original_aspect_ratio=decrease,"
+                    "pad=448:448:(ow-iw)/2:(oh-ih)/2",
+             "-q:v", "3", "-y", "-loglevel", "error", fp],
+            check=True, timeout=120)
+        mm, ss = divmod(int(round(t)), 60)
+        out.append((fp, f"[{mm:02d}:{ss:02d}]"))
+        t += stride; i += 1
+    return out
+
+
+VISUAL_PROMPT = (
+    "Describe what is visible on screen. Focus on: text on slides or diagrams "
+    "(quote it exactly), diagrams and their labels, and code shown. If the frame "
+    "is only a talking head or has no informative visual content, reply with "
+    "exactly: NO_CONTENT")
+NO_CONTENT_RE = re.compile(r"^[\s\W]*no[_\s]?content[\s\W]*$", re.I)
+
+
+def _describe_frame(port, fp, ts):
+    with open(fp, "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode()
+    payload = {"model": "smolvlm2", "max_tokens": 256, "temperature": 0.0,
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url",
+             "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            {"type": "text", "text": VISUAL_PROMPT}]}]}
+    r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions",
+                      json=payload, timeout=120)
+    r.raise_for_status()
+    text = (r.json()["choices"][0]["message"]["content"] or "").strip()
+    if not text or NO_CONTENT_RE.match(text):
+        return None
+    return f"{ts} {text}"
+
+
+def run_visual_pass(video, workdir):
+    port       = 8081
+    model_dir  = os.environ.get("SMOLVLM_MODEL_DIR", "/models/smolvlm2")
+    max_frames = int(os.environ.get("SMOLVLM_MAX_FRAMES", "50"))
+    cmd = ["llama-server",
+        "-m", f"{model_dir}/SmolVLM2-2.2B-Instruct-Q4_K_M.gguf",
+        "--mmproj", f"{model_dir}/mmproj-SmolVLM2-2.2B-Instruct-f16.gguf",
+        "-ngl", os.environ.get("SMOLVLM_NGL", "0"),
+        "--host", "127.0.0.1", "--port", str(port),
+        "--ctx-size", "4096", "-t", os.environ.get("SMOLVLM_THREADS", "4"),
+        "--no-warmup"]
+    if os.environ.get("SMOLVLM_MMPROJ_CPU"):
+        cmd.append("--no-mmproj-offload")
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline, healthy = time.time() + 120, False
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError("SmolVLM server exited during startup")
+            try:
+                if requests.get(f"http://127.0.0.1:{port}/health",
+                                timeout=2).status_code == 200:
+                    healthy = True; break
+            except requests.RequestException:
+                pass
+            time.sleep(1)
+        if not healthy:
+            raise RuntimeError("SmolVLM server not healthy within 120s")
+        frames = _extract_frames(video, workdir, max_frames)
+        descs, with_c, no_c, err = [], 0, 0, 0
+        for fp, ts in frames:
+            try:
+                d = _describe_frame(port, fp, ts)
+            except Exception as e:
+                err += 1; app.logger.warning("frame %s failed: %s", fp, e); continue
+            if d is None: no_c += 1
+            else: descs.append(d); with_c += 1
+        return {"descriptions": "\n".join(descs),
+                "frames_processed": len(frames), "frames_with_content": with_c,
+                "frames_no_content": no_c, "frames_errored": err,
+                "model": "SmolVLM2-2.2B-Instruct-Q4_K_M", "sampling": "uniform"}
+    finally:
+        proc.terminate()
+        try: proc.wait(timeout=10)
+        except subprocess.TimeoutExpired: proc.kill()
+
+
 @app.post("/ingest")
 def ingest():
     body = request.get_json(force=True, silent=True) or {}
     url = (body.get("url") or "").strip()
+    want_visual = bool(body.get("visual", False))
     if not url:
         return jsonify(error="missing url"), 400
 
     os.makedirs(SPOOL_DIR, exist_ok=True)
-    workdir = tempfile.mkdtemp(dir=SPOOL_DIR)
-    try:
-        meta = fetch_metadata(url)
-        transcript = try_captions(url, workdir)
-        source = "captions"
-        if not transcript or len(transcript.strip()) < 20:
-            transcript = whisper_transcribe(url, workdir)
-            source = "whisper"
-        if not transcript or not transcript.strip():
-            return jsonify(error="no transcript could be produced"), 502
-        return jsonify(metadata=meta, transcript=transcript, source=source)
-    except subprocess.TimeoutExpired:
-        return jsonify(error="transcription timed out"), 504
-    except Exception as exc:  # noqa: BLE001 - surface the reason to the caller
-        return jsonify(error=str(exc)), 502
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+    with open(LOCK_PATH, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        workdir = tempfile.mkdtemp(dir=SPOOL_DIR)
+        try:
+            meta = fetch_metadata(url)
+            transcript = try_captions(url, workdir)
+            source = "captions"
+            if not transcript or len(transcript.strip()) < 20:
+                transcript = whisper_transcribe(url, workdir)
+                source = "whisper"
+            if not transcript or not transcript.strip():
+                return jsonify(error="no transcript could be produced"), 502
+            visual = run_visual_pass(download_video(url, workdir), workdir) \
+                     if want_visual else None
+            return jsonify(metadata=meta, transcript=transcript,
+                           source=source, visual=visual)
+        except subprocess.TimeoutExpired:
+            return jsonify(error="transcription timed out"), 504
+        except Exception as exc:  # noqa: BLE001 - surface the reason to the caller
+            return jsonify(error=str(exc)), 502
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
 
 
 @app.post("/index")

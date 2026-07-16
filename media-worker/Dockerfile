@@ -1,3 +1,12 @@
+# Build stage 1: CPU-only llama-server for SmolVLM2 (no CUDA, no native ISA)
+FROM python:3.12-slim AS llama-build
+RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp /src && \
+    cmake -B /src/build /src -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_CUDA=OFF -DGGML_NATIVE=OFF && \
+    cmake --build /src/build --target llama-server -j"$(nproc)"
+
 # CPU-only transcription worker: yt-dlp (captions/audio) + whisper.cpp (fallback).
 FROM python:3.12-slim
 
@@ -25,10 +34,13 @@ RUN python -c "import sqlite3, sqlite_vec; c=sqlite3.connect(':memory:'); \
 RUN python -c "from sentence_transformers import SentenceTransformer as S; \
     S('all-MiniLM-L6-v2')"                                 # bake weights into the image
 COPY backfill.py /app/backfill.py
+COPY --from=llama-build /src/build/bin/llama-server /usr/local/bin/llama-server
+COPY init_models.sh entrypoint.sh /app/
+RUN chmod +x /app/init_models.sh /app/entrypoint.sh
 
 ENV WHISPER_MODEL=small \
     WHISPER_MODELS_DIR=/models \
     WHISPER_BIN=/opt/whisper.cpp/build/bin/whisper-cli \
     SPOOL_DIR=/spool
 EXPOSE 9000
-CMD ["python", "/app/server.py"]
+CMD ["/app/entrypoint.sh"]

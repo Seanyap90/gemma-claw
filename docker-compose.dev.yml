@@ -7,3 +7,22 @@ services:
       --flash-attn on
       --cache-type-k ${LLAMA_CACHE_TYPE_K:-q8_0}
       --cache-type-v ${LLAMA_CACHE_TYPE_V:-q8_0}
+
+  media-worker:
+    environment:
+      - INGEST_VISUAL=1
+      - SMOLVLM_MODEL_DIR=/models/smolvlm2
+      - SMOLVLM_NGL=0
+      - SMOLVLM_MMPROJ_CPU=1
+      - SMOLVLM_MAX_FRAMES=${SMOLVLM_MAX_FRAMES:-50}
+      - SMOLVLM_THREADS=${SMOLVLM_THREADS:-4}
+    volumes:
+      - goclaw-memory:/home/goclaw/.goclaw/memory
+      - smolvlm-models:/models/smolvlm2
+
+  goclaw:
+    environment:
+      - INGEST_VISUAL=1
+
+volumes:
+  smolvlm-models:

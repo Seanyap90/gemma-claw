@@ -38,6 +38,8 @@ fi
 META="$(printf '%s' "$RESP" | jq -c '.metadata')"
 RAW="$(printf '%s' "$RESP" | jq -r '.transcript')"
 SOURCE="$(printf '%s' "$RESP" | jq -r '.source')"
+VISUAL_JSON="$(printf '%s' "$RESP" | jq -c '.visual // null')"
+VISUAL_RAW="$(printf '%s' "$RESP"  | jq -r '.visual.descriptions // ""')"
 if [[ -z "$RAW" || "$RAW" == "null" ]]; then
   echo "ERROR: empty transcript for $URL" >&2
   exit 5
@@ -53,7 +55,7 @@ if ! printf '%s' "$GEN" | jq -e '.summary and (.tags | type == "array")' >/dev/n
 fi
 
 # --- 3. DETERMINISTIC: chunk + write one memory entry per chunk -------------
-COUNT="$("$TOOLS_DIR/_write_memory_entries.sh" "$META" "$GEN" "$RAW" "$SOURCE" "$MEM_DIR")"
+COUNT="$("$TOOLS_DIR/_write_memory_entries.sh" "$META" "$GEN" "$RAW" "$SOURCE" "$MEM_DIR" "$VISUAL_RAW")"
 
 TITLE="$(printf '%s' "$META" | jq -r '.title // "unknown"')"
 
@@ -61,9 +63,11 @@ MANIFEST="${MEM_DIR}/${VID}-manifest.json"
 jq -nc \
   --arg id "$VID" --arg title "$TITLE" --arg src "$SOURCE" \
   --argjson n "$COUNT" --arg ts "$(date -u +%FT%TZ)" \
+  --argjson visual "$VISUAL_JSON" \
   '{source_id:$id, source_type:"youtube_video", title:$title,
     ingest_timestamp:$ts, transcript_source:$src, chunks_written:$n,
-    visual_pass:false, visual:null}' > "${MANIFEST}.tmp"
+    visual_pass: ($visual != null and (($visual.frames_with_content // 0) > 0)),
+    visual: $visual}' > "${MANIFEST}.tmp"
 mv -f "${MANIFEST}.tmp" "$MANIFEST"      # atomic rename on the same filesystem
 
 "$TOOLS_DIR/_index_chunks.sh" "$VID" >/dev/null 2>&1 || \
