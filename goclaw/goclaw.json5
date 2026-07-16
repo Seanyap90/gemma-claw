@@ -37,12 +37,12 @@
   },
 
   // Two-layer safety gate: the bash tool is exposed, but in allowlist mode only
-  // the transcription wrapper can run (matched by basename), and shell
+  // the allowlisted commands can run (matched by basename), and shell
   // metacharacters ($(), backticks, <(), ${}) are rejected.
   "security": {
     "execApprovals": {
       "level": "allowlist",
-      "allowlist": ["transcribe_and_store.sh"]
+      "allowlist": ["transcribe_and_store.sh", "retrieve.sh", "memory_status.sh"]
     }
   },
 
