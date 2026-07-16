@@ -56,4 +56,14 @@ fi
 COUNT="$("$TOOLS_DIR/_write_memory_entries.sh" "$META" "$GEN" "$RAW" "$SOURCE" "$MEM_DIR")"
 
 TITLE="$(printf '%s' "$META" | jq -r '.title // "unknown"')"
+
+MANIFEST="${MEM_DIR}/${VID}-manifest.json"
+jq -nc \
+  --arg id "$VID" --arg title "$TITLE" --arg src "$SOURCE" \
+  --argjson n "$COUNT" --arg ts "$(date -u +%FT%TZ)" \
+  '{source_id:$id, source_type:"youtube_video", title:$title,
+    ingest_timestamp:$ts, transcript_source:$src, chunks_written:$n,
+    visual_pass:false, visual:null}' > "${MANIFEST}.tmp"
+mv -f "${MANIFEST}.tmp" "$MANIFEST"      # atomic rename on the same filesystem
+
 echo "Ingested \"$TITLE\" (id=${VID}, source=${SOURCE}) — wrote ${COUNT} memory chunk(s). You can now ask questions about it."

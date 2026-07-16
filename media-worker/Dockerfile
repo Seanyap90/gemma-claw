@@ -17,6 +17,7 @@ RUN pip install --no-cache-dir yt-dlp flask
 
 WORKDIR /app
 COPY server.py /app/server.py
+COPY backfill.py /app/backfill.py
 
 ENV WHISPER_MODEL=small \
     WHISPER_MODELS_DIR=/models \

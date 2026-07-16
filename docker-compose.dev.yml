@@ -1,0 +1,9 @@
+services:
+  llama-server:
+    command: >
+      -m /models/${LLAMA_MODEL} --alias local-model
+      -ngl ${LLAMA_N_GPU_LAYERS} -c ${LLAMA_CTX_SIZE:-32768}
+      --temp ${LLAMA_TEMP} --jinja --host 0.0.0.0 --port 8080
+      --flash-attn on
+      --cache-type-k ${LLAMA_CACHE_TYPE_K:-q8_0}
+      --cache-type-v ${LLAMA_CACHE_TYPE_V:-q8_0}

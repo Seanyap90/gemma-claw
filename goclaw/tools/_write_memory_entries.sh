@@ -52,6 +52,10 @@ write_one() {
     printf '# %s — part %s\n\n' "${TITLE:-$VID}" "$n"
     printf '%s' "$body"
   } > "$out"
+  if [[ ! -s "$out" ]]; then
+    echo "ERROR: chunk $out missing or empty after write" >&2   # stderr only
+    exit 1                    # stdout stays the integer count (Invariant I4)
+  fi
 }
 
 buf=""
