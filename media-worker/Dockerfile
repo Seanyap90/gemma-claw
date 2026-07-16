@@ -17,6 +17,13 @@ RUN pip install --no-cache-dir yt-dlp flask
 
 WORKDIR /app
 COPY server.py /app/server.py
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN python -c "import sqlite3, sqlite_vec; c=sqlite3.connect(':memory:'); \
+    c.enable_load_extension(True); sqlite_vec.load(c); \
+    c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')"     # FTS5 + vec both present
+RUN python -c "from sentence_transformers import SentenceTransformer as S; \
+    S('all-MiniLM-L6-v2')"                                 # bake weights into the image
 COPY backfill.py /app/backfill.py
 
 ENV WHISPER_MODEL=small \

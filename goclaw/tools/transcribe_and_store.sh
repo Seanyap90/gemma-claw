@@ -66,4 +66,7 @@ jq -nc \
     visual_pass:false, visual:null}' > "${MANIFEST}.tmp"
 mv -f "${MANIFEST}.tmp" "$MANIFEST"      # atomic rename on the same filesystem
 
+"$TOOLS_DIR/_index_chunks.sh" "$VID" >/dev/null 2>&1 || \
+  echo "WARN: retrieval index update failed for $VID" >&2   # never blocks ingest
+
 echo "Ingested \"$TITLE\" (id=${VID}, source=${SOURCE}) — wrote ${COUNT} memory chunk(s). You can now ask questions about it."
