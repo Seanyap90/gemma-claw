@@ -14,7 +14,9 @@ RUN git clone https://github.com/sausheong/cortex.git cortex \
 RUN git clone https://github.com/sausheong/goclaw.git goclaw \
     && git -C goclaw checkout ${GOCLAW_REF}
 COPY patches/ /patches/
-RUN git -C goclaw apply --verbose /patches/0001-memory-autoreload.patch
+RUN git -C goclaw apply --verbose /patches/0001-memory-autoreload.patch \
+    && git -C goclaw apply --verbose /patches/0002-configurable-allowed-origins.patch \
+    && git -C goclaw apply --verbose /patches/0003-memory-search-topk.patch
 WORKDIR /src/goclaw
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /goclaw ./cmd/goclaw
 
