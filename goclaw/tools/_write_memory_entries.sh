@@ -80,9 +80,9 @@ chunk_stream() {
 
 chunk_stream "$RAW" "video_transcript" ""
 if [[ -n "${VISUAL_FRAMES//[$'\n\t ']/}" ]]; then
-  while IFS=$'\t' read -r seq text; do
-    write_chunk "$text" "video_visual" "-visual" "$(printf '%03d' "$seq")"
-  done < <(printf '%s' "$VISUAL_FRAMES" | jq -r '.[] | "\(.seq)\t\(.text)"')
+  while IFS=$'\t' read -r seq ts text; do
+    write_chunk "${ts} ${text}" "video_visual" "-visual" "$(printf '%03d' "$seq")"
+  done < <(printf '%s' "$VISUAL_FRAMES" | jq -r '.[] | "\(.seq)\t\(.timestamp)\t\(.text)"')
 fi
 
 echo "$total"
