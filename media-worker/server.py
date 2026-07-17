@@ -306,11 +306,19 @@ VISUAL_PROMPT = (
     "exactly: NO_CONTENT")
 NO_CONTENT_RE = re.compile(r"^[\s\W]*no[_\s]?content[\s\W]*$", re.I)
 
+# Small VLMs at temperature=0.0 can lock into a degenerate repetition loop on
+# frames with repeated visual elements (e.g. several near-identical boxes in a
+# diagram). A little sampling noise plus a frequency penalty gives the model a
+# way out of that loop without materially hurting factual accuracy at this
+# task's short max_tokens. Shared by the ingest-time pass and /reinspect so
+# both see the same behaviour.
+SMOLVLM_SAMPLING = {"temperature": 0.3, "frequency_penalty": 0.4}
+
 
 def _describe_frame(port, fp, ts):
     with open(fp, "rb") as fh:
         b64 = base64.b64encode(fh.read()).decode()
-    payload = {"model": "smolvlm2", "max_tokens": 256, "temperature": 0.0,
+    payload = {"model": "smolvlm2", "max_tokens": 256, **SMOLVLM_SAMPLING,
         "messages": [{"role": "user", "content": [
             {"type": "image_url",
              "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
@@ -554,7 +562,7 @@ def parse_ts_seconds(ts):
 def _ask_frame(port, frame_abs_path, question):
     with open(frame_abs_path, "rb") as fh:
         b64 = base64.b64encode(fh.read()).decode()
-    payload = {"model": "smolvlm2", "max_tokens": 256, "temperature": 0.0,
+    payload = {"model": "smolvlm2", "max_tokens": 256, **SMOLVLM_SAMPLING,
         "messages": [{"role": "user", "content": [
             {"type": "image_url",
              "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
