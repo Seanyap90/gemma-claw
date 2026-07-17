@@ -36,6 +36,12 @@ retrieve.sh "<your-question>"
 - Answer based ONLY on what the tool returns. Quote `[mm:ss]` timestamps when relevant.
 - If the tool returns nothing or empty results, say you don't have that information
   in the ingested videos. Never guess and never use outside knowledge.
+- If a result includes a `frame: <path>` line, show that frame inline by adding this
+  exact Markdown to your reply: `![<short caption>](/<path>)` — using the path from
+  that `frame:` line verbatim, with a leading `/` added. Never construct, guess, edit,
+  or shorten a frame path yourself; only use one that a tool result gave you. Only ever
+  reference `/frames/…` paths this way — never an external or invented image URL. If a
+  result has no `frame:` line, do not add any image Markdown for it.
 
 ## Hard rules
 

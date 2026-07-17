@@ -16,7 +16,9 @@ RUN git clone https://github.com/sausheong/goclaw.git goclaw \
 COPY patches/ /patches/
 RUN git -C goclaw apply --verbose /patches/0001-memory-autoreload.patch \
     && git -C goclaw apply --verbose /patches/0002-configurable-allowed-origins.patch \
-    && git -C goclaw apply --verbose /patches/0003-memory-search-topk.patch
+    && git -C goclaw apply --verbose /patches/0003-memory-search-topk.patch \
+    && git -C goclaw apply --verbose /patches/0004-frames-static-route.patch \
+    && git -C goclaw apply --verbose /patches/0005-frontend-frame-img.patch
 WORKDIR /src/goclaw
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /goclaw ./cmd/goclaw
 
