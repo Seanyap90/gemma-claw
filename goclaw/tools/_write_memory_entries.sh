@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Args: <metadata-json> <gen-json> <raw-transcript> <source> [mem-dir] [visual-raw]
-# Writes ${VID}-NNN.md (transcript) and, if visual-raw non-empty, ${VID}-visual-NNN.md.
+# Args: <metadata-json> <gen-json> <raw-transcript> <source> [mem-dir] [visual-frames-json]
+# Writes ${VID}-NNN.md (transcript) and, if visual-frames-json non-empty, ${VID}-visual-NNN.md.
 # Echoes the TOTAL entry count on stdout; all diagnostics go to stderr.
 set -euo pipefail
 
@@ -9,7 +9,7 @@ GEN="${2:?gen required}"
 RAW="${3:?transcript required}"
 SOURCE="${4:?source required}"
 MEM_DIR="${5:-/home/goclaw/.goclaw/memory/entries}"
-VISUAL_RAW="${6:-}"
+VISUAL_FRAMES="${6:-}"
 CHUNK_WORDS="${CHUNK_WORDS:-200}"
 
 mkdir -p "$MEM_DIR"
@@ -79,8 +79,10 @@ chunk_stream() {
 }
 
 chunk_stream "$RAW" "video_transcript" ""
-if [[ -n "${VISUAL_RAW//[$'\n\t ']/}" ]]; then
-  chunk_stream "$VISUAL_RAW" "video_visual" "-visual"
+if [[ -n "${VISUAL_FRAMES//[$'\n\t ']/}" ]]; then
+  while IFS=$'\t' read -r seq text; do
+    write_chunk "$text" "video_visual" "-visual" "$(printf '%03d' "$seq")"
+  done < <(printf '%s' "$VISUAL_FRAMES" | jq -r '.[] | "\(.seq)\t\(.text)"')
 fi
 
 echo "$total"

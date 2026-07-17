@@ -42,8 +42,9 @@ TAG_RE = re.compile(r"<[^>]+>")
 SKIP_PREFIXES = ("WEBVTT", "Kind:", "Language:", "NOTE", "STYLE")
 
 # Retrieval-related constants
-ENTRIES = "/home/goclaw/.goclaw/memory/entries"
-DB_PATH = "/home/goclaw/.goclaw/memory/retrieval.db"
+MEMORY_ROOT = "/home/goclaw/.goclaw/memory"
+ENTRIES = f"{MEMORY_ROOT}/entries"
+DB_PATH = f"{MEMORY_ROOT}/retrieval.db"
 model   = SentenceTransformer("all-MiniLM-L6-v2")   # baked into the image at build
 
 TS_RETRIEVAL_RE = re.compile(r"\[(\d{1,2}):(\d{2})\]")
@@ -76,7 +77,15 @@ def get_db():
     return conn
 
 def init_db():
-    db = get_db(); db.executescript(SCHEMA); db.commit(); db.close()
+    db = get_db()
+    db.executescript(SCHEMA)
+    try:
+        db.execute("ALTER TABLE chunks ADD COLUMN frame_path TEXT;")
+    except sqlite3.OperationalError as e:
+        if "duplicate column" not in str(e).lower():
+            raise
+    db.commit()
+    db.close()
 
 init_db()   # idempotent (IF NOT EXISTS); safe to call on every boot
 
@@ -129,11 +138,21 @@ def index_source(sid, db):
             chunk_index = int(fm.get("chunk", "0"))
         except ValueError:
             chunk_index = 0
+        content_type = content_type_for(path)
+        frame_path = None
+        if content_type == "visual":
+            basename = os.path.basename(path)
+            stem = os.path.splitext(basename)[0]
+            frame_name = stem + '.jpg'
+            frame_relative = f"frames/{sid}/{frame_name}"
+            frame_abs = os.path.join(MEMORY_ROOT, frame_relative)
+            if os.path.exists(frame_abs):
+                frame_path = frame_relative
         cur = db.execute(
             "INSERT INTO chunks(source_id,source_type,chunk_index,timestamp,"
-            "content_type,text,md_path) VALUES (?,?,?,?,?,?,?)",
+            "content_type,text,md_path,frame_path) VALUES (?,?,?,?,?,?,?,?)",
             (sid, fm.get("source_type", "youtube_video"), chunk_index,
-             first_timestamp(body), content_type_for(path), body, path))
+             first_timestamp(body), content_type, body, path, frame_path))
         db.execute("INSERT INTO chunks_vec(rowid,embedding) VALUES (?,?)",
                    (cur.lastrowid, serialize_vec(model.encode(body).tolist())))
         n += 1
@@ -303,7 +322,7 @@ def _describe_frame(port, fp, ts):
     return f"{ts} {text}"
 
 
-def run_visual_pass(video, workdir):
+def run_visual_pass(video, workdir, source_id=None):
     port       = 8081
     model_dir  = os.environ.get("SMOLVLM_MODEL_DIR", "/models/smolvlm2")
     max_frames = int(os.environ.get("SMOLVLM_MAX_FRAMES", "50"))
@@ -332,17 +351,59 @@ def run_visual_pass(video, workdir):
         if not healthy:
             raise RuntimeError("SmolVLM server not healthy within 120s")
         frames = _extract_frames(video, workdir, max_frames)
-        descs, with_c, no_c, err = [], 0, 0, 0
+        descs, content_bearing_frames, no_c, err = [], [], 0, 0
         for fp, ts in frames:
             try:
                 d = _describe_frame(port, fp, ts)
             except Exception as e:
                 err += 1; app.logger.warning("frame %s failed: %s", fp, e); continue
             if d is None: no_c += 1
-            else: descs.append(d); with_c += 1
+            else:
+                descs.append(d)
+                text_only = d[len(ts)+1:] if d.startswith(ts) else d
+                text_line = ' '.join(text_only.split())
+                content_bearing_frames.append((fp, ts, text_line))
+        with_c = 0
+        frames_array = []
+        if source_id and content_bearing_frames:
+            frames_root = f"{MEMORY_ROOT}/frames"
+            os.makedirs(frames_root, exist_ok=True)
+            temp_dir = tempfile.mkdtemp(dir=frames_root, prefix=f"{source_id}-tmp-")
+            try:
+                successfully_persisted = []
+                for fp, ts, text in content_bearing_frames:
+                    try:
+                        seq = len(successfully_persisted) + 1
+                        frame_name = f"{source_id}-visual-{seq:03d}.jpg"
+                        dest = os.path.join(temp_dir, frame_name)
+                        shutil.copy2(fp, dest)
+                        os.chmod(dest, 0o644)
+                        successfully_persisted.append((seq, ts, text))
+                    except Exception as e:
+                        app.logger.warning("frame copy failed for %s: %s", fp, e)
+                        err += 1
+                        continue
+                os.chmod(temp_dir, 0o755)
+                target_dir = f"{frames_root}/{source_id}"
+                if os.path.exists(target_dir):
+                    shutil.rmtree(target_dir)
+                os.rename(temp_dir, target_dir)
+                with_c = len(successfully_persisted)
+                descs = [f"{ts} {text}" for _, ts, text in successfully_persisted]
+                frames_array = [{"seq": seq, "timestamp": ts, "text": text}
+                                for seq, ts, text in successfully_persisted]
+                app.logger.info("persisted %d frames for %s", with_c, source_id)
+            except Exception as e:
+                app.logger.warning("frame persistence failed: %s", e)
+                shutil.rmtree(temp_dir, ignore_errors=True)
+        else:
+            with_c = len(descs)
+            frames_array = [{"seq": i, "timestamp": ts, "text": text}
+                            for i, (_, ts, text) in enumerate(content_bearing_frames, 1)]
         return {"descriptions": "\n".join(descs),
                 "frames_processed": len(frames), "frames_with_content": with_c,
                 "frames_no_content": no_c, "frames_errored": err,
+                "frames": frames_array,
                 "model": "SmolVLM2-2.2B-Instruct-Q4_K_M", "sampling": "uniform"}
     finally:
         proc.terminate()
@@ -371,7 +432,8 @@ def ingest():
                 source = "whisper"
             if not transcript or not transcript.strip():
                 return jsonify(error="no transcript could be produced"), 502
-            visual = run_visual_pass(download_video(url, workdir), workdir) \
+            visual = run_visual_pass(download_video(url, workdir), workdir,
+                                     source_id=meta.get("video_id")) \
                      if want_visual else None
             return jsonify(metadata=meta, transcript=transcript,
                            source=source, visual=visual)
@@ -432,12 +494,13 @@ def retrieve_endpoint():
     results = []
     fuse_top_n = 200 if sid else max(n * 4, 20)
     for rowid in rrf_fuse(bm, vec, top_n=fuse_top_n):
-        row = db.execute("SELECT source_id, timestamp, content_type, text, md_path "
+        row = db.execute("SELECT source_id, timestamp, content_type, text, md_path, frame_path "
                          "FROM chunks WHERE id=?", (rowid,)).fetchone()
         if not row or (sid and row[0] != sid):
             continue
         results.append({"source_id": row[0], "timestamp": row[1],
-                        "content_type": row[2], "text": row[3], "md_path": row[4]})
+                        "content_type": row[2], "text": row[3], "md_path": row[4],
+                        "frame_path": row[5]})
         if len(results) >= n:
             break
     db.close()
