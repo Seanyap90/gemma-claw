@@ -12,6 +12,7 @@ Both paths emit WebVTT, normalized to plain text with [mm:ss] anchors, so the
 downstream chunker and answer citations look identical regardless of source.
 """
 import base64
+import contextlib
 import fcntl
 import glob
 import json
@@ -322,10 +323,26 @@ def _describe_frame(port, fp, ts):
     return f"{ts} {text}"
 
 
-def run_visual_pass(video, workdir, source_id=None):
-    port       = 8081
-    model_dir  = os.environ.get("SMOLVLM_MODEL_DIR", "/models/smolvlm2")
-    max_frames = int(os.environ.get("SMOLVLM_MAX_FRAMES", "50"))
+SMOLVLM_PORT = 8081
+
+
+def smolvlm_model_dir():
+    return os.environ.get("SMOLVLM_MODEL_DIR", "/models/smolvlm2")
+
+
+def smolvlm_gguf_present():
+    d = smolvlm_model_dir()
+    return (os.path.exists(f"{d}/SmolVLM2-2.2B-Instruct-Q4_K_M.gguf") and
+            os.path.exists(f"{d}/mmproj-SmolVLM2-2.2B-Instruct-f16.gguf"))
+
+
+@contextlib.contextmanager
+def smolvlm_server(port=SMOLVLM_PORT):
+    """Start SmolVLM2's llama-server, block until healthy, guarantee terminate/kill
+    on exit. Shared by the ingest visual pass and /reinspect (Spec D11) — both bind
+    the same port, so only one may run at a time (I13, enforced by the caller's
+    /spool/ingest.lock, not by this helper)."""
+    model_dir = smolvlm_model_dir()
     cmd = ["llama-server",
         "-m", f"{model_dir}/SmolVLM2-2.2B-Instruct-Q4_K_M.gguf",
         "--mmproj", f"{model_dir}/mmproj-SmolVLM2-2.2B-Instruct-f16.gguf",
@@ -350,6 +367,16 @@ def run_visual_pass(video, workdir, source_id=None):
             time.sleep(1)
         if not healthy:
             raise RuntimeError("SmolVLM server not healthy within 120s")
+        yield port
+    finally:
+        proc.terminate()
+        try: proc.wait(timeout=10)
+        except subprocess.TimeoutExpired: proc.kill()
+
+
+def run_visual_pass(video, workdir, source_id=None):
+    max_frames = int(os.environ.get("SMOLVLM_MAX_FRAMES", "50"))
+    with smolvlm_server() as port:
         frames = _extract_frames(video, workdir, max_frames)
         descs, content_bearing_frames, no_c, err = [], [], 0, 0
         for fp, ts in frames:
@@ -405,10 +432,6 @@ def run_visual_pass(video, workdir, source_id=None):
                 "frames_no_content": no_c, "frames_errored": err,
                 "frames": frames_array,
                 "model": "SmolVLM2-2.2B-Instruct-Q4_K_M", "sampling": "uniform"}
-    finally:
-        proc.terminate()
-        try: proc.wait(timeout=10)
-        except subprocess.TimeoutExpired: proc.kill()
 
 
 @app.post("/ingest")
