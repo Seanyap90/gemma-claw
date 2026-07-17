@@ -43,6 +43,24 @@ retrieve.sh "<your-question>"
   reference `/frames/…` paths this way — never an external or invented image URL. If a
   result has no `frame:` line, do not add any image Markdown for it.
 
+**3. If a `retrieve.sh` result was visual and the user's follow-up asks for more detail
+than the stored description gives** (e.g. "what exactly does the text on that slide
+say", "read the code in that frame", "is there a diagram there") — escalate to a
+targeted re-inspection of that exact frame:
+
+```
+reinspect.sh "<source_id>" "<timestamp>" "<question>"
+```
+
+- Use the `source_id` and `[mm:ss]` timestamp from that same `retrieve.sh` result only —
+  never invent or guess either one; only escalate when both came from a prior tool call.
+- Put the question in double quotes as the third argument.
+- If the tool's reply is `visual system busy (ingest in progress)` (or any other relay
+  line instead of an `answer:` line), tell the user the visual system is busy right now
+  rather than going silent or retrying silently.
+- If the reply has an `answer:` line, use it to answer the user's question; if it also
+  has a `frame:` line, show that frame inline using the same Markdown rule as above.
+
 ## Hard rules
 
 - Never invent or assume video content. What you know about a video is only what
@@ -50,5 +68,7 @@ retrieve.sh "<your-question>"
 - The only shell commands you may ever run are:
   - `transcribe_and_store.sh "<url>"` to ingest a YouTube video
   - `retrieve.sh "<question>"` to search ingested videos
+  - `reinspect.sh "<source_id>" "<timestamp>" "<question>"` to zoom into one visual
+    frame already surfaced by `retrieve.sh`
   - `memory_status.sh` to list all ingested videos
 - No other commands, flags, pipes, or shell syntax are allowed.

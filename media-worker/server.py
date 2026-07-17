@@ -252,7 +252,8 @@ def whisper_transcribe(url: str, workdir: str) -> str:
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", whisper_model=WHISPER_MODEL)
+    return jsonify(status="ok", whisper_model=WHISPER_MODEL,
+                    smolvlm=smolvlm_gguf_present())
 
 
 def download_video(url, workdir):
@@ -528,6 +529,124 @@ def retrieve_endpoint():
             break
     db.close()
     return jsonify(query=q, results=results)
+
+
+REQ_TS_RE = re.compile(r"^\[?(\d{1,2}):(\d{2})\]?$")
+REINSPECT_PROMPT_TEMPLATE = (
+    "Answer this question about what is visible in the frame: {question}\n"
+    "If the frame does not show anything relevant to the question, reply with "
+    "exactly: NO_CONTENT")
+
+
+def parse_ts_seconds(ts):
+    """Parse '[mm:ss]' or 'mm:ss' into total seconds, or None if malformed."""
+    if not ts:
+        return None
+    m = REQ_TS_RE.match(ts.strip())
+    if not m:
+        return None
+    mm, ss = int(m.group(1)), int(m.group(2))
+    if ss >= 60:
+        return None
+    return mm * 60 + ss
+
+
+def _ask_frame(port, frame_abs_path, question):
+    with open(frame_abs_path, "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode()
+    payload = {"model": "smolvlm2", "max_tokens": 256, "temperature": 0.0,
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url",
+             "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            {"type": "text", "text": REINSPECT_PROMPT_TEMPLATE.format(question=question)}]}]}
+    r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions",
+                      json=payload, timeout=120)
+    r.raise_for_status()
+    return (r.json()["choices"][0]["message"]["content"] or "").strip()
+
+
+@app.post("/reinspect")
+def reinspect():
+    body = request.get_json(force=True, silent=True) or {}
+    source_id = (body.get("source_id") or "").strip()
+    timestamp = (body.get("timestamp") or "").strip()
+    question  = (body.get("question") or "").strip()
+
+    if not source_id or not timestamp or not question:
+        return jsonify(status="bad_request", frame_path=None,
+                       answer="source_id, timestamp, and question are all required"), 400
+
+    req_sec = parse_ts_seconds(timestamp)
+    if req_sec is None:
+        return jsonify(status="bad_request", frame_path=None,
+                       answer=f"malformed timestamp: {timestamp!r} "
+                               "(expected [mm:ss] or mm:ss)"), 400
+
+    if not smolvlm_gguf_present():
+        return jsonify(status="unavailable", frame_path=None,
+                       answer="visual model unavailable"), 503
+
+    window = int(os.environ.get("REINSPECT_WINDOW_SEC", "60"))
+    max_frames = int(os.environ.get("REINSPECT_MAX_FRAMES", "3"))
+
+    os.makedirs(SPOOL_DIR, exist_ok=True)
+    lock = open(LOCK_PATH, "w")
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return jsonify(status="busy", frame_path=None,
+                           answer="visual system busy (ingest in progress)"), 423
+
+        db = get_db()
+        rows = db.execute(
+            "SELECT timestamp, frame_path FROM chunks WHERE source_id=? "
+            "AND content_type='visual' AND frame_path IS NOT NULL", (source_id,)
+        ).fetchall()
+        db.close()
+
+        candidates = []
+        for ts, frame_path in rows:
+            sec = parse_ts_seconds(ts)
+            if sec is None:
+                continue
+            delta = abs(sec - req_sec)
+            if delta <= window:
+                candidates.append((delta, sec, frame_path))
+        candidates.sort(key=lambda c: (c[0], c[1]))
+        candidates = candidates[:max_frames]
+
+        app.logger.info("reinspect %s @%s: %d candidate(s) in window",
+                        source_id, timestamp, len(candidates))
+
+        if not candidates:
+            return jsonify(status="no_candidate", frame_path=None,
+                           answer="no frame near that timestamp"), 200
+
+        with smolvlm_server() as port:
+            for _, _, frame_path in candidates:
+                frame_abs = os.path.join(MEMORY_ROOT, frame_path)
+                try:
+                    answer = _ask_frame(port, frame_abs, question)
+                except Exception as e:
+                    app.logger.warning("reinspect ask failed for %s: %s", frame_path, e)
+                    continue
+                if answer and not NO_CONTENT_RE.match(answer):
+                    app.logger.info("reinspect %s: answered from %s",
+                                    source_id, frame_path)
+                    return jsonify(status="ok", frame_path=frame_path,
+                                   answer=answer), 200
+
+            nearest_frame_path = candidates[0][2]
+            app.logger.info("reinspect %s: no candidate qualified, "
+                            "falling back to nearest %s", source_id, nearest_frame_path)
+            return jsonify(status="ok", frame_path=nearest_frame_path,
+                           answer="No specific information found in the frame "
+                                  "near that timestamp."), 200
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
 
 if __name__ == "__main__":
     # threaded so /health stays responsive during a long transcription.
