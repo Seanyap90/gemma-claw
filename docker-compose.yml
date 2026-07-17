@@ -81,7 +81,7 @@ services:
       - llama-server       # service_started: goclaw calls the model lazily at chat time
       - media-worker
     ports:
-      # - "${GOCLAW_PORT}:18789"    # -> http://localhost:18789/chat (binds 0.0.0.0, exposes beyond Tailscale)
+      - "127.0.0.1:${GOCLAW_PORT}:18789"    # -> http://localhost:18789/chat (loopback only, for local/sandbox testing)
       - "100.115.180.59:${GOCLAW_PORT}:18789"    # bound to Tailscale IP -> http://100.115.180.59:18789/chat
     environment:
       - LLAMA_URL=http://llama-server:8080
