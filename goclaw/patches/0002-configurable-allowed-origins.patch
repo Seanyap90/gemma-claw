@@ -1,0 +1,24 @@
+diff --git a/internal/config/config.go b/internal/config/config.go
+index 9b1c41e..c8af545 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -40,6 +40,7 @@ type GatewayConfig struct {
+ 	Port   int        `json:"port"`
+ 	Auth   AuthConfig `json:"auth"`
+ 	Reload ReloadConfig `json:"reload"`
++	AllowedOrigins []string `json:"allowedOrigins"`
+ }
+ 
+ type AuthConfig struct {
+diff --git a/internal/startup/startup.go b/internal/startup/startup.go
+index 26a4ec2..04db3b6 100644
+--- a/internal/startup/startup.go
++++ b/internal/startup/startup.go
+@@ -472,6 +472,7 @@ func StartGateway(configPath, version string, opts ...Options) (*Result, error)
+ 			slog.Info("config updated via settings page")
+ 		}),
+ 		LogBuffer:      logBuf,
++		AllowedOrigins: cfg.Gateway.AllowedOrigins,
+ 	})
+ 
+ 	cleanup := func() {

@@ -45,17 +45,18 @@ services:
       retries: 30
       start_period: 180s
 
-  # ── CPU-only transcription worker (yt-dlp + whisper.cpp) ────────────────
+  # ── GPU-capable transcription worker (yt-dlp + whisper.cpp + SmolVLM2) ────────────────
   media-worker:
     build: ./media-worker
     container_name: media-worker
     networks: [agentnet]
+    gpus: all
     environment:
       - WHISPER_MODEL=${WHISPER_MODEL}
       - INGEST_VISUAL=1
       - SMOLVLM_MODEL_DIR=/models/smolvlm2
-      - SMOLVLM_NGL=0
-      - SMOLVLM_MMPROJ_CPU=1        # non-empty => mmproj on CPU (8GB profile)
+      - SMOLVLM_NGL=999             # Full GPU offload (layers to GPU)
+      - SMOLVLM_PARALLEL=2          # Bounded concurrent frame requests
       - SMOLVLM_MAX_FRAMES=${SMOLVLM_MAX_FRAMES:-50}
       - SMOLVLM_THREADS=${SMOLVLM_THREADS:-4}
     volumes:

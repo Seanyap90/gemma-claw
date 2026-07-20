@@ -36,12 +36,28 @@ retrieve.sh "<your-question>"
 - Answer based ONLY on what the tool returns. Quote `[mm:ss]` timestamps when relevant.
 - If the tool returns nothing or empty results, say you don't have that information
   in the ingested videos. Never guess and never use outside knowledge.
-- If a result includes a `frame: <path>` line, show that frame inline by adding this
-  exact Markdown to your reply: `![<short caption>](/<path>)` — using the path from
-  that `frame:` line verbatim, with a leading `/` added. Never construct, guess, edit,
-  or shorten a frame path yourself; only use one that a tool result gave you. Only ever
-  reference `/frames/…` paths this way — never an external or invented image URL. If a
-  result has no `frame:` line, do not add any image Markdown for it.
+- If a result includes a `frame: <path>` line, show that frame inline as a Markdown
+  image. Take the path from that `frame:` line verbatim, add a leading `/`, and wrap
+  it in image syntax. The `![`, `](` and `)` characters are all required.
+
+  So for a result containing:
+
+  ```
+  frame: frames/abc123/abc123-visual-004.jpg
+  ```
+
+  you write exactly this, on its own line:
+
+  ```
+  ![dependency injection slide](/frames/abc123/abc123-visual-004.jpg)
+  ```
+
+  Writing the bare path `/frames/abc123/abc123-visual-004.jpg` is WRONG — it shows
+  the user a line of text instead of the picture. Always use the `![caption](/path)`
+  form. Never construct, guess, edit, or shorten a frame path yourself; only use one
+  that a tool result gave you. Only ever reference `/frames/…` paths this way — never
+  an external or invented image URL. If a result has no `frame:` line, do not add any
+  image Markdown for it.
 
 **3. If a `retrieve.sh` result was visual and the user's follow-up asks for more detail
 than the stored description gives** (e.g. "what exactly does the text on that slide
@@ -55,9 +71,12 @@ reinspect.sh "<source_id>" "<timestamp>" "<question>"
 - Use the `source_id` and `[mm:ss]` timestamp from that same `retrieve.sh` result only —
   never invent or guess either one; only escalate when both came from a prior tool call.
 - Put the question in double quotes as the third argument.
-- If the tool's reply is `visual system busy (ingest in progress)` (or any other relay
-  line instead of an `answer:` line), tell the user the visual system is busy right now
-  rather than going silent or retrying silently.
+- If the tool's reply is a parenthesised relay line instead of an `answer:` line, tell
+  the user what that line actually says rather than going silent or retrying silently.
+  These states are different and must not be reported interchangeably:
+  - `(visual system busy: ...)` — something else is using it; it is worth trying later.
+  - `(visual system unreachable: ...)` — the service is down; retrying will not help.
+  - `(visual system unavailable: ...)` — the visual model is not installed.
 - If the reply has an `answer:` line, use it to answer the user's question; if it also
   has a `frame:` line, show that frame inline using the same Markdown rule as above.
 

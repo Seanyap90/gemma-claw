@@ -1,17 +1,29 @@
-# Build stage 1: CPU-only llama-server for SmolVLM2 (no CUDA, no native ISA)
-FROM python:3.12-slim AS llama-build
+# Build stage 1: GPU-capable + native-ISA llama-server for SmolVLM2
+# Mirrors llama/Dockerfile: CUDA 12.1.1-devel base, GGML_CUDA_ARCH=89 for RTX 4060.
+FROM nvidia/cuda:12.1.1-devel-ubuntu22.04 AS llama-build
 RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential \
     && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp /src && \
-    cmake -B /src/build /src -DCMAKE_BUILD_TYPE=Release \
-      -DGGML_CUDA=OFF -DGGML_NATIVE=OFF && \
-    cmake --build /src/build --target llama-server -j"$(nproc)"
+WORKDIR /src
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp . && \
+    ln -sf /usr/local/cuda/lib64/stubs/libcuda.so \
+           /usr/local/cuda/lib64/stubs/libcuda.so.1
+RUN cmake -B build . -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_CUDA=ON -DGGML_CUDA_ARCH=89 \
+      -DCMAKE_EXE_LINKER_FLAGS="-L/usr/local/cuda/lib64/stubs" \
+      -DCMAKE_SHARED_LINKER_FLAGS="-L/usr/local/cuda/lib64/stubs" && \
+    LD_LIBRARY_PATH=/usr/local/cuda/lib64/stubs:${LD_LIBRARY_PATH:-} \
+    cmake --build build --target llama-server -j"$(nproc)"
 
-# CPU-only transcription worker: yt-dlp (captions/audio) + whisper.cpp (fallback).
-FROM python:3.12-slim
+# GPU-capable transcription worker: yt-dlp (captions/audio) + whisper.cpp (fallback).
+# Runtime stage includes CUDA libraries and libgomp for GPU-accelerated SmolVLM2.
+FROM nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04
 
+# jammy ships Python 3.10 as `python3` and provides no bare `python`; the build
+# steps below invoke `python`, so python-is-python3 supplies that symlink.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 python3-pip python-is-python3 \
       git build-essential cmake ffmpeg curl ca-certificates \
+      libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Build whisper.cpp as a self-contained static CLI (no shared-lib RPATH issues).
@@ -40,7 +52,8 @@ RUN ldconfig
 COPY init_models.sh entrypoint.sh /app/
 RUN chmod +x /app/init_models.sh /app/entrypoint.sh
 
-ENV WHISPER_MODEL=small \
+ENV LD_LIBRARY_PATH=/usr/local/lib:${LD_LIBRARY_PATH:-} \
+    WHISPER_MODEL=small \
     WHISPER_MODELS_DIR=/models \
     WHISPER_BIN=/opt/whisper.cpp/build/bin/whisper-cli \
     SPOOL_DIR=/spool

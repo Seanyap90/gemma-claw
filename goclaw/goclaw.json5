@@ -4,10 +4,15 @@
   "gateway": {
     "host": "0.0.0.0",
     "port": 18789,
-    // WebSocket upgrade otherwise rejects any Origin besides localhost/127.0.0.1
-    // (see goclaw/patches/0002-configurable-allowed-origins.patch). Add the
+    // Once any origin is configured here, the built-in localhost/127.0.0.1
+    // fallback in AllowedOrigins() (see goclaw/patches/0002-configurable-allowed-origins.patch)
+    // no longer applies, so loopback must be listed explicitly alongside the
     // Tailscale IP the chat UI is actually browsed from.
-    "allowedOrigins": ["http://100.115.180.59:18789"]
+    "allowedOrigins": [
+      "http://100.115.180.59:18789",
+      "http://localhost:18789",
+      "http://127.0.0.1:18789"
+    ]
   },
 
   // Local llama-server, spoken to over the OpenAI-compatible HTTP surface.

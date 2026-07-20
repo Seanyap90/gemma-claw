@@ -1,5 +1,5 @@
 diff --git a/internal/gateway/chat.go b/internal/gateway/chat.go
-index 099a128..fb6b551 100644
+index 099a128..f9039d6 100644
 --- a/internal/gateway/chat.go
 +++ b/internal/gateway/chat.go
 @@ -221,6 +221,7 @@ html.light #header .logo {
@@ -10,7 +10,7 @@ index 099a128..fb6b551 100644
  .msg.assistant .content h1,
  .msg.assistant .content h2,
  .msg.assistant .content h3,
-@@ -539,6 +540,17 @@ html.light #header .logo {
+@@ -539,6 +540,26 @@ html.light #header .logo {
  		// Apply formatting on the now-safe text
  		s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
  		s = s.replace(/\*(.+?)\*/g, '<em>$1</em>');
@@ -24,6 +24,15 @@ index 099a128..fb6b551 100644
 +				return '<img src="' + trimmed + '" alt="' + alt + '" loading="lazy">';
 +			}
 +			return alt;
++		});
++		// Bare frame paths: small local models often emit the path on its own line
++		// instead of the ![](...) form above. Render those too, under the identical
++		// allowlist (same-origin /frames/ prefix, .jpg/.jpeg only) — no new surface.
++		// Safe to run after the rule above: a path that rule emitted now sits inside
++		// src="..." and so is not preceded by whitespace/line-start, and the character
++		// class excludes quotes and angle brackets, so attribute breakout is impossible.
++		s = s.replace(/(^|\s)(\/frames\/[A-Za-z0-9_\-.\/]+\.jpe?g)(?=\s|$)/gm, function(m, pre, url) {
++			return pre + '<img src="' + url + '" alt="" loading="lazy">';
 +		});
  		// Validate link URLs — block javascript: and data: schemes
  		s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function(m, text, url) {

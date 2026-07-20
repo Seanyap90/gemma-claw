@@ -12,6 +12,7 @@ Both paths emit WebVTT, normalized to plain text with [mm:ss] anchors, so the
 downstream chunker and answer citations look identical regardless of source.
 """
 import base64
+import concurrent.futures
 import contextlib
 import fcntl
 import glob
@@ -334,6 +335,10 @@ def _describe_frame(port, fp, ts):
 
 SMOLVLM_PORT = 8081
 
+# Bounded concurrency: clamp to [1,4] to prevent context budget overflow (VP-I6).
+# Each slot needs ~512 tokens of context buffer (@ctx-size 4096 allows up to 8 slots safely).
+SMOLVLM_PARALLEL = max(1, min(4, int(os.environ.get("SMOLVLM_PARALLEL", "2"))))
+
 
 def smolvlm_model_dir():
     return os.environ.get("SMOLVLM_MODEL_DIR", "/models/smolvlm2")
@@ -358,15 +363,30 @@ def smolvlm_server(port=SMOLVLM_PORT):
         "-ngl", os.environ.get("SMOLVLM_NGL", "0"),
         "--host", "127.0.0.1", "--port", str(port),
         "--ctx-size", "4096", "-t", os.environ.get("SMOLVLM_THREADS", "4"),
+        "--parallel", str(SMOLVLM_PARALLEL),
         "--no-warmup"]
     if os.environ.get("SMOLVLM_MMPROJ_CPU"):
         cmd.append("--no-mmproj-offload")
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, bufsize=1)
+    server_output = []
     try:
         deadline, healthy = time.time() + 120, False
         while time.time() < deadline:
             if proc.poll() is not None:
-                raise RuntimeError("SmolVLM server exited during startup")
+                # Drain any remaining output
+                if proc.stdout:
+                    server_output.extend(proc.stdout.readlines())
+                output_tail = ''.join(server_output[-20:]) if server_output else "(no output captured)"
+                raise RuntimeError(f"SmolVLM server exited during startup.\nLast output:\n{output_tail}")
+            # Non-blocking read of available output
+            try:
+                line = proc.stdout.readline()
+                if line:
+                    server_output.append(line)
+                    app.logger.debug("smolvlm: %s", line.rstrip())
+            except Exception:
+                pass
             try:
                 if requests.get(f"http://127.0.0.1:{port}/health",
                                 timeout=2).status_code == 200:
@@ -375,7 +395,8 @@ def smolvlm_server(port=SMOLVLM_PORT):
                 pass
             time.sleep(1)
         if not healthy:
-            raise RuntimeError("SmolVLM server not healthy within 120s")
+            output_tail = ''.join(server_output[-20:]) if server_output else "(no output captured)"
+            raise RuntimeError(f"SmolVLM server not healthy within 120s.\nLast output:\n{output_tail}")
         yield port
     finally:
         proc.terminate()
@@ -388,9 +409,13 @@ def run_visual_pass(video, workdir, source_id=None):
     with smolvlm_server() as port:
         frames = _extract_frames(video, workdir, max_frames)
         descs, content_bearing_frames, no_c, err = [], [], 0, 0
-        for fp, ts in frames:
+        # Bounded parallel dispatch: submit up to SMOLVLM_PARALLEL concurrent requests
+        with concurrent.futures.ThreadPoolExecutor(max_workers=SMOLVLM_PARALLEL) as executor:
+            futures = [executor.submit(_describe_frame, port, fp, ts) for fp, ts in frames]
+        # Reduce in original index order to preserve timestamp ordering and seq monotonicity (VP-I2)
+        for i, (fp, ts) in enumerate(frames):
             try:
-                d = _describe_frame(port, fp, ts)
+                d = futures[i].result()
             except Exception as e:
                 err += 1; app.logger.warning("frame %s failed: %s", fp, e); continue
             if d is None: no_c += 1
