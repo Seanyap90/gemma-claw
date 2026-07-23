@@ -43,14 +43,20 @@ retrieve.sh "<your-question>"
   So for a result containing:
 
   ```
-  frame: frames/abc123/abc123-visual-004.jpg
+  frame: frames/<video_id>/<video_id>-visual-<NNN>.jpg
   ```
 
   you write exactly this, on its own line:
 
   ```
-  ![dependency injection slide](/frames/abc123/abc123-visual-004.jpg)
+  ![<3-6 word caption from the result's own text — never copied from this example>](/frames/<video_id>/<video_id>-visual-<NNN>.jpg)
   ```
+
+  **The caption inside `![...]` must be written fresh each time, from that specific
+  result's own retrieved text** — never a fixed phrase, never reused across different
+  frames, never copied from this instruction. `<video_id>`, `<NNN>`, and the caption
+  are all placeholders to be replaced with the real values from the tool result you
+  are rendering — do not output the literal angle-bracket text.
 
   Writing the bare path `/frames/abc123/abc123-visual-004.jpg` is WRONG — it shows
   the user a line of text instead of the picture. Always use the `![caption](/path)`

@@ -59,6 +59,8 @@ services:
       - SMOLVLM_PARALLEL=2          # Bounded concurrent frame requests
       - SMOLVLM_MAX_FRAMES=${SMOLVLM_MAX_FRAMES:-50}
       - SMOLVLM_THREADS=${SMOLVLM_THREADS:-4}
+      - SMOLVLM_SHA_MODEL=${SMOLVLM_SHA_MODEL:-}    # VA-1 weight pin
+      - SMOLVLM_SHA_MMPROJ=${SMOLVLM_SHA_MMPROJ:-}  # VA-1 weight pin
     volumes:
       - whisper-models:/models
       - media-spool:/spool

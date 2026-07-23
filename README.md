@@ -87,6 +87,10 @@ Agent behaviour lives in `goclaw/goclaw.json5` (provider, model, tool policy,
 exec allowlist, memory) and `goclaw/workspace-default/IDENTITY.md` (routing +
 grounding prompt).
 
+SmolVLM2 weights are checksum-pinned via `SMOLVLM_SHA_MODEL`/`SMOLVLM_SHA_MMPROJ`
+in `.env` (VA-1) — `init_models.sh`'s `BASE` URL follows HuggingFace's moving
+`resolve/main` ref, so the checksum is what actually pins the version.
+
 ## Design notes & gotchas (learned from the goclaw source)
 
 - **llama-server is built from source** (`llama/Dockerfile`), not the prebuilt

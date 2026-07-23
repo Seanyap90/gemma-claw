@@ -13,3 +13,6 @@ visual-intelligence-phase-ABC-spec.md
 smolvlm2-visual-pass-speedup-BACKLOG.md
 smolvlm2-visual-pass-speedup-SPEC.md
 gochat_frame_current_situation.png
+eval/runs/
+eval/groundtruth/
+eval/prompts/
