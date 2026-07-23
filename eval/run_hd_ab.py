@@ -46,6 +46,13 @@ MODELS = {
         "gguf": "/models/smolvlm2/Qwen3VL-2B-Instruct-Q4_K_M.gguf",
         "mmproj": "/models/smolvlm2/mmproj-Qwen3VL-2B-Instruct-F16.gguf",
     },
+    "qwen3vl4b": {
+        # 4B diagnostic follow-up (2026-07-23): Qwen/Qwen3-VL-4B-Instruct-GGUF, Q4_K_M
+        # (sha256 66358cb1...) + F16 mmproj (sha256 256f3a43...) - VRAM-tight beside
+        # Gemma (implementation doc §7), smoke-measured before any matrix run.
+        "gguf": "/models/smolvlm2/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+        "mmproj": "/models/smolvlm2/mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+    },
 }
 
 PRODUCTION_PROMPT = (

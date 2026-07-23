@@ -137,15 +137,104 @@ vendor's stated floor and blind to the temporal structure its architecture was t
 on. The test that was run answers "is this a safe drop-in replacement today," not "is
 this a better model." Those can — and here, plausibly do — have different answers.
 
+## 5b. Follow-up diagnostic — the sub-floor-token hypothesis, tested directly (2026-07-23)
+
+§3.2 raised a plausible mechanism: 196 image tokens vs. the vendor's 1024-token floor
+might explain the confident-fabrication pattern. Tested directly, in isolation, on the
+cheapest slice available — the bad4 subset (n=12), `qwen3vl/prod_prompt` only, single
+variable changed (`--image-min-tokens 1024` added, confirmed to actually suppress
+`llama.cpp`'s own floor warning — the setting took effect, this isn't a no-op flag).
+Script: `eval/qv_mintok_diagnostic.py`; results: `eval/runs/qv-mintok/`.
+
+| | n | Broad confab rate (bad4) |
+|---|---|---|
+| Baseline (no flag, from QV-D1) | 12 | 66.7% (8/12) |
+| Treatment (`--image-min-tokens 1024`) | 12 | 58.3% (7/12) |
+| Relative reduction | | **12.5%** — far under the 50% threshold |
+
+**Not a fix.** And the per-frame pattern argues against even a small real effect: one
+frame improved (`kvITrySpy_k#2`, 2/3→0/3 confabulated), a *different* frame got **worse**
+(`oe2zjRb51F0#5`, 0/3→2/3), and the single hardest frame (`oe2zjRb51F0#9`, illegible IDE
++ webcam PiP) was unchanged at 3/3 under both conditions. A systematic fix would move
+frames in one direction; this moved one frame each way, which is what call-to-call
+sampling noise at n=3/frame looks like, not a directional effect the flag caused.
+
+**Read on the hypothesis:** the sub-floor-token explanation for confabulation is **not
+supported** by direct test. Confabulation persists at essentially the same rate once the
+token floor is met, including on the frame the model failed on 100% of the time either
+way. This doesn't validate REJECT out of inertia — it's a genuine negative result that
+narrows the explanation space: whatever's driving the fabrication looks less like "the
+encoder is starved for input resolution" and more like a general disposition to produce
+fluent, specific-sounding completions when uncertain, independent of token budget. The
+other two limitations in §3 (no temporal/video context, SmolVLM2-tuned prompt) remain
+untested and are not addressed by this result either way.
+
+## 5c. Follow-up — Qwen3-VL-4B-Instruct, same test, same day (2026-07-23): **PASSES both arms**
+
+The implementation doc's §7 dismissed the 4B as "VRAM-tight" without measuring. Measured:
+it fits. Vendor GGUF (`Qwen/Qwen3-VL-4B-Instruct-GGUF`, Q4_K_M LM 2,497,281,664 B sha256
+`66358cb1…`, F16 mmproj 836,180,256 B sha256 `256f3a43…`, both verified against the
+vendor's LFS object IDs) loaded beside the running Gemma server with full offload:
+**peak 7671 / 8188 MiB during real inference → 517 MiB headroom** (floor: 300 MiB),
+Gemma healthcheck 200 throughout, clean return to baseline. Then the identical 168-sample
+matrix (`base` vs `qwen3vl4b` × `prod_prompt` vs `qwen_sampling`, same 14 frozen frames
+× 3 samples, same broad scorer), output in `eval/runs/qv4b/`:
+
+| Cell | Yield | Broad confab (n=42) | Bad4 confab (n=12) | Coverage (legible) |
+|---|---|---|---|---|
+| base / prod_prompt (same-run baseline) | 31.0% | 19.0% | 8.3% | 19.0% |
+| **qwen3vl4b / prod_prompt** | **52.4%** | **2.4% (1/42)** | **0%** | **76.2%** |
+| qwen3vl4b / qwen_sampling | 59.5% | 9.5% | 8.3% | 76.2% |
+
+| SPEC §5.2 condition | qwen3vl4b/prod_prompt |
+|---|---|
+| Broad confab reduction ≥50% | **+87.5% — PASS** |
+| Yield ≥ ½ base | PASS |
+| Coverage drop ≤20% | PASS (coverage **4×** base) |
+| `passes_HD_D7_broad` | **true** (both arms; prod_prompt is the stronger) |
+
+**The mechanism, verified in the raw text (not just the aggregate):** on every one of the
+12 samples across the 4 hand-adjudicated-illegible frames, the 4B replied with the
+literal string `NO_CONTENT` — 12/12. It also chose `NO_CONTENT` on the historically
+worst frame (`oe2zjRb51F0#004-ORIGINAL`, the kubectl-scale terminal that produced the
+original "Dependency Injection" confabulation). This is exactly the discriminating
+capability — "I can read this" vs "I'd be guessing" — whose absence was the fatal,
+shared failure mode of the HD fine-tune (HD decision record) and the 2B (§2 above). The
+2B filled its abstention margin with fabrication; the 4B keeps the margin *and* nearly
+quadruples key-fact coverage on the frames it does read.
+
+Scoring footnote: the single flagged prod_prompt sample (`RORhczcOrWs#9 s2`) in fact
+correctly transcribed the frame's one recorded key fact ("Configuring Your Kind
+Cluster") — the recorded fact string carries a `(page title)` annotation that no output
+can literally contain, so the substring match failed. Scorer artifact, applied uniformly
+to every model (comparability intact); the 4B's true prod_prompt confab rate is arguably
+0/42. Independent re-derivation of all cell numbers directly from
+`eval/runs/qv4b/raw_results.json` matched the rescorer's output exactly.
+
+**What a PASS here does and does not authorize.** This satisfies SPEC §5.2's gate
+arithmetic, but production activation was specced for the *2B* — two things need
+explicit revisiting before any env flip: (1) SPEC §4.2/AC-6's VRAM expectation ("peak
+delta ≤ SmolVLM2's measured 3.19 GiB") — the 4B's measured smoke delta is ~3.55 GiB, so
+it fails that written expectation while comfortably meeting the real constraint (the
+300 MiB headroom floor, with 517 MiB); the criterion needs a deliberate amendment, not a
+silent reinterpretation. (2) The QV-E gates (full `visual:true` ingest VRAM profile,
+production parity on `oe2zjRb51F0`, rollback drill) were never run for the 4B. The
+existing QV-A plumbing (env-configurable filenames, `SMOLVLM_VISION_ARCH=qwen3vl` — the
+arch formula is identical for 2B and 4B) supports the 4B without further code changes.
+
 ## 6. If a fairer capability test is wanted
 
-None of the following were authorized or run — each is a SPEC-level decision, not
-something to execute unilaterally off a user comment:
+None of the following were authorized or run (as full re-gates) — each remaining item is
+still a SPEC-level decision, not something to execute unilaterally off a user comment:
 
-1. **Re-run QV-2 with `--image-min-tokens 1024`** (or a larger frame geometry that
-   clears the floor naturally, e.g. the VA-6 1152×768 arm — which SPEC §1.3 computes at
-   864 tokens, still under 1024, so even VA-6's promoted geometry may not clear it;
-   1536×768 or similar would be needed). Cheapest, most direct test of the §3.1 hypothesis.
+1. ~~Re-run QV-2 with `--image-min-tokens 1024`~~ — **done as a bad4-subset diagnostic,
+   §5b: not a fix (12.5% relative reduction, noise-level, mixed per-frame direction).** A
+   full 168-sample re-gate with the flag is very unlikely to change the REJECT outcome
+   given this result and is not recommended as a next step. A larger frame geometry that
+   clears the 1024 floor *by construction* (SPEC §1.3: even VA-6's 1152×768 arm computes
+   to only 864 tokens, still under the floor; ~1536×768 or larger would be needed) is a
+   different, untested lever — the diagnostic above tested "meet the floor without more
+   pixels," not "meet the floor by giving the encoder more to work with."
 2. **A native-video-mode reconstruction** — the only way to test the capability the
    model card actually benchmarks. Requires breaking the `86a9c79` llama.cpp pin and a
    `run_visual_pass` redesign; explicitly the "second phase" the original implementation
@@ -164,6 +253,8 @@ something to execute unilaterally off a user comment:
   (narrow, informational only per SPEC I-QV4), `eval/runs/qv/hd2_summary_v2.json` (broad,
   authoritative).
 - Smoke test transcripts: `eval/smoke/qwen3vl-smoke-2026-07-23.md`.
+- Sub-floor-token diagnostic: `eval/qv_mintok_diagnostic.py`,
+  `eval/runs/qv-mintok/raw_results.json` + `summary.json` (§5b).
 - Artifact provenance: `media-worker/init_models.sh` (QV-C1 fetch), SHA pins in
   `profile.local-8gb.env` / `profile.big-gpu.env`.
 - Governing documents: `qwen3vl-adaptation-SPEC.md` §5.2 (verdict rule),
