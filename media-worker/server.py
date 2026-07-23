@@ -329,13 +329,29 @@ NO_CONTENT_RE = re.compile(r"^[\s\W]*no[_\s]?content[\s\W]*$", re.I)
 # way out of that loop without materially hurting factual accuracy at this
 # task's short max_tokens. Shared by the ingest-time pass and /reinspect so
 # both see the same behaviour.
-SMOLVLM_SAMPLING = {"temperature": 0.3, "frequency_penalty": 0.4}
+#
+# QV SPEC §3.1: overridable via SMOLVLM_TEMPERATURE / SMOLVLM_FREQ_PENALTY /
+# SMOLVLM_TOP_P for models tuned differently than SmolVLM2 (e.g. Qwen3-VL).
+# SMOLVLM_TOP_P is unset by default and omitted from the payload entirely when
+# unset - top_p is not part of SmolVLM2's tuning and must not silently appear.
+# Checked for truthiness, not `is not None`: docker-compose's `${VAR:-}` list
+# syntax always injects the var (as "", not absent) when the host leaves it
+# unset, so "" must be treated the same as "not provided" here.
+def smolvlm_sampling():
+    sampling = {
+        "temperature": float(os.environ.get("SMOLVLM_TEMPERATURE", "0.3")),
+        "frequency_penalty": float(os.environ.get("SMOLVLM_FREQ_PENALTY", "0.4")),
+    }
+    top_p = os.environ.get("SMOLVLM_TOP_P")
+    if top_p:
+        sampling["top_p"] = float(top_p)
+    return sampling
 
 
 def _describe_frame(port, fp, ts):
     with open(fp, "rb") as fh:
         b64 = base64.b64encode(fh.read()).decode()
-    payload = {"model": "smolvlm2", "max_tokens": 256, **SMOLVLM_SAMPLING,
+    payload = {"model": "smolvlm2", "max_tokens": 256, **smolvlm_sampling(),
         "messages": [{"role": "user", "content": [
             {"type": "image_url",
              "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
@@ -353,6 +369,18 @@ SMOLVLM_PORT = 8081
 SMOLVLM_CTX_SIZE = int(os.environ.get("SMOLVLM_CTX_SIZE", "4096"))
 
 
+def smolvlm_vision_arch():
+    """QV SPEC §3.1: SMOLVLM_VISION_ARCH selects the image-token formula in
+    _safe_parallel. Unrecognized values fail fast rather than silently falling
+    back to a formula that may under-count tokens (QV SPEC §3.1 error policy)."""
+    arch = os.environ.get("SMOLVLM_VISION_ARCH", "idefics3")
+    if arch not in ("idefics3", "qwen3vl"):
+        raise RuntimeError(
+            f"SMOLVLM_VISION_ARCH={arch!r} is not a supported vision architecture; "
+            f"expected one of: idefics3, qwen3vl")
+    return arch
+
+
 def _safe_parallel(width, height, requested, ctx_size=SMOLVLM_CTX_SIZE, max_tokens=256):
     """VA-7 / VA-D9: resolution-aware replacement for VP-I6's fixed '>=512 tokens/slot'.
 
@@ -363,9 +391,19 @@ def _safe_parallel(width, height, requested, ctx_size=SMOLVLM_CTX_SIZE, max_toke
     512-token assumption and truncates silently rather than erroring (SPEC S5) -
     this computes the real per-request ceiling and clamps to what ctx_size can
     actually hold, logging when it has to clamp below what was requested.
+
+    QV SPEC §1.3: qwen3vl's dynamic-resolution encoder has no tile grid - it
+    patchifies at 16px with a 2x2 merge, giving ceil(w/32)*ceil(h/32) tokens
+    directly, no +1 global-view tile. Selected by SMOLVLM_VISION_ARCH; the
+    +146 prompt-overhead and SAFETY_MARGIN constants below are shared across
+    both architectures (QV SPEC §1.3).
     """
-    tiles = -(-width // 384) * -(-height // 384) + 1  # ceil(w/384)*ceil(h/384)+1
-    image_tokens = tiles * 81
+    arch = smolvlm_vision_arch()
+    if arch == "qwen3vl":
+        image_tokens = -(-width // 32) * -(-height // 32)  # ceil(w/32)*ceil(h/32)
+    else:
+        tiles = -(-width // 384) * -(-height // 384) + 1  # ceil(w/384)*ceil(h/384)+1
+        image_tokens = tiles * 81
     # +146 prompt overhead (SPEC S5) + a fixed safety margin: idefics3 adds
     # row/column separator tokens between tiles that this formula doesn't model
     # exactly, and per-frame prompt/output length varies. Without a margin, the
@@ -395,10 +433,25 @@ def smolvlm_model_dir():
     return os.environ.get("SMOLVLM_MODEL_DIR", "/models/smolvlm2")
 
 
+def smolvlm_model_file():
+    return os.environ.get("SMOLVLM_MODEL_FILE", "SmolVLM2-2.2B-Instruct-Q4_K_M.gguf")
+
+
+def smolvlm_mmproj_file():
+    return os.environ.get("SMOLVLM_MMPROJ_FILE", "mmproj-SmolVLM2-2.2B-Instruct-f16.gguf")
+
+
+def smolvlm_model_name():
+    """Truthful provenance (SPEC I-QV7): the served model's identity, derived from
+    the configured filename, not hardcoded."""
+    f = smolvlm_model_file()
+    return f[:-5] if f.endswith(".gguf") else f
+
+
 def smolvlm_gguf_present():
     d = smolvlm_model_dir()
-    return (os.path.exists(f"{d}/SmolVLM2-2.2B-Instruct-Q4_K_M.gguf") and
-            os.path.exists(f"{d}/mmproj-SmolVLM2-2.2B-Instruct-f16.gguf"))
+    return (os.path.exists(f"{d}/{smolvlm_model_file()}") and
+            os.path.exists(f"{d}/{smolvlm_mmproj_file()}"))
 
 
 @contextlib.contextmanager
@@ -415,8 +468,8 @@ def smolvlm_server(port=SMOLVLM_PORT, parallel=None):
         parallel = SMOLVLM_PARALLEL
     model_dir = smolvlm_model_dir()
     cmd = ["llama-server",
-        "-m", f"{model_dir}/SmolVLM2-2.2B-Instruct-Q4_K_M.gguf",
-        "--mmproj", f"{model_dir}/mmproj-SmolVLM2-2.2B-Instruct-f16.gguf",
+        "-m", f"{model_dir}/{smolvlm_model_file()}",
+        "--mmproj", f"{model_dir}/{smolvlm_mmproj_file()}",
         "-ngl", os.environ.get("SMOLVLM_NGL", "0"),
         "--host", "127.0.0.1", "--port", str(port),
         "--ctx-size", str(SMOLVLM_CTX_SIZE), "-t", os.environ.get("SMOLVLM_THREADS", "4"),
@@ -532,7 +585,7 @@ def run_visual_pass(video, workdir, source_id=None):
                 "frames_processed": len(frames), "frames_with_content": with_c,
                 "frames_no_content": no_c, "frames_errored": err,
                 "frames": frames_array,
-                "model": "SmolVLM2-2.2B-Instruct-Q4_K_M", "sampling": "uniform"}
+                "model": smolvlm_model_name(), "sampling": "uniform"}
 
 
 @app.post("/ingest")
@@ -655,7 +708,7 @@ def parse_ts_seconds(ts):
 def _ask_frame(port, frame_abs_path, question):
     with open(frame_abs_path, "rb") as fh:
         b64 = base64.b64encode(fh.read()).decode()
-    payload = {"model": "smolvlm2", "max_tokens": 256, **SMOLVLM_SAMPLING,
+    payload = {"model": "smolvlm2", "max_tokens": 256, **smolvlm_sampling(),
         "messages": [{"role": "user", "content": [
             {"type": "image_url",
              "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},

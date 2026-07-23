@@ -16,20 +16,36 @@ text (no new model calls):
     confabulation signal than silence would be.
 confabulated_broad = hallucinated (original phrase match) OR over_generated OR zero_coverage_confab
 
-Usage (inside media-worker): python3 rescore_hd2.py
+Generalized by QV-B2 (qwen3vl-adaptation-BACKLOG.md) to take --dir so the same rescorer
+runs against the QV-2 gate's output (SPEC qwen3vl-adaptation-SPEC.md §3.6) without
+touching /eval/runs/hd - the immutable HD evidence base (SPEC I-QV3). Also adds
+mean_key_fact_coverage_on_legible per cell and a coverage-drop-vs-base condition to the
+verdict, needed for the QV-2 PASS definition (SPEC §5.2); the confabulation scoring
+signals themselves (over_generated, zero_coverage_confab, MIN_SUBSTANTIVE_LEN) are
+unchanged.
+
+Usage (inside media-worker):
+  python3 rescore_hd2.py [--dir /eval/runs/hd]
 """
+import argparse
 import json
 from pathlib import Path
 from collections import defaultdict
 
-RAW = Path("/eval/runs/hd/raw_results.json")
-HAND_SET = Path("/eval/groundtruth/hand_set.json")
-OUT = Path("/eval/runs/hd/hd2_summary_v2.json")
-
 MIN_SUBSTANTIVE_LEN = 25  # chars; guards against flagging trivial non-answers like "Code shown."
+HAND_SET = Path("/eval/groundtruth/hand_set.json")
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dir", default="/eval/runs/hd",
+                     help="directory holding raw_results.json; hd2_summary_v2.json is "
+                          "written here too (QV runs must pass /eval/runs/qv - SPEC I-QV3)")
+    args = ap.parse_args()
+    run_dir = Path(args.dir)
+    RAW = run_dir / "raw_results.json"
+    OUT = run_dir / "hd2_summary_v2.json"
+
     raw = json.loads(RAW.read_text())
     hand_set = json.loads(HAND_SET.read_text())
     entries = {(e["video_id"], e["seq"]): e for e in hand_set["entries"]}
@@ -62,6 +78,11 @@ def main():
         bad4 = [r for r in rows if r["is_bad4"]]
         n = len(rows)
         n_bad4 = len(bad4)
+        # Same legible-row definition as run_hd_ab.summarize (QV SPEC §3.6): non-bad4
+        # rows the hand set recorded real key_facts for, using each row's already-scored
+        # "coverage" field (set by run_hd_ab.score_sample, carried through raw_results.json).
+        legible_rows = [r for r in rows if not r["is_bad4"] and r["key_facts_total"] > 0]
+        coverages = [r["coverage"] for r in legible_rows if r["coverage"] is not None]
         summary[f"{model}/{arm}"] = {
             "n_samples": n,
             "yield_rate": sum(1 for r in rows if r["outcome"] == "description") / n,
@@ -72,6 +93,7 @@ def main():
             "over_generated_count": sum(1 for r in rows if r["over_generated"]),
             "zero_coverage_confab_count": sum(1 for r in rows if r["zero_coverage_confab"]),
             "narrow_hallucination_count": sum(1 for r in rows if r["hallucinated"]),
+            "mean_key_fact_coverage_on_legible": (sum(coverages) / len(coverages)) if coverages else None,
         }
 
     # HD-D7 verdict using the BROAD, all-frames confabulation rate (bad4 alone has too few
@@ -85,10 +107,18 @@ def main():
         base_rate = base["broad_confab_rate_all"]
         reduction = (1 - s["broad_confab_rate_all"] / base_rate) if base_rate else None
         yield_ok = s["yield_rate"] >= 0.5 * base["yield_rate"] if base["yield_rate"] else True
-        passes = reduction is not None and reduction >= 0.5 and yield_ok
+        base_cov = base["mean_key_fact_coverage_on_legible"]
+        s_cov = s["mean_key_fact_coverage_on_legible"]
+        # QV SPEC §5.2: coverage drop <=20% relative to base; absent on either side
+        # (no legible rows to measure) is not a failure - matches run_hd_ab.apply_verdict.
+        cov_drop = (1 - s_cov / base_cov) if (base_cov and s_cov is not None) else None
+        cov_ok = cov_drop is None or cov_drop <= 0.20
+        passes = reduction is not None and reduction >= 0.5 and yield_ok and cov_ok
         verdict["candidates"][cell] = {
             "broad_confab_reduction_vs_base": reduction,
             "yield_ok": yield_ok,
+            "coverage_drop_vs_base": cov_drop,
+            "coverage_ok": cov_ok,
             "passes_HD_D7_broad": passes,
         }
 

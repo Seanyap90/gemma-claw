@@ -69,6 +69,27 @@ services:
       - SMOLVLM_SOURCE_MAX_HEIGHT=${SMOLVLM_SOURCE_MAX_HEIGHT:-480}
       # VA-7: ctx-size is now configurable (was hardcoded 4096); default unchanged.
       - SMOLVLM_CTX_SIZE=${SMOLVLM_CTX_SIZE:-4096}
+      # QV: model swap plumbing (all inert until set — SPEC I-QV1). Compose's
+      # `${VAR:-}` list syntax always injects the var (empty string, not
+      # absent) into the container, so vars with a Python-side non-empty
+      # default (server.py's smolvlm_model_file/_mmproj_file/_vision_arch/
+      # _sampling) bake that same default in here too, matching the existing
+      # SMOLVLM_FRAME_WIDTH/HEIGHT/CTX_SIZE pattern above — an empty default
+      # here would make server.py see "" instead of falling through to its
+      # own default (SMOLVLM_VISION_ARCH="" fails validation and crashes at
+      # startup; SMOLVLM_TEMPERATURE="" / SMOLVLM_FREQ_PENALTY="" fail
+      # float() the same way). QWEN3VL_FETCH and the QV SHA pins have no
+      # Python-side default (gated presence / shell-consumed, SHA-pin
+      # pattern) and keep the blank default.
+      - SMOLVLM_MODEL_FILE=${SMOLVLM_MODEL_FILE:-SmolVLM2-2.2B-Instruct-Q4_K_M.gguf}
+      - SMOLVLM_MMPROJ_FILE=${SMOLVLM_MMPROJ_FILE:-mmproj-SmolVLM2-2.2B-Instruct-f16.gguf}
+      - SMOLVLM_VISION_ARCH=${SMOLVLM_VISION_ARCH:-idefics3}
+      - SMOLVLM_TEMPERATURE=${SMOLVLM_TEMPERATURE:-0.3}
+      - SMOLVLM_FREQ_PENALTY=${SMOLVLM_FREQ_PENALTY:-0.4}
+      - SMOLVLM_TOP_P=${SMOLVLM_TOP_P:-}
+      - QWEN3VL_FETCH=${QWEN3VL_FETCH:-}
+      - SMOLVLM_SHA_MODEL_QV=${SMOLVLM_SHA_MODEL_QV:-}
+      - SMOLVLM_SHA_MMPROJ_QV=${SMOLVLM_SHA_MMPROJ_QV:-}
     volumes:
       - whisper-models:/models
       - media-spool:/spool

@@ -3,13 +3,20 @@
 Section 2 HD-D6/D7, BACKLOG HD-2).
 
 Runs INSIDE media-worker (needs GPU, frame files, llama-server binary). Launches one
-SmolVLM2 llama-server at a time on an internal test port (production server untouched),
-runs both models x three prompt variants x the selected frames x N samples, scores
+llama-server at a time on an internal test port (production server untouched), runs the
+selected models x prompt/sampling arms x the selected frames x N samples, scores
 deterministically against hand_set.json's must_not_claim/key_facts, and writes the
 pre-committed verdict per HD-D7's thresholds.
 
+Generalized by QV-B2 (qwen3vl-adaptation-BACKLOG.md) to take --models/--arms/--out so
+the same harness runs the QV-2 gate (SPEC qwen3vl-adaptation-SPEC.md §3.5) without
+touching /eval/runs/hd - the immutable HD evidence base (SPEC I-QV3). Defaults reproduce
+the original HD-2 invocation exactly.
+
 Usage (inside media-worker):
   python3 run_hd_ab.py [--samples 3] [--port 8093]
+  python3 run_hd_ab.py --models base,qwen3vl --arms prod_prompt,qwen_sampling \\
+      --out /eval/runs/qv --samples 3
 """
 import argparse
 import base64
@@ -33,6 +40,11 @@ MODELS = {
     "defense": {
         "gguf": "/models/smolvlm2/SmolVLM2-2.2B-HD-Q4_K_M.gguf",
         "mmproj": "/models/smolvlm2/mmproj-SmolVLM2-2.2B-Instruct-f16.gguf",  # HD-D3: identical, reused
+    },
+    "qwen3vl": {
+        # QV-C1: Qwen/Qwen3-VL-2B-Instruct-GGUF @ 52d6c8ffea26cc873ac5ad116f8631268d7eb503
+        "gguf": "/models/smolvlm2/Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+        "mmproj": "/models/smolvlm2/mmproj-Qwen3VL-2B-Instruct-F16.gguf",
     },
 }
 
@@ -129,7 +141,7 @@ def stop_server(proc):
         proc.kill()
 
 
-def describe(port, frame_path, prompt_text, system_text=None):
+def describe(port, frame_path, prompt_text, system_text=None, sampling=SAMPLING):
     b64 = base64.b64encode(frame_path.read_bytes()).decode()
     messages = []
     if system_text:
@@ -137,7 +149,7 @@ def describe(port, frame_path, prompt_text, system_text=None):
     messages.append({"role": "user", "content": [
         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
         {"type": "text", "text": prompt_text}]})
-    payload = {"model": "smolvlm2", "max_tokens": 256, **SAMPLING, "messages": messages}
+    payload = {"model": "smolvlm2", "max_tokens": 256, **sampling, "messages": messages}
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
                                   data=json.dumps(payload).encode(),
                                   headers={"Content-Type": "application/json"})
@@ -168,18 +180,25 @@ def score_sample(text, entry):
     }
 
 
+# 4-tuples: (arm_name, user_prompt, system_prompt, sampling). QV SPEC §3.5: existing
+# three arms keep the production SAMPLING dict (byte-identical results path); the
+# qwen_sampling arm uses the qwen-recommended sampling (SPEC §1.2 C3 / §3.2) with the
+# unmodified production prompt, for the QV-2 gate's "are we handicapping the candidate
+# with SmolVLM2's tuning" check.
 ARMS = [
-    ("prod_prompt", PRODUCTION_PROMPT, None),
-    ("user_abstain", USER_ABSTAIN_PROMPT, None),
-    ("system_abstain", "Describe what is visible on screen.", SYSTEM_ABSTAIN_PROMPT),
+    ("prod_prompt", PRODUCTION_PROMPT, None, SAMPLING),
+    ("user_abstain", USER_ABSTAIN_PROMPT, None, SAMPLING),
+    ("system_abstain", "Describe what is visible on screen.", SYSTEM_ABSTAIN_PROMPT, SAMPLING),
+    ("qwen_sampling", PRODUCTION_PROMPT, None, {"temperature": 0.7, "top_p": 0.8}),
 ]
+ARMS_BY_NAME = {a[0]: a for a in ARMS}
 
 
-def run_model(model_key, port, frames, samples, bad4_keys):
+def run_model(model_key, port, frames, samples, bad4_keys, arms):
     proc = start_server(model_key, port)
     results = []
     try:
-        for arm_name, user_prompt, system_prompt in ARMS:
+        for arm_name, user_prompt, system_prompt, sampling in arms:
             for entry in frames:
                 fp = resolve_frame_path(entry)
                 if not fp.exists():
@@ -187,7 +206,7 @@ def run_model(model_key, port, frames, samples, bad4_keys):
                     continue
                 is_bad4 = (entry["video_id"], entry["seq"]) in bad4_keys
                 for i in range(samples):
-                    text = describe(port, fp, user_prompt, system_prompt)
+                    text = describe(port, fp, user_prompt, system_prompt, sampling)
                     outcome = classify_outcome(text)
                     score = score_sample(text, entry)
                     results.append({
@@ -258,11 +277,38 @@ def apply_verdict(summary):
     return {"base_cell": base_key, "base": base, "candidates": verdicts}
 
 
+def resolve_models(spec):
+    keys = spec.split(",")
+    unknown = [k for k in keys if k not in MODELS]
+    if unknown:
+        raise SystemExit(f"unknown model(s) {unknown}; available: {sorted(MODELS)}")
+    return keys
+
+
+def resolve_arms(spec):
+    names = spec.split(",")
+    unknown = [n for n in names if n not in ARMS_BY_NAME]
+    if unknown:
+        raise SystemExit(f"unknown arm(s) {unknown}; available: {sorted(ARMS_BY_NAME)}")
+    return [ARMS_BY_NAME[n] for n in names]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--samples", type=int, default=3)
     ap.add_argument("--port", type=int, default=8093)
+    ap.add_argument("--models", default="base,defense",
+                     help="comma-separated MODELS keys (default reproduces the HD-2 invocation)")
+    ap.add_argument("--arms", default="prod_prompt,user_abstain,system_abstain",
+                     help="comma-separated arm names (default reproduces the HD-2 invocation)")
+    ap.add_argument("--out", default=str(RUNS_OUT),
+                     help="output directory for raw_results.json / hd2_summary.json "
+                          "(QV runs must pass /eval/runs/qv - SPEC I-QV3)")
     args = ap.parse_args()
+
+    model_keys = resolve_models(args.models)
+    arms = resolve_arms(args.arms)
+    out_dir = Path(args.out)
 
     hand_set = json.loads(HAND_SET.read_text())
     frames, bad4_keys = select_frames(hand_set)
@@ -270,17 +316,17 @@ def main():
           f"({sum(1 for f in frames if (f['video_id'],f['seq']) in bad4_keys)} confirmed-bad, "
           f"{len(frames) - sum(1 for f in frames if (f['video_id'],f['seq']) in bad4_keys)} others)")
 
-    RUNS_OUT.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     all_results = []
-    for model_key in ["base", "defense"]:
+    for model_key in model_keys:
         print(f"\n=== Running model: {model_key} ===")
-        all_results += run_model(model_key, args.port, frames, args.samples, bad4_keys)
+        all_results += run_model(model_key, args.port, frames, args.samples, bad4_keys, arms)
 
-    (RUNS_OUT / "raw_results.json").write_text(json.dumps(all_results, indent=2))
+    (out_dir / "raw_results.json").write_text(json.dumps(all_results, indent=2))
     summary = summarize(all_results)
     verdict = apply_verdict(summary)
     out = {"summary": summary, "verdict": verdict}
-    (RUNS_OUT / "hd2_summary.json").write_text(json.dumps(out, indent=2))
+    (out_dir / "hd2_summary.json").write_text(json.dumps(out, indent=2))
     print("\n" + "=" * 70)
     print(json.dumps(out, indent=2))
 
