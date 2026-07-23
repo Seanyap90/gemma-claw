@@ -305,6 +305,13 @@ help *combined* with legible input (VA-D10 keeps it independently measured) — 
 sufficient on its own, and VA-6 is now the priority lever for the still-open vision-layer
 confabulations.
 
+**Independently reconfirmed on a second model checkpoint (HD-2, 2026-07-23).** The same
+user-vs-system-role abstention prompts were re-tested against the hallucination-defense
+fine-tune (see §7's off-the-shelf-swap note below) with a properly broadened scorer (the
+first pass here under-measured — see `HD-decision-record-2026-07-23.md`): confabulation rose
+3.0–3.1× over baseline on **both** checkpoints, not just base. Prompting's failure here is not
+an artifact of this one model's specific weights.
+
 **This does NOT resolve the vision-layer confabulations (§0, and the 3 more found below).**
 Those are a **separate defect**: SmolVLM2's *stored* description is itself wrong (invents
 "Dependency Injection", "Dapr-RESTful", "Deep-RD Deploy/Keras" for frames that don't show
@@ -344,6 +351,22 @@ stage** — you pull the rung the crux points at, not all of them.
 | 5 | **Retrieval tuning** — `n` per mode; scope; enough recall for a deep dive | retrieval | `retrieve.sh` args / `/retrieve` params | revert args |
 | 6 | *(plateau)* stronger **synthesis** model via the existing profile swap (E4B → larger Gemma) | synthesis | `LLAMA_MODEL` env | swap back |
 | 7 | *(last resort, VA-D15)* fine-tune SmolVLM2 | description | new pipeline | n/a |
+
+**Description-stage off-the-shelf swap — tested out of sequence, REJECTED (2026-07-23).** A
+user-directed investigation (`smolvlm2-hallucination-defense-SPEC.md`/`-BACKLOG.md`) tested
+`NANI-Nithin/SmolVLM-Hallucination-Defense-Merged` — a QLoRA anti-sycophancy fine-tune of our
+exact base — against the frozen eval, alongside re-testing lever 2 (VISUAL_PROMPT abstention,
+both user- and system-role) on **both** checkpoints. All 6 tested configurations underperformed
+unmodified production: every intervention raised the model's willingness to answer (yield
+26%→100%) without raising accuracy, so confabulation rate rose 2.7–3.1×, not fell. Full data
+and methodology (including a scorer blind spot found and fixed mid-investigation — exact-phrase
+matching missed novel confabulations) in `HD-decision-record-2026-07-23.md`. **This satisfies
+VA-D15(b)'s "an off-the-shelf model swap is explicitly rejected" for this candidate** — it does
+not exhaust the ladder. Lever 3 (region cropping) remains untested; **lever 1 (VA-6/VA-7,
+already implemented and inert) is the next lever to promote**, per both the original ordering
+and the HD decision record's own fallback — not lever 7. A *domain-matched* fine-tune (trained
+on our own screencast frames, not COCO photos) is not ruled out by this result and would re-enter
+through VA-I8 only after lever 1 and 3 are exhausted.
 
 **Provenance, GPU, and context-budget (preconditions, carried from prior revision, condensed):**
 
