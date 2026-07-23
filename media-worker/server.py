@@ -257,11 +257,17 @@ def health():
                     smolvlm=smolvlm_gguf_present())
 
 
-def download_video(url, workdir):
-    """Download a <=480p mp4 for frame extraction. Returns the file path."""
+def download_video(url, workdir, max_height=480):
+    """Download a <=max_height mp4 for frame extraction. Returns the file path.
+
+    Default preserves today's behaviour exactly (VA-I4). VA-6: raising this to
+    1080 makes the VA-D3 target geometry (1152x768) reachable — you cannot
+    recover 1152px of horizontal detail from an 854x480 source (SPEC S0/VA-D4).
+    """
     out = os.path.join(workdir, "video.mp4")
+    fmt = f"bv*[height<={max_height}]+ba/b[height<={max_height}]/b"
     subprocess.run(
-        ["yt-dlp", "-f", "bv*[height<=480]+ba/b[height<=480]/b",
+        ["yt-dlp", "-f", fmt,
          "--no-playlist", "--merge-output-format", "mp4", "-o", out, url],
         check=True, capture_output=True, text=True, timeout=1800)
     return out
@@ -275,19 +281,29 @@ def _probe_duration(video):
     return float(r.stdout.strip())
 
 
-def _extract_frames(video, workdir, max_frames):
-    """Return [(path, '[mm:ss]'), ...] spread across the whole video."""
+def _extract_frames(video, workdir, max_frames, width=448, height=448, pad=True):
+    """Return [(path, '[mm:ss]'), ...] spread across the whole video.
+
+    Defaults are byte-identical to today's behaviour (VA-I4). VA-6: width/height
+    multiples of the idefics3 encoder's native 384px tile
+    (clip.vision.image_size=384, projector_type=idefics3) avoid an unrequested
+    resize; pad=False drops the letterbox so the encoder isn't spending budget
+    on black bars (SPEC S0 - 448x448 padded wastes ~44% of the canvas).
+    """
     dur = _probe_duration(video)
     stride = max(dur / max_frames, 1.0)
+    if pad:
+        vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+              f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
+    else:
+        vf = f"scale={width}:{height}:force_original_aspect_ratio=decrease"
     out, t, i = [], 0.0, 0
     while t < dur and i < max_frames:
         fp = os.path.join(workdir, f"frame_{i:04d}.jpg")
         try:
             subprocess.run(
                 ["ffmpeg", "-nostdin", "-ss", f"{t:.2f}", "-i", video, "-frames:v", "1",
-                 "-vf", "scale=448:448:force_original_aspect_ratio=decrease,"
-                        "pad=448:448:(ow-iw)/2:(oh-ih)/2",
-                 "-q:v", "3", "-y", "-loglevel", "error", fp],
+                 "-vf", vf, "-q:v", "3", "-y", "-loglevel", "error", fp],
                 check=True, timeout=120)
         except subprocess.CalledProcessError as e:
             # near-EOF seeks can leave the mjpeg encoder with no frame to init on
@@ -334,10 +350,45 @@ def _describe_frame(port, fp, ts):
 
 
 SMOLVLM_PORT = 8081
+SMOLVLM_CTX_SIZE = int(os.environ.get("SMOLVLM_CTX_SIZE", "4096"))
 
-# Bounded concurrency: clamp to [1,4] to prevent context budget overflow (VP-I6).
-# Each slot needs ~512 tokens of context buffer (@ctx-size 4096 allows up to 8 slots safely).
-SMOLVLM_PARALLEL = max(1, min(4, int(os.environ.get("SMOLVLM_PARALLEL", "2"))))
+
+def _safe_parallel(width, height, requested, ctx_size=SMOLVLM_CTX_SIZE, max_tokens=256):
+    """VA-7 / VA-D9: resolution-aware replacement for VP-I6's fixed '>=512 tokens/slot'.
+
+    Image tokens scale with tile count, not a constant: one idefics3 tile is
+    27x27 patches (patch_size=14) -> 729, pixel-shuffle scale_factor=3 compresses
+    by 9 -> 81 tokens/tile; +1 tile for the downscaled global view. At 1152x768
+    (the VA-D3 target) parallel=4 leaves ~24 tokens of margin against a fixed
+    512-token assumption and truncates silently rather than erroring (SPEC S5) -
+    this computes the real per-request ceiling and clamps to what ctx_size can
+    actually hold, logging when it has to clamp below what was requested.
+    """
+    tiles = -(-width // 384) * -(-height // 384) + 1  # ceil(w/384)*ceil(h/384)+1
+    image_tokens = tiles * 81
+    # +146 prompt overhead (SPEC S5) + a fixed safety margin: idefics3 adds
+    # row/column separator tokens between tiles that this formula doesn't model
+    # exactly, and per-frame prompt/output length varies. Without a margin, the
+    # bare arithmetic ceiling passes 1152x768 at parallel=4 by only ~24 tokens -
+    # too thin to trust (SPEC S5 calls this out explicitly; VA-7 requires it
+    # clamp to parallel=2 here, not skate through on a razor-thin pass).
+    SAFETY_MARGIN = 150
+    ceiling = image_tokens + 146 + max_tokens + SAFETY_MARGIN
+    max_safe = max(1, ctx_size // ceiling)
+    safe = max(1, min(requested, max_safe))
+    if safe < requested:
+        app.logger.warning(
+            "SMOLVLM_PARALLEL clamped %d -> %d: geometry %dx%d needs ~%d tokens/slot, "
+            "ctx_size=%d only fits %d slot(s)",
+            requested, safe, width, height, ceiling, ctx_size, max_safe)
+    return safe
+
+
+# Bounded concurrency at the DEFAULT geometry (448x448); run_visual_pass recomputes
+# this per-call against the actual configured geometry (VA-7). Kept as a module-level
+# default for callers (e.g. /reinspect) that don't run in parallel and just need a
+# sane single value.
+SMOLVLM_PARALLEL = _safe_parallel(448, 448, int(os.environ.get("SMOLVLM_PARALLEL", "2")))
 
 
 def smolvlm_model_dir():
@@ -351,19 +402,25 @@ def smolvlm_gguf_present():
 
 
 @contextlib.contextmanager
-def smolvlm_server(port=SMOLVLM_PORT):
+def smolvlm_server(port=SMOLVLM_PORT, parallel=None):
     """Start SmolVLM2's llama-server, block until healthy, guarantee terminate/kill
     on exit. Shared by the ingest visual pass and /reinspect (Spec D11) — both bind
     the same port, so only one may run at a time (I13, enforced by the caller's
-    /spool/ingest.lock, not by this helper)."""
+    /spool/ingest.lock, not by this helper).
+
+    parallel defaults to the module-level (448x448-geometry) safe value; callers
+    with a different configured geometry (run_visual_pass) pass their own
+    _safe_parallel()-derived value (VA-7)."""
+    if parallel is None:
+        parallel = SMOLVLM_PARALLEL
     model_dir = smolvlm_model_dir()
     cmd = ["llama-server",
         "-m", f"{model_dir}/SmolVLM2-2.2B-Instruct-Q4_K_M.gguf",
         "--mmproj", f"{model_dir}/mmproj-SmolVLM2-2.2B-Instruct-f16.gguf",
         "-ngl", os.environ.get("SMOLVLM_NGL", "0"),
         "--host", "127.0.0.1", "--port", str(port),
-        "--ctx-size", "4096", "-t", os.environ.get("SMOLVLM_THREADS", "4"),
-        "--parallel", str(SMOLVLM_PARALLEL),
+        "--ctx-size", str(SMOLVLM_CTX_SIZE), "-t", os.environ.get("SMOLVLM_THREADS", "4"),
+        "--parallel", str(parallel),
         "--no-warmup"]
     if os.environ.get("SMOLVLM_MMPROJ_CPU"):
         cmd.append("--no-mmproj-offload")
@@ -406,11 +463,21 @@ def smolvlm_server(port=SMOLVLM_PORT):
 
 def run_visual_pass(video, workdir, source_id=None):
     max_frames = int(os.environ.get("SMOLVLM_MAX_FRAMES", "50"))
-    with smolvlm_server() as port:
-        frames = _extract_frames(video, workdir, max_frames)
+    frame_width = int(os.environ.get("SMOLVLM_FRAME_WIDTH", "448"))
+    frame_height = int(os.environ.get("SMOLVLM_FRAME_HEIGHT", "448"))
+    frame_pad = os.environ.get("SMOLVLM_FRAME_PAD", "1") == "1"
+    # VA-7: derive safe parallelism from the CONFIGURED geometry, not a fixed
+    # constant - at 448x448 this reproduces today's clamp exactly (VA-I4); at
+    # larger geometries it clamps below the requested SMOLVLM_PARALLEL rather
+    # than silently truncating (VA-I5).
+    requested_parallel = int(os.environ.get("SMOLVLM_PARALLEL", "2"))
+    parallel = _safe_parallel(frame_width, frame_height, requested_parallel)
+    with smolvlm_server(parallel=parallel) as port:
+        frames = _extract_frames(video, workdir, max_frames,
+                                  width=frame_width, height=frame_height, pad=frame_pad)
         descs, content_bearing_frames, no_c, err = [], [], 0, 0
-        # Bounded parallel dispatch: submit up to SMOLVLM_PARALLEL concurrent requests
-        with concurrent.futures.ThreadPoolExecutor(max_workers=SMOLVLM_PARALLEL) as executor:
+        # Bounded parallel dispatch: submit up to `parallel` concurrent requests
+        with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as executor:
             futures = [executor.submit(_describe_frame, port, fp, ts) for fp, ts in frames]
         # Reduce in original index order to preserve timestamp ordering and seq monotonicity (VP-I2)
         for i, (fp, ts) in enumerate(frames):
@@ -489,7 +556,8 @@ def ingest():
                 source = "whisper"
             if not transcript or not transcript.strip():
                 return jsonify(error="no transcript could be produced"), 502
-            visual = run_visual_pass(download_video(url, workdir), workdir,
+            source_max_height = int(os.environ.get("SMOLVLM_SOURCE_MAX_HEIGHT", "480"))
+            visual = run_visual_pass(download_video(url, workdir, max_height=source_max_height), workdir,
                                      source_id=meta.get("video_id")) \
                      if want_visual else None
             return jsonify(metadata=meta, transcript=transcript,

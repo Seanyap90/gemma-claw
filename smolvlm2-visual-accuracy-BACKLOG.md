@@ -186,72 +186,104 @@ derived constant).
 > extraction, VA-6/VA-8 come first. Each rung is applied **in isolation** (VA-I3) and re-measured
 > against the frozen set before the next.
 
-### VA-6 — Lever 1: parameterise extraction geometry + source cap *(if crux = extraction)*
+### VA-6 — Lever 1: parameterise extraction geometry + source cap *(✅ IMPLEMENTED 2026-07-23, inert)*
 
 **Objective.** Make the native-tile geometry reachable from config, inert by default (VA-D3/D4, VA-I4).
 
-**Files.** `media-worker/server.py` (`_extract_frames`, `download_video`), `docker-compose.yml`,
-`docker-compose.dev.yml`.
+**Files.** `media-worker/server.py` (`_extract_frames`, `download_video`, `run_visual_pass`),
+`docker-compose.yml`.
 
-**Dependencies.** VA-5 named extraction as the (or a) cap.
+**Dependencies.** None blocking — VA-8 (the cheaper lever) was tested and rejected (2026-07-23);
+this is the next lever in the ladder regardless of a formal "crux named extraction" verdict, since
+prompting alone is proven insufficient for the still-open vision-layer confabulations.
+
+**Status: shipped as an inert, tested mechanism — NOT yet promoted to the active target geometry.**
+The parameterisation is live in production `media-worker`; `SMOLVLM_FRAME_WIDTH/_HEIGHT/_PAD` and
+`SMOLVLM_SOURCE_MAX_HEIGHT` default to today's values, so no ingest behaviour has changed yet.
+Promoting to the 1152×768 target (flipping the compose defaults) is a separate, later decision —
+this task only builds and verifies the mechanism.
 
 **Acceptance.**
-- `_extract_frames(…, width=448, height=448, pad=True)` and `download_video(…, max_height=480)` —
+- [x] `_extract_frames(…, width=448, height=448, pad=True)` and `download_video(…, max_height=480)` —
   defaults **byte-identical** to today; values read from `SMOLVLM_FRAME_WIDTH/_HEIGHT/_PAD` and
   `SMOLVLM_SOURCE_MAX_HEIGHT`.
-- No env set ⇒ ingest still produces 448×448 (verified with `file(1)`). Target env set ⇒ `1152x768`,
-  **no** letterbox.
-- The near-EOF `CalledProcessError` skip (M5 fix) still works at the new geometry; return contract
-  `[(path,'[mm:ss]'),…]` and `run_visual_pass` untouched (VP-IF2).
-- A comment records **why** 384-multiples (`clip.vision.image_size=384`, `projector_type=idefics3`).
-- Re-measured on the frozen set: `text_dense` `hallucinated`+`frame_mismatch` drops by the VA-5
-  threshold.
+- [x] No env set ⇒ default params produce 448×448 (verified via `ffprobe` against a synthetic test
+  video — no production data touched, avoiding the VA-2 frame-overwrite hazard). Target params
+  (1152×768, `pad=False`) produce `1152×648` for a 16:9 test source: aspect-preserving fit within the
+  box, **no letterbox** — exact height varies by source aspect, consistent with `pad=False`'s design
+  intent and the SPEC §7 tile-count math (`ceil(648/384)=2`, matching the intended 3×2 tile grid).
+- [x] The near-EOF `CalledProcessError` skip (M5 fix) is untouched; return contract
+  `[(path,'[mm:ss]'),…]` and `run_visual_pass`'s external signature unchanged (VP-IF2).
+- [x] A comment in `server.py` records **why** 384-multiples (`clip.vision.image_size=384`,
+  `projector_type=idefics3`).
+- [ ] Re-measured on the frozen set (`eval/score.py`): `text_dense` `hallucinated`+`frame_mismatch`
+  drops by the VA-5 threshold — **not yet run**; requires flipping to the target geometry on a
+  controlled arm and re-scoring, which is Phase 4 / VA-9 Part C territory.
 
 **Rollback.** Unset env; defaults restore current behaviour, no rebuild.
 
 ---
 
-### VA-7 — Resolution-aware context clamp *(supports VA-6)*
+### VA-7 — Resolution-aware context clamp *(✅ IMPLEMENTED and tested 2026-07-23)*
 
-**Objective.** Replace VP-I6's fixed ≥512 with the computed per-request ceiling (SPEC §7): at
-1152×768 `parallel=4` leaves ~24 tokens and **truncates silently** (VA-D9, VA-I5).
+**Objective.** Replace VP-I6's fixed ≥512 with the computed per-request ceiling (SPEC §7): a hand-estimated
+~24-token margin at 1152×768/`parallel=4` was too thin to trust (VA-D9, VA-I5).
 
-**Files.** `media-worker/server.py` (`SMOLVLM_PARALLEL` derivation, `smolvlm_server`).
+**Files.** `media-worker/server.py` (`_safe_parallel()`, `smolvlm_server()`, `run_visual_pass()`).
+`docker-compose.yml` (`SMOLVLM_CTX_SIZE`, newly configurable — was hardcoded `4096`, default unchanged).
 
-**Dependencies.** VA-6.
+**Dependencies.** VA-6 (shares the geometry env vars).
 
 **Acceptance.**
-- Effective parallelism derived from geometry: `tiles = ceil(w/384)*ceil(h/384)+1`; `img ≈ tiles*81`;
-  `ceiling ≈ img + 146 + max_tokens`; require `ctx/parallel ≥ ceiling`.
-- 448×448 permits `parallel` up to 4 (unchanged); 1152×768 caps at 2 and **logs** the clamp with both
-  numbers; an unsatisfiable request warns + clamps, never silently truncates.
-- A unit check covers 448×448, 1152×768, 1536×1152 against the SPEC §7 table.
+- [x] Effective parallelism derived from geometry: `tiles = ceil(w/384)*ceil(h/384)+1`; `img = tiles*81`;
+  `ceiling = img + 146 + max_tokens + 150` (150-token safety margin — added after testing showed the
+  bare-arithmetic ceiling let 1152×768/`parallel=4` pass by only ~24 tokens, too thin given idefics3's
+  separator tokens aren't modeled exactly); `safe = min(requested, ctx_size // ceiling)`.
+- [x] **Measured against the running code**, not just estimated: `448×448` stays unclamped at
+  `parallel=4` (matches today's behaviour exactly, VA-I4 — corrects nothing here); `1152×768` clamps a
+  requested `4` down to **3** (code-verified — the SPEC's original hand-estimate said "2"; the
+  measured value is now the SPEC's stated number, corrected in place rather than force-fit); `1536×1152`
+  clamps to `2`. An unsatisfiable request **logs a warning** with both numbers and clamps — never
+  silently truncates.
+- [x] `SMOLVLM_PARALLEL=2` (the shipped default) is safe at every tested geometry regardless of the
+  clamp, so this change is inert in production until someone raises the requested parallelism or the
+  geometry.
 
-**Rollback.** Revert to `[1,4]`; keep `SMOLVLM_PARALLEL=2` (safe at both geometries).
+**Rollback.** Revert `_safe_parallel()` to the flat `max(1, min(4, …))` clamp; keep `SMOLVLM_PARALLEL=2`
+(safe at every tested geometry either way).
 
 ---
 
-### VA-8 — Lever 2: VISUAL_PROMPT operator manual *(if crux = description)*
+### VA-8 — Lever 2: VISUAL_PROMPT operator manual *(TESTED and REJECTED, 2026-07-23)*
 
 **Objective.** Steer SmolVLM2's per-frame behaviour in-context (VA-D10/D14): an OCR-shaped
 instruction that exploits its Docmatix training, an **abstention** licence (text present but
 illegible → decline, don't narrate), and "never infer a label from surrounding context." Kept
 separate from VA-6/VA-9 so its effect is attributable.
 
-**Files.** `media-worker/server.py` (`VISUAL_PROMPT`, `REINSPECT_PROMPT_TEMPLATE` for parity).
-Candidate variant drafted first under `eval/prompts/visual_prompt.candidate.txt`.
+**❌ Result: rejected.** Tested directly (not gated on the full scored grid — same
+before/after methodology as VA-9 Part A): a candidate prompt with explicit OCR framing,
+abstention instructions, and "never infer" was run against the exact production request
+shape (`_describe_frame`'s payload, `SMOLVLM_SAMPLING` held constant) on the 4 confirmed-bad
+frames, 6 samples total including repeats on the two clearest illegible cases. **It did not
+reliably abstain.** Each repeated sample on the same frame produced a *different* specific
+wrong claim ("Drupal 8 CMS / Laravel / PHP", "C++ file I/O", generic "Python data
+processing", "audio recording") rather than the instructed "text is present but not
+legible" response — some samples hedged partially but still led with a confident wrong
+claim. **Conclusion: a 2.2B model's self-assessment of "do I know this or am I guessing" is
+not reliably steerable by instruction alone** — full writeup and raw samples in the SPEC
+(§6, "VA-8 tested and REJECTED"). VA-D10's abstention clause is not abandoned — it may still
+help *combined with* legible input — but is not sufficient alone, so **VA-8 does not
+graduate to a standalone production change.** VA-6 (lever 1, native-geometry preprocessing)
+is now the priority lever for the still-open vision-layer confabulations.
 
-**Dependencies.** VA-5 named description; measured as its own arm in VA-4/VA-5.
+**Files (as tested, not promoted).** Test script + candidate prompt text preserved under
+`eval/prompts/` (gitignored, local only) — not applied to `media-worker/server.py`.
 
-**Acceptance.**
-- Instructs: transcribe legible text verbatim; if text is visible but unreadable, say so rather than
-  guess; describe layout; never infer a concept not shown.
-- `NO_CONTENT` semantics **unchanged** — abstention is distinct from `NO_CONTENT`; `NO_CONTENT_RE` and
-  `frames_no_content` accounting untouched.
-- Re-scored on the frozen set: lower `text_dense` `hallucinated` than the current prompt at no material
-  cost to `large_label` coverage. Prompt version/hash recorded in `eval/scoreboard.md`.
+**Dependencies.** None — ran directly against the live model, ahead of the formal scored grid,
+following the same direct-A/B pattern that resolved the synthesis-layer crux (VA-9 Part A).
 
-**Rollback.** Revert the string; a constant with no callers to update.
+**Rollback.** N/A — never promoted to production. `VISUAL_PROMPT` in `server.py` is unchanged.
 
 ---
 

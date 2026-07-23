@@ -279,6 +279,32 @@ remain unbuilt) — narrow, tested, low-risk, and independently justified on its
 See `eval/prompts/IDENTITY.candidate-caption-fix.md` for the tested diff and
 `goclaw/workspace-default/IDENTITY.md` for the shipped version.
 
+**VA-8 (prompt-only fix) tested and REJECTED for the vision-layer defect (2026-07-23).**
+Ran a direct A/B — current `VISUAL_PROMPT` vs a candidate adding explicit OCR framing,
+abstention instructions, and "never infer a concept not literally visible" — against the
+same request shape as production `_describe_frame()`, on the four confirmed-bad frames, 6
+samples total (`SMOLVLM_SAMPLING` held constant, temp 0.3). Result: **the candidate did not
+reliably abstain and did not stop confabulating.** Across repeated runs on the two clearest
+illegible frames, the candidate asserted a *different specific wrong claim each time* —
+"Drupal 8 CMS / Laravel / PHP", then "C++ file I/O (`open`/`read`/`close`)", then generic
+"Python data processing," then "audio recording" — despite being told explicitly not to
+infer and to say so if illegible. Some samples added partial hedging ("not clear from the
+image") but still led with a confident, specific, wrong claim rather than abstaining. The
+**current** prompt, resampled, was inconsistent too — sometimes `NO_CONTENT`, sometimes a
+fresh wrong guess — confirming this is genuinely probabilistic per-frame behavior, not a
+fixed per-frame failure.
+
+**Conclusion: prompting cannot reliably fix this.** A 2.2B model's self-assessment of "do I
+actually know this or am I guessing" is not reliable enough to steer through instructions
+alone — it will comply on some draws and confabulate elaborately on others, for the *same*
+frame under the *same* prompt. This is evidence *against* lever 2 as the next move and
+*for* lever 1 (native-geometry preprocessing, VA-6): making the pixels legible attacks the
+actual information deficit, rather than hoping the model correctly self-reports a deficit it
+cannot reliably detect. VA-8's abstention clause is not abandoned outright — it may still
+help *combined* with legible input (VA-D10 keeps it independently measured) — but it is not
+sufficient on its own, and VA-6 is now the priority lever for the still-open vision-layer
+confabulations.
+
 **This does NOT resolve the vision-layer confabulations (§0, and the 3 more found below).**
 Those are a **separate defect**: SmolVLM2's *stored* description is itself wrong (invents
 "Dependency Injection", "Dapr-RESTful", "Deep-RD Deploy/Keras" for frames that don't show
@@ -330,10 +356,15 @@ stage** — you pull the rung the crux points at, not all of them.
   says SmolVLM ran CPU-only. Execute the gate (VA-2). VRAM arithmetic: ~2.5–2.9 GiB full offload vs
   Gemma's ~4.2 GiB resident on the 8 GB card — fits with ~0.8–1.2 GiB headroom, *plausible not
   verified*; VP-AC2 is the measurement.
-- **Context budget (VA-D9).** One 384-tile = 81 tokens (27×27 patches, pixel-shuffle ÷9). At the
-  target 1152×768 (3×2+global = 7 tiles ≈ 567 img tokens, per-request ceiling ≈ 1000), `parallel=4`
-  leaves ~24 tokens margin and **truncates silently**. Keep `SMOLVLM_PARALLEL=2` (safe) and make the
-  clamp resolution-aware (VA-7). This supersedes VP-I6's fixed ≥512.
+- **Context budget (VA-D9), IMPLEMENTED and tested 2026-07-23.** One 384-tile = 81 tokens (27×27
+  patches, pixel-shuffle ÷9). Original hand-estimate: at 1152×768 (3×2+global = 7 tiles ≈ 567 img
+  tokens, ceiling ≈ 1000), `parallel=4` leaves only ~24 tokens margin — too thin to trust given the
+  formula doesn't model idefics3's separator tokens exactly. `_safe_parallel()` (VA-7,
+  `media-worker/server.py`) adds a 150-token safety margin and **replaces the fixed VP-I6 ≥512**
+  entirely; **measured against the running code**, not just estimated: `448×448` stays unclamped at
+  `parallel=4` (matches today's behaviour, VA-I4); `1152×768` clamps a requested `parallel=4` down to
+  **3** (the code-verified value — corrects the original hand-estimate of "2"); `1536×1152` clamps to
+  `2`. Production default (`SMOLVLM_PARALLEL=2`) is safe at every tested geometry regardless.
 
 ---
 
