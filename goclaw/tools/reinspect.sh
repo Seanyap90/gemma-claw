@@ -22,7 +22,7 @@ esac
 
 echo "$PAYLOAD" | jq -r '
   if .status == "ok" then
-    "answer: \(.answer)" + (if .frame_path then "\nframe: \(.frame_path)" else "" end)
+    "answer: \(.answer)" + (if .frame_path then "\nframe: /\(.frame_path | ltrimstr("/"))" else "" end)
   else
     "\(.answer)"
   end' 2>/dev/null \

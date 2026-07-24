@@ -7,5 +7,5 @@ RESP=$(curl -sS --max-time 20 -X POST http://media-worker:9000/retrieve \
   || { echo "(retrieval unavailable)"; exit 0; }
 echo "$RESP" | jq -r '.results[] |
   "[\(.timestamp // "--:--")] (\(.content_type)) \(.text[0:300])" +
-  (if .frame_path then "\nframe: \(.frame_path)" else "" end) +
+  (if .frame_path then "\nframe: /\(.frame_path | ltrimstr("/"))" else "" end) +
   "\n---"'

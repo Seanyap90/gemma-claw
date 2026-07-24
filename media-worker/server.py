@@ -669,20 +669,71 @@ def retrieve_endpoint():
     vec = db.execute("SELECT rowid, distance FROM chunks_vec "
                      "WHERE embedding MATCH ? AND k = ? ORDER BY distance",
                      (serialize_vec(qv), vec_k)).fetchall()
-    results = []
+    ranked = []
     fuse_top_n = 200 if sid else max(n * 4, 20)
     for rowid in rrf_fuse(bm, vec, top_n=fuse_top_n):
         row = db.execute("SELECT source_id, timestamp, content_type, text, md_path, frame_path "
                          "FROM chunks WHERE id=?", (rowid,)).fetchone()
         if not row or (sid and row[0] != sid):
             continue
-        results.append({"source_id": row[0], "timestamp": row[1],
-                        "content_type": row[2], "text": row[3], "md_path": row[4],
-                        "frame_path": row[5]})
-        if len(results) >= n:
-            break
+        ranked.append({"source_id": row[0], "timestamp": row[1],
+                       "content_type": row[2], "text": row[3], "md_path": row[4],
+                       "frame_path": row[5]})
+
+    if sid:
+        # Single-video query ("tell me about THIS video"): guarantee its on-screen
+        # frames get represented. A generic query like "summary and deep dive" ranks
+        # the narration transcript above the terser visual descriptions, so a plain
+        # top-n can return zero frames even when the video has them — the caller
+        # (goclaw) then has no `frame:` line to embed and the answer shows no images.
+        # Reserve up to half the slots for the highest-RRF visual chunks, fill the
+        # rest from the top of the ranked list, then restore RRF order for a coherent
+        # read. Corpus-wide queries (no sid) are unchanged.
+        visual_idx = [i for i, r in enumerate(ranked) if r["frame_path"]]
+        quota = min(len(visual_idx), max(1, n // 2))
+        keep = set(visual_idx[:quota])
+        for i in range(len(ranked)):
+            if len(keep) >= n:
+                break
+            keep.add(i)
+        results = [ranked[i] for i in sorted(keep)][:n]
+    else:
+        results = ranked[:n]
     db.close()
     return jsonify(query=q, results=results)
+
+
+def _ts_seconds(ts):
+    """'[mm:ss]' -> int seconds for timeline ordering; unparseable sorts last.
+    Handles unbounded minutes (a 90-min video yields '[90:12]'), unlike
+    TS_RETRIEVAL_RE which caps minutes at two digits."""
+    m = re.match(r"\[(\d+):(\d+)\]", ts or "")
+    return int(m.group(1)) * 60 + int(m.group(2)) if m else 1 << 30
+
+
+@app.post("/digest")
+def digest_endpoint():
+    """Whole-video read path (Option 1). Unlike /retrieve's top-k relevance slice,
+    this returns EVERY chunk for one source in timeline order — transcript and visual
+    interleaved by timestamp — so a summary/deep-dive is synthesized from the entire
+    video, not a fragment. No embedding, BM25, or RRF: a deterministic ordered scan.
+    A single video (~25 chunks / ~8K tokens here) fits Gemma's 32K context with room
+    to spare; callers must not use this for pinpoint Q&A (that is /retrieve's job)."""
+    body = request.get_json(force=True, silent=True) or {}
+    sid = (body.get("source_id") or "").strip()
+    if not sid:
+        return jsonify(source_id=sid, chunks=[])
+    db = get_db()
+    rows = db.execute(
+        "SELECT timestamp, content_type, text, frame_path, chunk_index "
+        "FROM chunks WHERE source_id=?", (sid,)).fetchall()
+    db.close()
+    # Timeline order; ties (same [mm:ss], or unstamped) fall back to chunk_index so a
+    # video's transcript and visual streams interleave coherently and deterministically.
+    rows = sorted(rows, key=lambda r: (_ts_seconds(r[0]), r[1], r[4]))
+    chunks = [{"timestamp": r[0], "content_type": r[1], "text": r[2],
+               "frame_path": r[3]} for r in rows]
+    return jsonify(source_id=sid, chunks=chunks, n_chunks=len(chunks))
 
 
 REQ_TS_RE = re.compile(r"^\[?(\d{1,2}):(\d{2})\]?$")

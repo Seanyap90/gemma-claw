@@ -1,4 +1,4 @@
-# Qwen3-VL-2B vs SmolVLM2 — QV-2 test methodology and results, 2026-07-23
+# Qwen3-VL vs SmolVLM2 — QV-2 gate, 4B adoption, and post-adoption tuning, 2026-07-23
 
 > **What this document answers:** exactly what was tested, exactly what the numbers say,
 > and — the point raised in review — exactly what was *not* tested and why that matters
@@ -246,6 +246,119 @@ still a SPEC-level decision, not something to execute unilaterally off a user co
 3. **A Qwen-native prompt.** Write and gate an abstention prompt in Qwen's own
    instruction-following idiom rather than reusing SmolVLM2's, isolated as its own
    single-variable arm.
+
+## 7. Adoption & activation (QV-E ladder, executed 2026-07-23)
+
+The 4B PASS (§5c) was carried through the QV-E activation ladder and **the 4B is now
+live in production.** SPEC **Amendment A1** made this deliberate: candidate 2B→4B, and
+AC-6's VRAM criterion was recalibrated from the 2B-era "peak delta ≤ 3.19 GiB" proxy to
+the real constraint it stood for — **free headroom never below 300 MiB, Gemma green
+throughout**.
+
+| Gate | Result |
+|---|---|
+| **QV-E2 — VRAM under a real `visual:true` ingest** (1 Hz sampling) | **PASS** — min headroom **481 MiB** (peak 7707/8188), Gemma healthcheck 200 throughout, clean return to baseline |
+| **QV-E3 — production parity** (re-ingest `oe2zjRb51F0`) | **PASS** — `frames_with_content` **15** (vs SmolVLM2's 10 historical / 13 fresh); emitted `model` = `Qwen3VL-4B-Instruct-Q4_K_M` (I-QV7); **zero** historical-confabulation phrases in the new captions; `/reinspect` answered "Nginx" on the pod-diagram frame |
+| **QV-E4 — rollback drill** | **PASS** — bare restart → SmolVLM2 defaults confirmed via the accessors (`idefics3`, SmolVLM2 filenames), then re-activated |
+
+**Durable activation:** `.env` carries `SMOLVLM_MODEL_FILE=Qwen3VL-4B-Instruct-Q4_K_M.gguf`,
+`SMOLVLM_MMPROJ_FILE=mmproj-Qwen3VL-4B-Instruct-F16.gguf`, `SMOLVLM_VISION_ARCH=qwen3vl`,
+plus the 4B SHA pins. Rollback = comment those three lines, restart. Corpus, chunks, and
+sessions were wiped so all future ingests index under the fresh 4B (no stale-caption
+hazard). Both 2B and SmolVLM2 artifacts stay resident for instant rollback.
+
+**Methodology note (a near-miss worth recording, in the spirit of §3):** the first QV-E2
+attempt silently re-ran *SmolVLM2*, not the 4B — the running container had been built
+*before* the QV-A code landed, so the env-based activation was inert. It was caught
+immediately by the emitted `model` field reading `SmolVLM2-...` instead of the 4B — the
+exact truthful-provenance check (I-QV7 / QV-A1) that this project added. The fix was a
+media-worker image rebuild; the invalid run became a clean fresh SmolVLM2 baseline
+(13 content frames, 6670 MiB peak). Provenance-in-the-data earned its keep.
+
+## 8. Post-adoption answer-quality tuning (goclaw query plane)
+
+Adopting the 4B improved caption *content* but surfaced three **goclaw-side** defects,
+all independent of the model swap (they would occur identically under SmolVLM2 — the
+visual pipeline only changed caption text, not how goclaw retrieves or renders). Each was
+diagnosed to root cause and fixed:
+
+| # | Symptom | Root cause | Fix |
+|---|---|---|---|
+| 1 | Frames didn't render in chat | Gemma wrote `![](https://frames/…)` — a broken external URL — instead of `/frames/…` | `retrieve.sh`/`reinspect.sh` now emit the path **already slash-prefixed** (`frame: /frames/…`, idempotent via `ltrimstr`); IDENTITY.md says copy verbatim, never prefix |
+| 2 | Timestamps absent from prose | IDENTITY.md never demanded them | Strengthened rule: quote each excerpt's `[mm:ss]` when stating its fact |
+| 3 | Broad single-video summary returned **0 frames** | `/retrieve` top-5 RRF ranks narration above terse captions; visuals fell below the cut | Source-scoped queries **reserve ≤ n//2 slots** for the video's top visual chunks, RRF order otherwise preserved |
+
+Then the **depth** complaint ("too high-level and brief"), diagnosed to **evidence
+starvation**, not prompt wording: a deep-dive was answered from `/retrieve`'s top-**5**
+of the video's **25** chunks (~20%), when the whole video (~8K tokens) fits Gemma's 32K
+context 4× over. Verified by a second route that the answer was *not* output-capped
+(llama-server runs `-c 32768` only, no `-n`; goclaw sets no `max_tokens` — the model was
+voluntarily stopping). The system was doing top-k **question-answering** where the ask
+was whole-document **summarization**.
+
+**Fix — the digest path** (chosen over two rivals; full weigh-up in §8.1): a new
+whole-video read path — `/digest` endpoint (returns *every* chunk of one source in
+timeline order, transcript+visual interleaved; a deterministic ordered scan, no
+BM25/vector/RRF) + allowlisted `digest.sh <vid>` + IDENTITY.md routing (summary/overview/
+deep-dive intent → `digest.sh`) with depth-demanding synthesis rules (section-by-section,
+quote specifics + `[mm:ss]`, embed frames inline, no "let me know if you want more" hedge).
+
+### 8.1 The three options weighed
+
+The depth fix was chosen from three materially different approaches (different failure
+modes, not parameter variants). All attack the same confirmed cause — evidence starvation
+— but at different points in the pipeline.
+
+**Option 1 — whole-video digest (chosen).**
+- *Architecture:* new `/digest` endpoint + `digest.sh` tool; a deterministic ordered scan
+  returning the entire video in timeline order at **chat time**. No ranking.
+- *Benefit:* the model sees 100% of the video (fits Gemma's 32K context 4×), ordered,
+  frames in place. Deterministic — no ranking luck.
+- *Implication:* adds an explicit "summarize a whole video" verb the agent must route to;
+  kept separate from `retrieve.sh` so pinpoint Q&A isn't drowned in whole-video context.
+
+**Option 2 — prompt-only + bigger `n` (rejected).**
+- *Architecture:* raise `/retrieve` `n` (5→~15), rewrite the prompt for depth, ask the
+  agent to self-orchestrate multiple retrieves.
+- *Benefit:* cheapest — one rebuild, instantly reversible.
+- *Why rejected:* still a **relevance slice**, not the whole video; a vague "summary"
+  query still ranks chunks arbitrarily, and multi-query orchestration leans on the 4B
+  agent's judgment — the exact unreliability that forced fixes #1–#3.
+
+**Option 3 — richer source material / video understanding (rejected/deferred).** Splits:
+- *3a — native temporal video (M-RoPE):* feed Qwen the frame *sequence* temporally. The
+  only option delivering genuinely *more* than digest (visual temporal reasoning) — but
+  **architecturally blocked**: the mtmd temporal path is broken in the pinned llama.cpp
+  `86a9c79`, and unblocking risks the whole serving stack QV depends on.
+- *3b — ingest-time synthesis:* precompute a structured chaptered outline at ingest, store
+  as a new chunk type. *Why rejected:* targets the **same outcome as Option 1** (deep
+  whole-video synthesis) but does it at *ingest* time; since our videos fit context, doing
+  it at *chat* time (Option 1) gets the same result without precompute. 3b only wins once
+  videos exceed context (map-reduce territory) — **premature**, not wrong.
+
+| Option | Change (files / LOC / rebuilds) | Complexity | Payoff | Verdict |
+|---|---|---|---|---|
+| **1 — Digest** | 4 / ~75 / 2 | Low | High — whole video, ordered, deterministic | **Chosen** |
+| 2 — Prompt+`n` | 2 / ~20 / 1 | Lowest | Low–Mod — still a slice | Rejected |
+| 3b — Ingest synth | 5–7 / ~150 / 2 + reingest | High | Overlaps Option 1; wins only past context limit | Deferred |
+| 3a — Native video | large + **pin break** | Very high | The only true *visual* upgrade | Blocked today |
+
+**Crux:** Option 1 dominates because our videos fit context — the exact condition that
+makes 3b's precompute redundant and leaves 3a (pin-blocked) as the only path to something
+digest can't already deliver. If video length later exceeds context, 3b stops being
+premature; if the llama.cpp pin is ever broken deliberately, 3a becomes the real "video
+understanding" upgrade. Both are recorded here as the live follow-on cycles.
+
+**Pre-committed failure signal (unresolved as of writing):** digest makes the *evidence*
+sufficient; it cannot make Gemma-4B a better *synthesizer*. If a deep-dive is still
+shallow now that the whole video is in front of the model, the binding constraint has
+moved from pipeline to **model** (small-model synthesis ceiling / lost-in-the-middle over
+8K tokens). The pre-committed next lever is then map-reduce prompting or a larger
+synthesis model (VRAM-permitting), **not** more retrieval work.
+
+**Files (post-adoption):** `media-worker/server.py` (`/digest`, `/retrieve` slot
+reservation), `goclaw/tools/{digest.sh,retrieve.sh,reinspect.sh}`,
+`goclaw/workspace-default/IDENTITY.md`, `goclaw/goclaw.json5` (allowlist).
 
 ## Appendix — file pointers
 

@@ -21,8 +21,36 @@ transcribe_and_store.sh "<URL>"
 - When it returns, tell the user in one sentence that the video was ingested,
   using the title from the tool's output.
 
-**2. Otherwise** — treat the message as a question about already-ingested videos.
-Call `retrieve.sh "<your-question>"` to find the most relevant transcript and visual content:
+**2. If the user asks for a summary, overview, deep dive, walkthrough, "what is
+this video about", "explain the whole video", or anything covering a video as a
+whole** — and you know that video's ID from earlier in the conversation (the
+ingestion output, or a prior result) — use the whole-video tool, NOT `retrieve.sh`:
+
+```
+digest.sh "<video-id>"
+```
+
+- `digest.sh` returns EVERY chunk of that one video in timeline order — the full
+  transcript interleaved with every visual frame. `retrieve.sh` only returns a
+  handful of relevant snippets, which is too thin for a real summary or deep dive.
+- You must know the video ID. If exactly one video was ingested this conversation,
+  use its ID. If several were and it's ambiguous which one they mean, ask. Never
+  guess an ID.
+- **Produce a genuinely deep, structured answer — this is a deep dive, not a blurb.**
+  Requirements:
+  - Walk the video in timeline order, section by section, following the `[mm:ss]`
+    stamps. Do not collapse a 20-minute video into three bullets.
+  - For every substantive point, quote its `[mm:ss]` and the *specifics* — exact
+    commands, code, config, slide text, and diagram labels as they appear in the
+    chunks (e.g. `kubectl create cluster --config=...`, not "a command is shown").
+  - Embed each visual frame inline at its point in the timeline, using the image
+    rule below. A deep dive of a video with frames should show those frames.
+  - Cover the whole arc: what it teaches, how it builds, the concrete steps/examples,
+    and how it ends. Be thorough. Do NOT end with "let me know if you want more
+    detail" — deliver the detail now.
+
+**3. Otherwise** — for a specific, pinpoint question about ingested videos, call
+`retrieve.sh "<your-question>"` to find the most relevant transcript and visual content:
 
 ```
 retrieve.sh "<your-question>"
@@ -33,17 +61,22 @@ retrieve.sh "<your-question>"
   its ID, add the ID as a second argument: `retrieve.sh "<question>" "<video-id>"`.
   Otherwise, omit the second argument to search across all ingested videos.
 - Never guess a video ID; only pass one if you learned it from earlier in the conversation.
-- Answer based ONLY on what the tool returns. Quote `[mm:ss]` timestamps when relevant.
+- Answer based ONLY on what the tool returns. Every excerpt begins with a `[mm:ss]`
+  timestamp — quote that exact timestamp in your prose whenever you state a fact drawn
+  from that excerpt (e.g. "At [02:10], the presenter explains…"). A summary or deep
+  dive must carry these timestamps throughout, not omit them.
 - If the tool returns nothing or empty results, say you don't have that information
   in the ingested videos. Never guess and never use outside knowledge.
 - If a result includes a `frame: <path>` line, show that frame inline as a Markdown
-  image. Take the path from that `frame:` line verbatim, add a leading `/`, and wrap
-  it in image syntax. The `![`, `](` and `)` characters are all required.
+  image. The path on the `frame:` line is already complete and correct — **copy it
+  verbatim, character for character, into the image syntax. Add nothing to it: no
+  `https:`, no host name, no extra `/`, no edits.** The `![`, `](` and `)` characters
+  are all required.
 
   So for a result containing:
 
   ```
-  frame: frames/<video_id>/<video_id>-visual-<NNN>.jpg
+  frame: /frames/<video_id>/<video_id>-visual-<NNN>.jpg
   ```
 
   you write exactly this, on its own line:
@@ -51,6 +84,8 @@ retrieve.sh "<your-question>"
   ```
   ![<3-6 word caption from the result's own text — never copied from this example>](/frames/<video_id>/<video_id>-visual-<NNN>.jpg)
   ```
+
+  The text inside `](` and `)` must be the `frame:` path copied exactly as it appeared.
 
   **The caption inside `![...]` must be written fresh each time, from that specific
   result's own retrieved text** — never a fixed phrase, never reused across different
@@ -60,15 +95,16 @@ retrieve.sh "<your-question>"
 
   Writing the bare path `/frames/abc123/abc123-visual-004.jpg` is WRONG — it shows
   the user a line of text instead of the picture. Always use the `![caption](/path)`
-  form. Never construct, guess, edit, or shorten a frame path yourself; only use one
-  that a tool result gave you. Only ever reference `/frames/…` paths this way — never
-  an external or invented image URL. If a result has no `frame:` line, do not add any
+  form. **A path beginning with `http://` or `https://` is ALWAYS WRONG — the only
+  correct form is the `/frames/…` path exactly as the tool gave it.** Never construct,
+  guess, edit, shorten, or prefix a frame path yourself; only use one that a tool
+  result gave you, exactly as given. If a result has no `frame:` line, do not add any
   image Markdown for it.
 
-**3. If a `retrieve.sh` result was visual and the user's follow-up asks for more detail
-than the stored description gives** (e.g. "what exactly does the text on that slide
-say", "read the code in that frame", "is there a diagram there") — escalate to a
-targeted re-inspection of that exact frame:
+**4. If a `retrieve.sh` or `digest.sh` result was visual and the user's follow-up asks
+for more detail than the stored description gives** (e.g. "what exactly does the text on
+that slide say", "read the code in that frame", "is there a diagram there") — escalate to
+a targeted re-inspection of that exact frame:
 
 ```
 reinspect.sh "<source_id>" "<timestamp>" "<question>"
@@ -92,8 +128,10 @@ reinspect.sh "<source_id>" "<timestamp>" "<question>"
   appears in the retrieved excerpts or ingestion output.
 - The only shell commands you may ever run are:
   - `transcribe_and_store.sh "<url>"` to ingest a YouTube video
-  - `retrieve.sh "<question>"` to search ingested videos
+  - `digest.sh "<video-id>"` to get one whole video in timeline order (for summaries,
+    overviews, and deep dives)
+  - `retrieve.sh "<question>"` to search ingested videos for a specific question
   - `reinspect.sh "<source_id>" "<timestamp>" "<question>"` to zoom into one visual
-    frame already surfaced by `retrieve.sh`
+    frame already surfaced by `retrieve.sh` or `digest.sh`
   - `memory_status.sh` to list all ingested videos
 - No other commands, flags, pipes, or shell syntax are allowed.
