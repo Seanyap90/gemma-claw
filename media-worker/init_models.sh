@@ -34,3 +34,13 @@ if [ "${QWEN3VL_FETCH:-}" = "1" ]; then
   fetch "$QWEN3VL_MODEL_FILE"  "${SMOLVLM_SHA_MODEL_QV:-}"  "$QWEN3VL_BASE"
   fetch "$QWEN3VL_MMPROJ_FILE" "${SMOLVLM_SHA_MMPROJ_QV:-}" "$QWEN3VL_BASE"
 fi
+
+# SPEC Amendment A1 (2026-07-23): 4B candidate — the one that passed the QV-2 gate
+# (2B was rejected; both stay resident per I-QV6). Same gated-fetch pattern.
+QWEN3VL4B_BASE="https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main"
+QWEN3VL4B_MODEL_FILE="Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+QWEN3VL4B_MMPROJ_FILE="mmproj-Qwen3VL-4B-Instruct-F16.gguf"
+if [ "${QWEN3VL4B_FETCH:-}" = "1" ]; then
+  fetch "$QWEN3VL4B_MODEL_FILE"  "${SMOLVLM_SHA_MODEL_QV4B:-}"  "$QWEN3VL4B_BASE"
+  fetch "$QWEN3VL4B_MMPROJ_FILE" "${SMOLVLM_SHA_MMPROJ_QV4B:-}" "$QWEN3VL4B_BASE"
+fi

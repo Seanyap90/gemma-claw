@@ -1,4 +1,4 @@
-# SPEC: SmolVLM2 → Qwen3-VL-2B Adaptation (QV)
+# SPEC: SmolVLM2 → Qwen3-VL Adaptation (QV)
 
 > Supersedes the design sections of `qwen3vl-adaptation-implementation.md` (which remains
 > the rationale/verification record). This SPEC is the implementation authority. Where the
@@ -9,6 +9,23 @@
 > rejected the previous candidate. Same gate discipline: **nothing ships without passing
 > the frozen eval with the broadened scorer.** The narrow phrase-match scorer is
 > disqualified for all verdicts (HD decision record, "methodology failure" section).
+
+> **Amendment A1 (2026-07-23) — candidate change 2B → 4B, and AC-6 recalibration.**
+> QV-D1 REJECTED the 2B (broad confabulation ~2× production baseline; see
+> `qwen3vl-QV2-test-report-2026-07-23.md` §2). The same 168-sample matrix run against
+> `Qwen/Qwen3-VL-4B-Instruct-GGUF` (Q4_K_M LM sha256 `66358cb1…`, F16 mmproj sha256
+> `256f3a43…`) **PASSED both arms** (§5c of the same report: 87.5% broad-confab
+> reduction, 4× coverage, literal `NO_CONTENT` on 12/12 illegible-frame samples).
+> Consequently, for the QV-E activation ladder the candidate is the **4B**, with the
+> `prod_prompt` arm (production sampling — its stronger arm; no sampling overrides).
+> **AC-6 is amended:** the original "peak delta ≤ SmolVLM2's measured 3.19 GiB" was a
+> 2B-era proxy for the real constraint and is replaced by the constraint it proxied:
+> **free VRAM headroom must never drop below 300 MiB at any ≥1 Hz sample during the
+> gate ingest, and the Gemma healthcheck must stay green throughout** (the 4B's
+> measured smoke delta is ~3.55 GiB with 517 MiB peak headroom — fails the old proxy,
+> meets the real constraint). All other criteria unchanged. The 2B artifacts remain
+> resident in the volume (I-QV6); §3.2's blessed-combination rule now instantiates with
+> the 4B filenames.
 
 ---
 

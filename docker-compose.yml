@@ -90,6 +90,10 @@ services:
       - QWEN3VL_FETCH=${QWEN3VL_FETCH:-}
       - SMOLVLM_SHA_MODEL_QV=${SMOLVLM_SHA_MODEL_QV:-}
       - SMOLVLM_SHA_MMPROJ_QV=${SMOLVLM_SHA_MMPROJ_QV:-}
+      # SPEC Amendment A1: 4B candidate fetch gate + pins
+      - QWEN3VL4B_FETCH=${QWEN3VL4B_FETCH:-}
+      - SMOLVLM_SHA_MODEL_QV4B=${SMOLVLM_SHA_MODEL_QV4B:-}
+      - SMOLVLM_SHA_MMPROJ_QV4B=${SMOLVLM_SHA_MMPROJ_QV4B:-}
     volumes:
       - whisper-models:/models
       - media-spool:/spool
