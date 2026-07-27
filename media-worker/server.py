@@ -49,7 +49,7 @@ ENTRIES = f"{MEMORY_ROOT}/entries"
 DB_PATH = f"{MEMORY_ROOT}/retrieval.db"
 model   = SentenceTransformer("all-MiniLM-L6-v2")   # baked into the image at build
 
-TS_RETRIEVAL_RE = re.compile(r"\[(\d{1,2}):(\d{2})\]")
+TS_RETRIEVAL_RE = re.compile(r"\[(\d+):(\d{2})\]")
 SRC_RE = re.compile(r"^(.+?)-(?:visual-)?\d{3}\.md$")   # filename -> source_id
 
 SCHEMA = """
@@ -323,6 +323,19 @@ VISUAL_PROMPT = (
     "exactly: NO_CONTENT")
 NO_CONTENT_RE = re.compile(r"^[\s\W]*no[_\s]?content[\s\W]*$", re.I)
 
+# VR-A1: NO_CONTENT_RE only catches a frame whose *entire* output is the
+# sentinel. The model sometimes appends the marker after otherwise-valid
+# content (measured: 11 NO_CONTENT + 1 NO_CODE_SHOWN leaked into stored
+# captions on afUL5jGoLx0). This strips a trailing sentinel once a caption has
+# already passed the whole-string abstention check above; it never changes
+# that abstention decision.
+TRAILING_SENTINEL_RE = re.compile(
+    r"\s*(?:no[_\s]?content|no[_\s]?code[_\s]?shown)[\s\W]*$", re.I)
+
+
+def strip_trailing_sentinel(text):
+    return TRAILING_SENTINEL_RE.sub("", text)
+
 # Small VLMs at temperature=0.0 can lock into a degenerate repetition loop on
 # frames with repeated visual elements (e.g. several near-identical boxes in a
 # diagram). A little sampling noise plus a frequency penalty gives the model a
@@ -362,7 +375,96 @@ def _describe_frame(port, fp, ts):
     text = (r.json()["choices"][0]["message"]["content"] or "").strip()
     if not text or NO_CONTENT_RE.match(text):
         return None
+    text = strip_trailing_sentinel(text)
     return f"{ts} {text}"
+
+
+# CKO Phase C / I-CKO5: single flag for all of Level 1a. server.py owns
+# compile-time visual extraction directly (goclaw's _write_memory_entries.sh
+# reads the SAME env var name for its sidecar-writing half), so this is read
+# here rather than threaded through as a call argument. "0"/""/unset is off,
+# matching every other CKO_LEVEL1A / SMOLVLM_* boolean flag in this codebase.
+CKO_LEVEL1A = os.environ.get("CKO_LEVEL1A", "0") not in ("0", "", None)
+
+# CKO C2 / I-CKO6: structured fields must be emitted by Qwen3-VL directly, in
+# a call separate from _describe_frame's prose caption -- never post-processed
+# out of that prose by a second model (that would reopen the confabulation
+# surface I-CKO6 exists to close). The partial-legibility instruction below
+# is carried over from the C3 gate measurement (eval/runs/c2gate/VERDICT.md
+# v2): reporting only the confidently-legible part of a frame and abstaining
+# on the rest measurably reduced confabulation (7.1% -> 4.8% broad, on the
+# same frozen fixtures) versus asking for the whole frame unconditionally.
+STRUCTURED_VISUAL_PROMPT = (
+    "Extract structured information from this frame. Report ONLY what is "
+    "confidently legible. If only part of the frame is confidently legible "
+    "(for example a title, with the rest too small or blurry to read "
+    "confidently), report that part and leave the rest empty -- never guess, "
+    "expand, or fill in illegible text.\n"
+    "Fields:\n"
+    "- on_screen_text: all legible text exactly as displayed, verbatim, with "
+    "no correction, expansion, or normalization.\n"
+    "- commands: any shell/terminal/code commands shown on screen, verbatim, "
+    "one per array item.\n"
+    "- entities: named technical entities visible (product names, API "
+    "objects, identifiers), verbatim, one per array item.\n"
+    "If nothing on the frame is legible, return an empty string and empty "
+    "arrays for all fields.")
+
+STRUCTURED_VISUAL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "on_screen_text": {"type": "string"},
+        "commands": {"type": "array", "items": {"type": "string"}},
+        "entities": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["on_screen_text", "commands", "entities"],
+    "additionalProperties": False,
+}
+
+# The degrade-to-empty value on any failure (I-CKO3: never blocks ingest) and
+# the value used when the prose call abstained, so nothing reaches the
+# sidecar for a frame the gate already treats as content-free.
+STRUCTURED_VISUAL_EMPTY = {"on_screen_text": "", "commands": [], "entities": []}
+
+
+def _describe_frame_structured(port, fp):
+    """A SEPARATE model call from _describe_frame, same frame, same model,
+    asking for schema-constrained structured fields instead of prose. Never
+    routed through Gemma (I-CKO6). Degrades to STRUCTURED_VISUAL_EMPTY on any
+    failure rather than raising -- this must never block ingest (I-CKO3)."""
+    try:
+        with open(fp, "rb") as fh:
+            b64 = base64.b64encode(fh.read()).decode()
+        # 768, not 384: measured truncation on frames whose commands/entities
+        # lists run long (e.g. several near-duplicate kubectl lines from the
+        # same repetition tendency smolvlm_sampling()'s frequency_penalty
+        # exists to dampen) cut the JSON off mid-string, which is a parse
+        # failure (silently degrades to STRUCTURED_VISUAL_EMPTY below), not a
+        # legibility judgment -- 384 was measured insufficient headroom.
+        payload = {"model": "smolvlm2", "max_tokens": 768, **smolvlm_sampling(),
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": "structured_visual", "strict": True,
+                "schema": STRUCTURED_VISUAL_SCHEMA}},
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url",
+                 "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                {"type": "text", "text": STRUCTURED_VISUAL_PROMPT}]}]}
+        r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions",
+                          json=payload, timeout=120)
+        r.raise_for_status()
+        choice = r.json()["choices"][0]
+        if choice.get("finish_reason") == "length":
+            app.logger.warning("structured extraction truncated (max_tokens) for %s", fp)
+        raw = (choice["message"]["content"] or "").strip()
+        parsed = json.loads(raw) if raw else {}
+        return {
+            "on_screen_text": str(parsed.get("on_screen_text") or ""),
+            "commands": [str(c) for c in (parsed.get("commands") or []) if str(c).strip()],
+            "entities": [str(e) for e in (parsed.get("entities") or []) if str(e).strip()],
+        }
+    except Exception as e:
+        app.logger.warning("structured extraction failed for %s: %s", fp, e)
+        return dict(STRUCTURED_VISUAL_EMPTY)
 
 
 SMOLVLM_PORT = 8081
@@ -544,6 +646,33 @@ def run_visual_pass(video, workdir, source_id=None):
                 text_only = d[len(ts)+1:] if d.startswith(ts) else d
                 text_line = ' '.join(text_only.split())
                 content_bearing_frames.append((fp, ts, text_line))
+
+        # CKO C2 / I-CKO6: structured extraction runs ONLY when the prose call
+        # above returned content (mirrors production exactly for the frozen
+        # gate: eval/run_c2_gate.py's "gated" arm), and ONLY when the flag is
+        # on -- when off, no extra model call happens and frames_array below
+        # is built with the exact same keys as before this change (AC-1/AC-6).
+        structured_records = {}
+        if CKO_LEVEL1A and content_bearing_frames:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as executor:
+                struct_futures = {fp: executor.submit(_describe_frame_structured, port, fp)
+                                   for fp, _, _ in content_bearing_frames}
+            for fp, _, _ in content_bearing_frames:
+                try:
+                    structured_records[fp] = struct_futures[fp].result()
+                except Exception as e:
+                    app.logger.warning("structured extraction failed for %s: %s", fp, e)
+                    structured_records[fp] = dict(STRUCTURED_VISUAL_EMPTY)
+
+        def _frame_record(seq, ts, text, fp):
+            rec = {"seq": seq, "timestamp": ts, "text": text}
+            if CKO_LEVEL1A and fp in structured_records:
+                sr = structured_records[fp]
+                rec.update(on_screen_text=sr["on_screen_text"], commands=sr["commands"],
+                           entities=sr["entities"], extraction_method=smolvlm_model_name(),
+                           evidence=ts)
+            return rec
+
         with_c = 0
         frames_array = []
         if source_id and content_bearing_frames:
@@ -559,7 +688,7 @@ def run_visual_pass(video, workdir, source_id=None):
                         dest = os.path.join(temp_dir, frame_name)
                         shutil.copy2(fp, dest)
                         os.chmod(dest, 0o644)
-                        successfully_persisted.append((seq, ts, text))
+                        successfully_persisted.append((seq, ts, text, fp))
                     except Exception as e:
                         app.logger.warning("frame copy failed for %s: %s", fp, e)
                         err += 1
@@ -570,17 +699,17 @@ def run_visual_pass(video, workdir, source_id=None):
                     shutil.rmtree(target_dir)
                 os.rename(temp_dir, target_dir)
                 with_c = len(successfully_persisted)
-                descs = [f"{ts} {text}" for _, ts, text in successfully_persisted]
-                frames_array = [{"seq": seq, "timestamp": ts, "text": text}
-                                for seq, ts, text in successfully_persisted]
+                descs = [f"{ts} {text}" for _, ts, text, _ in successfully_persisted]
+                frames_array = [_frame_record(seq, ts, text, fp)
+                                for seq, ts, text, fp in successfully_persisted]
                 app.logger.info("persisted %d frames for %s", with_c, source_id)
             except Exception as e:
                 app.logger.warning("frame persistence failed: %s", e)
                 shutil.rmtree(temp_dir, ignore_errors=True)
         else:
             with_c = len(descs)
-            frames_array = [{"seq": i, "timestamp": ts, "text": text}
-                            for i, (_, ts, text) in enumerate(content_bearing_frames, 1)]
+            frames_array = [_frame_record(i, ts, text, fp)
+                            for i, (fp, ts, text) in enumerate(content_bearing_frames, 1)]
         return {"descriptions": "\n".join(descs),
                 "frames_processed": len(frames), "frames_with_content": with_c,
                 "frames_no_content": no_c, "frames_errored": err,
@@ -629,8 +758,13 @@ def index_endpoint():
     if not sid:
         return jsonify(error="missing source_id"), 400
     db = get_db()
-    n = index_source(sid, db)
-    db.commit(); db.close()
+    try:
+        n = index_source(sid, db)
+        db.commit()
+    except sqlite3.OperationalError as exc:
+        db.close()
+        return jsonify(error=str(exc)), 503
+    db.close()
     return jsonify(indexed=n)
 
 @app.post("/reindex_all")
@@ -736,7 +870,7 @@ def digest_endpoint():
     return jsonify(source_id=sid, chunks=chunks, n_chunks=len(chunks))
 
 
-REQ_TS_RE = re.compile(r"^\[?(\d{1,2}):(\d{2})\]?$")
+REQ_TS_RE = re.compile(r"^\[?(\d+):(\d{2})\]?$")
 REINSPECT_PROMPT_TEMPLATE = (
     "Answer this question about what is visible in the frame: {question}\n"
     "If the frame does not show anything relevant to the question, reply with "

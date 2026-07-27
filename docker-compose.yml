@@ -126,6 +126,8 @@ services:
       - MEM_DIR=/home/goclaw/.goclaw/memory/entries
       - TOOLS_DIR=/tools
       - INGEST_VISUAL=1           # goclaw's _acquire_and_meta.sh sends visual:true
+      - GOCLAW_MAX_TOOL_RESULT_CHARS=${GOCLAW_MAX_TOOL_RESULT_CHARS:-}  # patch 0006; default 80000 in-binary when unset
+      - DIGEST_COLLAPSE_VISUAL=${DIGEST_COLLAPSE_VISUAL:-0}  # VR-C1: 0=off (byte-identical to pre-VR /digest, I-VR5)
     volumes:
       - ./goclaw/goclaw.json5:/home/goclaw/.goclaw/goclaw.json5:ro
       - ./goclaw/workspace-default:/home/goclaw/.goclaw/workspace-default:ro

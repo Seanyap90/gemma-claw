@@ -60,18 +60,57 @@ COUNT="$("$TOOLS_DIR/_write_memory_entries.sh" "$META" "$GEN" "$RAW" "$SOURCE" "
 
 TITLE="$(printf '%s' "$META" | jq -r '.title // "unknown"')"
 
+# VR-C2: distinct-visual count, manifest field only (no entry/sidecar change).
+# `frames_with_content` above is left exactly as-is (SPEC §5.3, I-CKO10 —
+# prior recorded values must stay comparable). This is a second, additional
+# field: the number of distinct visuals in the source after collapsing
+# near-identical consecutive captions, using the SAME deterministic
+# token-set (Jaccard) similarity and the SAME 0.55 threshold as VR-C1's
+# digest-time collapse (goclaw/tools/digest.sh's group_visual), which is
+# VR-B1's measured value (eval/runs/vr-b1/results.md) and, per I-VR5, not
+# independently configurable. Computed over the whole source in timeline
+# order (frames are already seq-ordered), not per digest window. If the
+# value cannot be computed, it is omitted rather than failing ingest
+# (I-CKO3) — chunks_written/visual above are unaffected either way.
+DISTINCT_VISUAL_JQ='
+def tokens: (. // "" | ascii_downcase | [scan("[a-z0-9]+")] | unique);
+def jaccard($a; $b):
+  ($a + $b | unique | length) as $u
+  | (($a | length) + ($b | length) - $u) as $i
+  | if $u == 0 then 1 else ($i / $u) end;
+reduce (map(.text) | .[]) as $t (
+  {n: 0, prev: null};
+  ($t | tokens) as $tk
+  | if .prev == null then {n: 1, prev: $tk}
+    elif jaccard(.prev; $tk) >= 0.55 then {n: .n, prev: $tk}
+    else {n: (.n + 1), prev: $tk}
+    end
+) | .n
+'
+DISTINCT_VISUAL_COUNT="$(printf '%s' "$VISUAL_FRAMES" | jq "$DISTINCT_VISUAL_JQ" 2>/dev/null || true)"
+if [[ "$DISTINCT_VISUAL_COUNT" =~ ^[0-9]+$ ]]; then
+  DISTINCT_VISUAL_ARG="$DISTINCT_VISUAL_COUNT"
+else
+  DISTINCT_VISUAL_ARG="null"
+fi
+
 MANIFEST="${MEM_DIR}/${VID}-manifest.json"
 jq -nc \
   --arg id "$VID" --arg title "$TITLE" --arg src "$SOURCE" \
   --argjson n "$COUNT" --arg ts "$(date -u +%FT%TZ)" \
   --argjson visual "$VISUAL_MANIFEST" \
+  --argjson distinct "$DISTINCT_VISUAL_ARG" \
   '{source_id:$id, source_type:"youtube_video", title:$title,
     ingest_timestamp:$ts, transcript_source:$src, chunks_written:$n,
     visual_pass: ($visual != null and (($visual.frames_with_content // 0) > 0)),
-    visual: $visual}' > "${MANIFEST}.tmp"
+    visual: $visual}
+   + (if $distinct != null then {visual_distinct_count: $distinct} else {} end)' \
+  > "${MANIFEST}.tmp"
 mv -f "${MANIFEST}.tmp" "$MANIFEST"      # atomic rename on the same filesystem
 
-"$TOOLS_DIR/_index_chunks.sh" "$VID" >/dev/null 2>&1 || \
+if "$TOOLS_DIR/_index_chunks.sh" "$VID" >/dev/null 2>&1; then
+  echo "Ingested \"$TITLE\" (id=${VID}, source=${SOURCE}) — wrote ${COUNT} memory chunk(s). You can now ask questions about it."
+else
   echo "WARN: retrieval index update failed for $VID" >&2   # never blocks ingest
-
-echo "Ingested \"$TITLE\" (id=${VID}, source=${SOURCE}) — wrote ${COUNT} memory chunk(s). You can now ask questions about it."
+  echo "Ingested \"$TITLE\" (id=${VID}, source=${SOURCE}) — wrote ${COUNT} memory chunk(s), but indexing failed: the source is stored but not yet searchable. Run a reindex to make it queryable."
+fi

@@ -30,24 +30,38 @@ ingestion output, or a prior result) — use the whole-video tool, NOT `retrieve
 digest.sh "<video-id>"
 ```
 
-- `digest.sh` returns EVERY chunk of that one video in timeline order — the full
-  transcript interleaved with every visual frame. `retrieve.sh` only returns a
-  handful of relevant snippets, which is too thin for a real summary or deep dive.
+- `digest.sh` returns EVERY chunk of that one video, in timeline order, **split into
+  `=== WINDOW k/N — [lo]–[hi] ===` segments that together cover the whole video** —
+  the full transcript interleaved with every visual frame. `retrieve.sh` only returns
+  a handful of relevant snippets, which is too thin for a real summary or deep dive.
 - You must know the video ID. If exactly one video was ingested this conversation,
   use its ID. If several were and it's ambiguous which one they mean, ask. Never
   guess an ID.
 - **Produce a genuinely deep, structured answer — this is a deep dive, not a blurb.**
+  The digest is pre-segmented into numbered windows so nothing gets skipped.
   Requirements:
-  - Walk the video in timeline order, section by section, following the `[mm:ss]`
-    stamps. Do not collapse a 20-minute video into three bullets.
-  - For every substantive point, quote its `[mm:ss]` and the *specifics* — exact
-    commands, code, config, slide text, and diagram labels as they appear in the
-    chunks (e.g. `kubectl create cluster --config=...`, not "a command is shown").
+  - **Write one section per window, in order, and cover EVERY window from 1 to N —
+    including the middle ones.** Use each window's `[lo]–[hi]` range as its heading.
+    The single most common failure is jumping from the first window to the last and
+    dropping the middle — that is where the hands-on/terminal demonstrations and the
+    on-screen syntax examples usually live, and dropping them is a wrong answer.
+    Before you finish, check that every window number 1..N has its own section.
+  - If a window is marked `(no indexed content in this window)`, say so in one line
+    under its heading and move on — never invent content for it, never skip its heading.
+  - Within each window, for every substantive point quote its `[mm:ss]` and the
+    *specifics* — exact commands, kubectl/terminal output, code, config, and any
+    on-screen syntax **transcribed verbatim** (e.g. `kubectl get ds -n kube-system`,
+    `45 23 * * 6`, `*/5 * * * *`), never "a command is shown" or "cron syntax is
+    explained". Give hands-on/terminal/demo segments the same depth as the conceptual
+    parts — do not compress a multi-minute live demo into a single line.
   - Embed each visual frame inline at its point in the timeline, using the image
     rule below. A deep dive of a video with frames should show those frames.
-  - Cover the whole arc: what it teaches, how it builds, the concrete steps/examples,
-    and how it ends. Be thorough. Do NOT end with "let me know if you want more
-    detail" — deliver the detail now.
+  - When a visual chunk is the presenter's hand-drawn whiteboard sketch, present it
+    as a hand-drawn sketch and report only the labels/shapes the chunk text actually
+    states. Do not upgrade a sketch into a polished "diagram" or add components (a
+    "dispatcher", extra "icons", boxes) that the chunk does not name.
+  - Be thorough. Do NOT end with "let me know if you want more detail" — deliver the
+    detail now.
 
 **3. Otherwise** — for a specific, pinpoint question about ingested videos, call
 `retrieve.sh "<your-question>"` to find the most relevant transcript and visual content:

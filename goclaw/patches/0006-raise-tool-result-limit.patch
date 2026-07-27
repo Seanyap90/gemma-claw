@@ -1,0 +1,38 @@
+diff --git a/internal/agent/context.go b/internal/agent/context.go
+index da3b13f..6709a3b 100644
+--- a/internal/agent/context.go
++++ b/internal/agent/context.go
+@@ -6,6 +6,7 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"strconv"
+ 	"strings"
+ 
+ 	"github.com/sausheong/goclaw/internal/config"
+@@ -13,7 +14,24 @@ import (
+ 	"github.com/sausheong/goclaw/internal/session"
+ )
+ 
+-const maxToolResultLen = 10000 // truncate tool results longer than this
++// maxToolResultLen truncates oversized tool results before they reach the LLM.
++// Default raised from the upstream 10000 (chars): a whole-video digest.sh
++// call for a 19-minute video already runs ~34000 chars / ~11750 tokens
++// (tokenized directly against the served model — 2.92 chars/token for
++// timestamp+code-heavy content), yet the model's context is 32768 tokens with
++// the system prompt at ~2200 tokens — 10000 chars silently discarded ~70% of
++// every whole-video digest before the model ever saw it. 80000 chars covers a
++// digest several times that size while still bounding truly pathological tool
++// output (e.g. a runaway fetch). Overridable via GOCLAW_MAX_TOOL_RESULT_CHARS
++// for deployments with a different context budget, without another patch.
++var maxToolResultLen = func() int {
++	if v := os.Getenv("GOCLAW_MAX_TOOL_RESULT_CHARS"); v != "" {
++		if n, err := strconv.Atoi(v); err == nil && n > 0 {
++			return n
++		}
++	}
++	return 80000
++}()
+ 
+ // detectImageMIME returns the actual MIME type based on magic bytes.
+ // Falls back to the provided hint if the format is unrecognized.
