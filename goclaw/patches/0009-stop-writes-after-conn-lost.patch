@@ -1,0 +1,38 @@
+diff --git a/internal/gateway/websocket.go b/internal/gateway/websocket.go
+index c619c06..a9e7fdd 100644
+--- a/internal/gateway/websocket.go
++++ b/internal/gateway/websocket.go
+@@ -347,6 +347,13 @@ func (h *WebSocketHandler) handleChatSend(conn *websocket.Conn, req JSONRPCReque
+ 			h.mu.Unlock()
+ 		}()
+ 
++		// Once a write to conn fails (e.g. the client navigated away mid-run),
++		// the connection is gone for good — gorilla/websocket does not recover
++		// from a failed write. Stop attempting further writes and stop logging
++		// once per event; still drain `events` so the producer (agent.Runtime.Run,
++		// which persists to the session as it goes) is never blocked on a full
++		// channel.
++		connLost := false
+ 		for event := range events {
+ 			var result any
+ 			switch event.Type {
+@@ -374,11 +381,17 @@ func (h *WebSocketHandler) handleChatSend(conn *websocket.Conn, req JSONRPCReque
+ 			case agent.EventAborted:
+ 				result = map[string]any{"type": "aborted"}
+ 			}
+-			writeJSON(conn, JSONRPCResponse{
++			if connLost {
++				continue
++			}
++			if err := conn.WriteJSON(JSONRPCResponse{
+ 				JSONRPC: "2.0",
+ 				Result:  result,
+ 				ID:      req.ID,
+-			})
++			}); err != nil {
++				slog.Error("websocket write error, dropping remaining events for this run", "error", err)
++				connLost = true
++			}
+ 		}
+ 	}()
+ }

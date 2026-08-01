@@ -94,6 +94,20 @@ services:
       - QWEN3VL4B_FETCH=${QWEN3VL4B_FETCH:-}
       - SMOLVLM_SHA_MODEL_QV4B=${SMOLVLM_SHA_MODEL_QV4B:-}
       - SMOLVLM_SHA_MMPROJ_QV4B=${SMOLVLM_SHA_MMPROJ_QV4B:-}
+      # CKO C5 / I-CKO5: single flag for all of Phase C (structured visual
+      # extraction, sidecar writing, fact projection into /retrieve). 0/unset
+      # = byte-identical to pre-Phase-C behavior. Read directly by server.py;
+      # goclaw's _write_memory_entries.sh reads the SAME var name below.
+      - CKO_LEVEL1A=${CKO_LEVEL1A:-0}
+      # CKO D1: server.py does no transcript extraction itself (goclaw does),
+      # but /retrieve needs this to know Level 1b facts may exist independent
+      # of CKO_LEVEL1A.
+      - CKO_LEVEL1B=${CKO_LEVEL1B:-0}
+      # CKO Phase E / E3: single flag for the corrections overlay. Writes
+      # (E1/E2, goclaw's _write_correction.sh and this server's /correct) are
+      # never gated -- only READS (retrieve/digest) are. Not needed in
+      # goclaw's environment; correction.sh doesn't check this flag.
+      - CKO_CORRECTIONS=${CKO_CORRECTIONS:-0}
     volumes:
       - whisper-models:/models
       - media-spool:/spool
@@ -122,12 +136,15 @@ services:
     environment:
       - LLAMA_URL=http://llama-server:8080
       - LLAMA_MODEL_NAME=local-model
+      - LLAMA_MODEL=${LLAMA_MODEL}  # CKO D1: truthful extraction_method provenance (I-CKO7), mirrors I-QV7
       - MEDIA_URL=http://media-worker:9000
       - MEM_DIR=/home/goclaw/.goclaw/memory/entries
       - TOOLS_DIR=/tools
       - INGEST_VISUAL=1           # goclaw's _acquire_and_meta.sh sends visual:true
       - GOCLAW_MAX_TOOL_RESULT_CHARS=${GOCLAW_MAX_TOOL_RESULT_CHARS:-}  # patch 0006; default 80000 in-binary when unset
       - DIGEST_COLLAPSE_VISUAL=${DIGEST_COLLAPSE_VISUAL:-0}  # VR-C1: 0=off (byte-identical to pre-VR /digest, I-VR5)
+      - CKO_LEVEL1A=${CKO_LEVEL1A:-0}  # CKO C5: single flag for all of Phase C; read by _write_memory_entries.sh
+      - CKO_LEVEL1B=${CKO_LEVEL1B:-0}  # CKO D1: independent flag, Level 1b (transcript) extraction only
     volumes:
       - ./goclaw/goclaw.json5:/home/goclaw/.goclaw/goclaw.json5:ro
       - ./goclaw/workspace-default:/home/goclaw/.goclaw/workspace-default:ro

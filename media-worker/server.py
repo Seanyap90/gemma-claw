@@ -66,6 +66,10 @@ CREATE TRIGGER IF NOT EXISTS chunks_fts_ins AFTER INSERT ON chunks BEGIN
 CREATE TRIGGER IF NOT EXISTS chunks_fts_del AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts,rowid,text,source_id,content_type)
   VALUES ('delete',old.id,old.text,old.source_id,old.content_type); END;
+CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
+  value, field UNINDEXED, source_id UNINDEXED, content_type UNINDEXED,
+  chunk_index UNINDEXED, frame_path UNINDEXED, evidence UNINDEXED,
+  extraction_method UNINDEXED);
 """
 
 def get_db():
@@ -128,11 +132,144 @@ def rrf_fuse(bm25_rows, vec_rows, k=60, top_n=5):
         scores[rowid] = scores.get(rowid, 0.0) + 1.0 / (k + rank + 1)
     return sorted(scores, key=scores.get, reverse=True)[:top_n]
 
+
+def facts_for_source(sid):
+    """CKO C4 / SPEC §4.2: load the Level 1a sidecar for a source, keyed by the
+    same stable (source_id, content_type, chunk_index) the .md entries use --
+    never chunks.id (I-CKO2). Absence (flag off, or no structured content) is
+    valid and returns [] rather than failing (I-CKO3)."""
+    path = f"{ENTRIES}/{sid}-sidecar.json"
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data.get("records") or []
+    except (OSError, ValueError):
+        return []
+
+
+def corrections_for_source(sid):
+    """CKO Phase E / E3: load the corrections overlay for a source, keyed by
+    the same stable (source_id, content_type, chunk_index) as facts (I-CKO2).
+    Written by media-worker's own /correct endpoint (E2) and, potentially,
+    goclaw's _write_correction.sh (E1) -- both write the same shared-volume
+    path/schema. Absence is valid and returns [] (I-CKO3-style degrade)."""
+    path = f"{ENTRIES}/{sid}-corrections.json"
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data.get("records") or []
+    except (OSError, ValueError):
+        return []
+
+
+def _apply_corrections(content_type, chunk_index, text, corrections_by_key):
+    """CKO Phase E / E3: overlay ACTIVE corrections onto TEXT FOR THE RESPONSE
+    ONLY -- never mutates chunks.text, BM25, dense, or facts_fts (I-CKO7).
+    Applies a correction only when its original_text is STILL literally
+    present in the given text; this is what makes a correction
+    self-invalidating after a re-ingest shifts chunk content (rather than
+    silently reattaching to unrelated text -- FINDINGS §1), and is also why a
+    `proposed` (whole-chunk) correction is never auto-applied here (only
+    `status == "active"` records are even considered). Returns
+    (possibly-corrected text, list of applied-correction attribution dicts);
+    the caller only adds response fields when the list is non-empty, so an
+    uncorrected chunk's response shape is completely unchanged (AC-9).
+
+    FF-0.1: all candidates are matched against the ORIGINAL text simultaneously,
+    longest original_text first, with non-overlapping span reservation -- never
+    against text a prior correction already rewrote. Without this, corrections
+    were applied sequentially to accumulating text, so a shorter rule could fire
+    first and strand part of a longer rule's match (measured: 'demon setes' ->
+    'daemonsets' applied after 'demon set' -> 'daemonset' had already consumed
+    the prefix, yielding the corrupted 'daemonsetes'). Longest-first with a
+    per-character claim map makes the result independent of dict iteration
+    order and immune to one correction's output feeding another's input."""
+    candidates = [c for c in corrections_by_key.get((content_type, chunk_index), [])
+                 if c.get("status") == "active" and (c.get("original_text") or "")]
+    candidates.sort(key=lambda c: len(c["original_text"]), reverse=True)
+
+    claimed = bytearray(len(text))
+    spans = []
+    for c in candidates:
+        orig = c["original_text"]
+        n = len(orig)
+        start = text.find(orig)
+        while start != -1:
+            end = start + n
+            if not any(claimed[start:end]):
+                claimed[start:end] = b"\x01" * n
+                spans.append((start, end, c.get("corrected_text") or "", c))
+            start = text.find(orig, start + 1)
+
+    if not spans:
+        return text, []
+
+    spans.sort(key=lambda s: s[0])
+    out, applied, pos = [], [], 0
+    for start, end, corrected, c in spans:
+        out.append(text[pos:start])
+        out.append(corrected)
+        applied.append({"original_text": c["original_text"], "corrected_text": c.get("corrected_text"),
+                        "reason": c.get("reason")})
+        pos = end
+    out.append(text[pos:])
+    return "".join(out), applied
+
+
+def _index_fact_fields(db, sid, content_type, chunk_index, frame_path, rec):
+    """CKO C4/D1 / SPEC §4.3: project one sidecar record's fields into
+    facts_fts for exact-match search. One row per non-empty field/item so
+    verbatim on-screen text, and each command/entity/code_block/keyword, is
+    independently phrase-matchable. Covers both Level 1a (visual:
+    on_screen_text/commands/entities) and Level 1b (transcript:
+    entities/commands/code_blocks/keywords) schemas -- a record simply lacks
+    whichever fields don't apply to its content_type, and .get(...) or []
+    degrades those to no-op."""
+    evidence = rec.get("evidence") or ""
+    extraction_method = rec.get("extraction_method") or ""
+
+    def _ins(field, value):
+        v = (value or "").strip()
+        if not v:
+            return
+        db.execute(
+            "INSERT INTO facts_fts(value,field,source_id,content_type,chunk_index,"
+            "frame_path,evidence,extraction_method) VALUES (?,?,?,?,?,?,?,?)",
+            (v, field, sid, content_type, chunk_index, frame_path, evidence,
+             extraction_method))
+
+    _ins("on_screen_text", rec.get("on_screen_text"))
+    for c in rec.get("commands") or []:
+        _ins("commands", c)
+    for e in rec.get("entities") or []:
+        _ins("entities", e)
+    for cb in rec.get("code_blocks") or []:
+        _ins("code_blocks", cb)
+    for k in rec.get("keywords") or []:
+        _ins("keywords", k)
+
+
 def index_source(sid, db):
-    """Delete rows for sid, re-embed every ${sid}-*.md (transcript + visual). Count."""
+    """Delete rows for sid, re-embed every ${sid}-*.md (transcript + visual). Count.
+
+    CKO C4: also rebuilds facts_fts from the Level 1a sidecar (if any) on every
+    call, so the fact projection is always re-derived from the sidecar (I-CKO1)
+    rather than accumulating stale rows. When the sidecar is absent (flag off,
+    or no structured content), this is a no-op deletion + empty rebuild."""
     for i in [r[0] for r in db.execute("SELECT id FROM chunks WHERE source_id=?", (sid,))]:
         db.execute("DELETE FROM chunks_vec WHERE rowid=?", (i,))
     db.execute("DELETE FROM chunks WHERE source_id=?", (sid,))
+    db.execute("DELETE FROM facts_fts WHERE source_id=?", (sid,))
+    # Keyed by (content_type, chunk_index): visual and transcript chunks each
+    # have their own independent chunk_index sequence starting at 1 (D1), so
+    # keying on chunk_index alone would collide and silently drop one
+    # content_type's records.
+    records_by_chunk = {(r.get("content_type"), r.get("chunk_index")): r
+                        for r in facts_for_source(sid)}
     n = 0
     for path in sorted(glob.glob(f"{ENTRIES}/{sid}-*.md")):
         fm, body = parse_md(path)
@@ -158,6 +295,10 @@ def index_source(sid, db):
         db.execute("INSERT INTO chunks_vec(rowid,embedding) VALUES (?,?)",
                    (cur.lastrowid, serialize_vec(model.encode(body).tolist())))
         n += 1
+
+        rec = records_by_chunk.get((content_type, chunk_index))
+        if rec:
+            _index_fact_fields(db, sid, content_type, chunk_index, frame_path, rec)
     return n
 
 
@@ -385,6 +526,18 @@ def _describe_frame(port, fp, ts):
 # here rather than threaded through as a call argument. "0"/""/unset is off,
 # matching every other CKO_LEVEL1A / SMOLVLM_* boolean flag in this codebase.
 CKO_LEVEL1A = os.environ.get("CKO_LEVEL1A", "0") not in ("0", "", None)
+
+# CKO Phase D1: server.py does no transcript extraction itself (that runs in
+# goclaw's _write_memory_entries.sh) but /retrieve still needs to know whether
+# Level 1b facts may be present in the sidecar/facts_fts, independent of
+# CKO_LEVEL1A -- a source can have one flag on without the other.
+CKO_LEVEL1B = os.environ.get("CKO_LEVEL1B", "0") not in ("0", "", None)
+
+# CKO Phase E / I-CKO5: single flag for the whole corrections overlay (E1-E3),
+# independent of CKO_LEVEL1A/1B -- corrections apply to chunk text regardless
+# of whether Level 1 structured extraction is on for this source. Off ⇒
+# retrieve/digest are byte-identical to pre-Phase-E (AC-6-equivalent for E).
+CKO_CORRECTIONS = os.environ.get("CKO_CORRECTIONS", "0") not in ("0", "", None)
 
 # CKO C2 / I-CKO6: structured fields must be emitted by Qwen3-VL directly, in
 # a call separate from _describe_frame's prose caption -- never post-processed
@@ -806,13 +959,17 @@ def retrieve_endpoint():
     ranked = []
     fuse_top_n = 200 if sid else max(n * 4, 20)
     for rowid in rrf_fuse(bm, vec, top_n=fuse_top_n):
-        row = db.execute("SELECT source_id, timestamp, content_type, text, md_path, frame_path "
-                         "FROM chunks WHERE id=?", (rowid,)).fetchone()
+        row = db.execute("SELECT source_id, timestamp, content_type, text, md_path, frame_path, "
+                         "chunk_index FROM chunks WHERE id=?", (rowid,)).fetchone()
         if not row or (sid and row[0] != sid):
             continue
+        # chunk_index (row[6]) is carried internally only, to match corrections
+        # below by the same stable key facts_fts already uses -- never exposed
+        # in the response (stripped before results/resp are built, regardless
+        # of CKO_CORRECTIONS, so the response shape is unaffected either way).
         ranked.append({"source_id": row[0], "timestamp": row[1],
                        "content_type": row[2], "text": row[3], "md_path": row[4],
-                       "frame_path": row[5]})
+                       "frame_path": row[5], "chunk_index": row[6]})
 
     if sid:
         # Single-video query ("tell me about THIS video"): guarantee its on-screen
@@ -833,8 +990,64 @@ def retrieve_endpoint():
         results = [ranked[i] for i in sorted(keep)][:n]
     else:
         results = ranked[:n]
+
+    # CKO Phase E / E3: overlay ACTIVE corrections onto each result's text,
+    # response-only (I-CKO7/I-CKO8: chunks.text/BM25/dense/facts_fts are never
+    # touched). chunk_index is stripped from every result afterward regardless
+    # of the flag, so the response shape is identical to pre-E3 whether or not
+    # CKO_CORRECTIONS is on except for the `corrected`/`corrections` fields
+    # this loop adds ONLY to a result an active correction actually applied to
+    # (AC-9: never presented as original extraction without attribution).
+    # Corrections are loaded per DISTINCT source_id actually present in
+    # `results` -- correct for both a single-video query (sid given) and a
+    # corpus-wide query (sid absent, results may span many sources). Nested
+    # by source_id so chunk_index cannot collide across two different
+    # sources in the same corpus-wide response.
+    corrections_by_source = {}
+    if CKO_CORRECTIONS:
+        for result_sid in {r["source_id"] for r in results}:
+            by_key = {}
+            for c in corrections_for_source(result_sid):
+                key = (c.get("content_type"), c.get("chunk_index"))
+                by_key.setdefault(key, []).append(c)
+            corrections_by_source[result_sid] = by_key
+    for r in results:
+        chunk_index = r.pop("chunk_index", None)
+        by_key = corrections_by_source.get(r["source_id"])
+        if by_key:
+            new_text, applied = _apply_corrections(
+                r["content_type"], chunk_index, r["text"], by_key)
+            if applied:
+                r["text"] = new_text
+                r["corrected"] = True
+                r["corrections"] = applied
+
+    # CKO C4/D1 / SPEC §4.3: Level 1a/1b facts are searched separately from
+    # `results` and returned in their own key -- they must never displace a
+    # transcript or visual chunk from the existing slot-reservation logic
+    # above (do-not-modify boundary). Gated behind EITHER flag (a source can
+    # have one on without the other) so a query with both off returns the
+    # exact same JSON shape as pre-C4 (AC-6, I-CKO5).
+    resp = {"query": q, "results": results}
+    if CKO_LEVEL1A or CKO_LEVEL1B:
+        fact_sql = ("SELECT value, field, source_id, content_type, chunk_index, "
+                    "frame_path, evidence, extraction_method FROM facts_fts "
+                    "WHERE facts_fts MATCH ?")
+        fact_params = ['"' + q.replace('"', '""') + '"']
+        if sid:
+            fact_sql += " AND source_id = ?"
+            fact_params.append(sid)
+        fact_sql += " LIMIT 10"
+        try:
+            frows = db.execute(fact_sql, fact_params).fetchall()
+        except sqlite3.OperationalError:
+            frows = []
+        resp["facts"] = [{"value": r[0], "field": r[1], "source_id": r[2],
+                          "content_type": r[3], "chunk_index": r[4],
+                          "frame_path": r[5], "evidence": r[6],
+                          "extraction_method": r[7]} for r in frows]
     db.close()
-    return jsonify(query=q, results=results)
+    return jsonify(**resp)
 
 
 def _ts_seconds(ts):
@@ -865,8 +1078,29 @@ def digest_endpoint():
     # Timeline order; ties (same [mm:ss], or unstamped) fall back to chunk_index so a
     # video's transcript and visual streams interleave coherently and deterministically.
     rows = sorted(rows, key=lambda r: (_ts_seconds(r[0]), r[1], r[4]))
-    chunks = [{"timestamp": r[0], "content_type": r[1], "text": r[2],
-               "frame_path": r[3]} for r in rows]
+
+    # CKO Phase E / E3: same overlay as /retrieve, applied to /digest's chunk
+    # list. chunk_index (r[4]) is used only for correction matching here too,
+    # exactly like /retrieve -- never exposed in the response, so window
+    # segmentation, ordering, and the chunk dict's own shape are all untouched
+    # (do-not-modify boundary: "ordering, ranking, slot reservation, and
+    # window segmentation are untouched").
+    by_key = {}
+    if CKO_CORRECTIONS:
+        for c in corrections_for_source(sid):
+            key = (c.get("content_type"), c.get("chunk_index"))
+            by_key.setdefault(key, []).append(c)
+
+    chunks = []
+    for r in rows:
+        chunk = {"timestamp": r[0], "content_type": r[1], "text": r[2], "frame_path": r[3]}
+        if by_key:
+            new_text, applied = _apply_corrections(r[1], r[4], chunk["text"], by_key)
+            if applied:
+                chunk["text"] = new_text
+                chunk["corrected"] = True
+                chunk["corrections"] = applied
+        chunks.append(chunk)
     return jsonify(source_id=sid, chunks=chunks, n_chunks=len(chunks))
 
 
@@ -985,6 +1219,164 @@ def reinspect():
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
+
+
+def _write_correction_record(source_id, content_type, chunk_index, original_text,
+                              corrected_text, reason, status, version=None, author=None):
+    """CKO Phase E / E2: append one correction record, atomically. Mirrors
+    goclaw/tools/_write_correction.sh's exact JSON schema and append-without-
+    rewrite semantics (E1) -- reimplemented here in Python because /correct
+    runs in media-worker, a different container from the one E1's bash script
+    is baked into; both write the same shared-volume path
+    (${ENTRIES}/${source_id}-corrections.json), so the schema, not the
+    script, is the contract between them (I-CKO2, I-CKO8: never chunks.id,
+    original_text always retained verbatim).
+
+    version/author (request 1, oracle correction pipeline): optional
+    provenance tags for WHO/WHICH-RUN authored this record -- e.g. an
+    external oracle pass tags every record it writes with the same version
+    string, making that pass a diffable, attributable checkpoint without any
+    chunk ever being copied or rewritten (the checkpoint IS the set of
+    correction records, not a new file). Omitted entirely when not given, so
+    a record written by the chat-facing /correct flow (goclaw's
+    correction.sh, which never sends these) has the exact pre-existing shape
+    -- no empty/null version or author key added where none existed before."""
+    path = f"{ENTRIES}/{source_id}-corrections.json"
+    existing = []
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                existing = json.load(fh).get("records") or []
+        except (OSError, ValueError):
+            existing = []
+    record = {
+        "source_id": source_id,
+        "content_type": content_type,
+        "chunk_index": chunk_index,
+        "original_text": original_text,
+        "corrected_text": corrected_text,
+        "reason": reason,
+        "status": status,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    if version:
+        record["version"] = version
+    if author:
+        record["author"] = author
+    payload = {"source_id": source_id, "records": existing + [record]}
+    fd, tmp_path = tempfile.mkstemp(dir=ENTRIES, prefix=f".stage-corr-{source_id}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        # tempfile.mkstemp defaults to 0600 (this process runs as root in the
+        # media-worker container); the goclaw container's _write_correction.sh
+        # runs as uid 1000 and needs to read (and, on append, atomically
+        # replace) this same shared-volume file. 0644 matches the house
+        # convention every other cross-container JSON artifact already uses
+        # (sidecar.json, manifest.json are written 0644 by goclaw's uid 1000;
+        # retrieval.db is written 0644 by this same root process's sqlite3
+        # driver, whose default create mode is not 0600). Without this, a
+        # correction written here would be silently invisible to the sibling
+        # writer, which degrades a read failure to an empty list and would
+        # overwrite -- not merely fail to see -- these records on next append.
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, path)
+    except Exception:
+        os.unlink(tmp_path) if os.path.exists(tmp_path) else None
+        raise
+    return len(payload["records"])
+
+
+@app.post("/correct")
+def correct():
+    """CKO Phase E / E2: resolve a correction submission to a stable chunk key
+    by SNAPSHOT first (original_text must literally occur in the chunk text),
+    disambiguating by locator only when the snapshot alone is not unique --
+    never the reverse. This makes the fuzzy transcript-locator problem
+    (a chunk's stored `timestamp` is only its FIRST [mm:ss], not its span)
+    non-load-bearing (FINDINGS.md, eval/runs/e-sim). No read-path change --
+    write only (I-CKO1, I-CKO8: the original entry/chunk is never touched)."""
+    body = request.get_json(force=True, silent=True) or {}
+    source_id = (body.get("source_id") or "").strip()
+    content_type = (body.get("content_type") or "").strip()
+    locator = (body.get("locator") or "").strip()
+    original_text = body.get("original_text") or ""
+    corrected_text = body.get("corrected_text") or ""
+    reason = (body.get("reason") or "").strip()
+    # request 1 (oracle pipeline): optional, additive overrides. Every existing
+    # caller (goclaw's correction.sh) never sends these three keys, so
+    # body.get(...) is None -> "" -> falsy -> status_override empty -> the
+    # pre-existing heuristic below is reached exactly as before this change;
+    # version/author are passed through as None to _write_correction_record,
+    # which omits them from the record entirely in that case (I-CKO8: no
+    # prior caller's record shape changes).
+    status_override = (body.get("status") or "").strip()
+    version = (body.get("version") or "").strip() or None
+    author = (body.get("author") or "").strip() or None
+
+    if not source_id or not content_type or not original_text or not corrected_text or not reason:
+        return jsonify(status="bad_request", chunk_index=None,
+                       answer="source_id, content_type, original_text, corrected_text, "
+                              "and reason are all required"), 400
+    if content_type not in ("transcript", "visual"):
+        return jsonify(status="bad_request", chunk_index=None,
+                       answer=f"content_type must be 'transcript' or 'visual', "
+                              f"got {content_type!r}"), 400
+    if status_override and status_override not in ("active", "proposed"):
+        return jsonify(status="bad_request", chunk_index=None,
+                       answer=f"status, if given, must be 'active' or 'proposed', "
+                              f"got {status_override!r}"), 400
+
+    db = get_db()
+    rows = db.execute(
+        "SELECT chunk_index, text, timestamp FROM chunks WHERE source_id=? AND content_type=?",
+        (source_id, content_type)).fetchall()
+    db.close()
+
+    candidates = [(idx, text, ts) for idx, text, ts in rows if original_text in (text or "")]
+
+    if not candidates:
+        return jsonify(status="snapshot_not_found", chunk_index=None,
+                       answer="original_text was not found in any chunk of that "
+                              "source_id/content_type"), 200
+
+    if len(candidates) > 1:
+        req_sec = parse_ts_seconds(locator) if locator else None
+        if req_sec is None:
+            return jsonify(
+                status="ambiguous_unresolvable", chunk_index=None,
+                answer=f"original_text matches {len(candidates)} chunks and no usable "
+                       f"locator was given to disambiguate"), 200
+        scored = []
+        for idx, text, ts in candidates:
+            sec = parse_ts_seconds(ts)
+            if sec is not None:
+                scored.append((abs(sec - req_sec), idx, text))
+        scored.sort(key=lambda s: s[0])
+        if not scored or (len(scored) > 1 and scored[0][0] == scored[1][0]):
+            return jsonify(
+                status="ambiguous_unresolvable", chunk_index=None,
+                answer=f"original_text matches {len(candidates)} chunks and the locator "
+                       f"does not separate them"), 200
+        chunk_index, chunk_text = scored[0][1], scored[0][2]
+    else:
+        chunk_index, chunk_text, _ = candidates[0]
+
+    correction_status = status_override or (
+        "proposed" if original_text.strip() == (chunk_text or "").strip() else "active")
+
+    try:
+        _write_correction_record(source_id, content_type, chunk_index, original_text,
+                                 corrected_text, reason, correction_status,
+                                 version=version, author=author)
+    except Exception as e:
+        app.logger.warning("correction write failed for %s: %s", source_id, e)
+        return jsonify(status="write_failed", chunk_index=chunk_index,
+                       answer=f"failed to write correction: {e}"), 500
+
+    return jsonify(status="ok", chunk_index=chunk_index, correction_status=correction_status,
+                   answer=f"correction recorded for chunk {chunk_index} "
+                          f"(status={correction_status})"), 200
 
 
 if __name__ == "__main__":

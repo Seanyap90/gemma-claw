@@ -19,7 +19,10 @@ RUN git -C goclaw apply --verbose /patches/0001-memory-autoreload.patch \
     && git -C goclaw apply --verbose /patches/0003-memory-search-topk.patch \
     && git -C goclaw apply --verbose /patches/0004-frames-static-route.patch \
     && git -C goclaw apply --verbose /patches/0005-frontend-frame-img.patch \
-    && git -C goclaw apply --verbose /patches/0006-raise-tool-result-limit.patch
+    && git -C goclaw apply --verbose /patches/0006-raise-tool-result-limit.patch \
+    && git -C goclaw apply --verbose /patches/0007-detach-run-from-conn.patch \
+    && git -C goclaw apply --verbose /patches/0008-persist-session-selection.patch \
+    && git -C goclaw apply --verbose /patches/0009-stop-writes-after-conn-lost.patch
 WORKDIR /src/goclaw
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /goclaw ./cmd/goclaw
 

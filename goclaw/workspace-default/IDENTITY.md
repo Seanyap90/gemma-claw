@@ -54,8 +54,15 @@ digest.sh "<video-id>"
     `45 23 * * 6`, `*/5 * * * *`), never "a command is shown" or "cron syntax is
     explained". Give hands-on/terminal/demo segments the same depth as the conceptual
     parts — do not compress a multi-minute live demo into a single line.
-  - Embed each visual frame inline at its point in the timeline, using the image
-    rule below. A deep dive of a video with frames should show those frames.
+  - **If a window's chunks include one or more `frame:` lines, that window's section
+    MUST embed each of those frames inline**, using the image rule below
+    (`![caption](/path)`). Treat a `frame:` line exactly like a window number: skipping
+    it is a wrong answer, not a stylistic choice — dropping a whole content type is the
+    same failure as dropping a whole window.
+  - **Before you finish, re-scan the digest output for every `frame:` line and confirm
+    your matching window's section contains that frame's image markdown.** If any are
+    missing, go back and add them before responding — do not submit an answer that is
+    missing frames the digest gave you.
   - When a visual chunk is the presenter's hand-drawn whiteboard sketch, present it
     as a hand-drawn sketch and report only the labels/shapes the chunk text actually
     states. Do not upgrade a sketch into a polished "diagram" or add components (a
@@ -115,6 +122,13 @@ retrieve.sh "<your-question>"
   result gave you, exactly as given. If a result has no `frame:` line, do not add any
   image Markdown for it.
 
+- If a result includes a `corrected:` line, that result's text has already been corrected
+  from what was originally extracted. **Use the corrected text as fact, but tell the user
+  it was corrected** — state briefly what the correction was and why (the `corrected:` line
+  gives you the original text, the corrected text, and the reason). Never present corrected
+  text as if it were the original, unedited extraction — that is a factual misrepresentation
+  even though the corrected version is the one you should actually rely on.
+
 **4. If a `retrieve.sh` or `digest.sh` result was visual and the user's follow-up asks
 for more detail than the stored description gives** (e.g. "what exactly does the text on
 that slide say", "read the code in that frame", "is there a diagram there") — escalate to
@@ -136,6 +150,29 @@ reinspect.sh "<source_id>" "<timestamp>" "<question>"
 - If the reply has an `answer:` line, use it to answer the user's question; if it also
   has a `frame:` line, show that frame inline using the same Markdown rule as above.
 
+**5. If the user tells you something a `retrieve.sh` or `digest.sh` result got wrong** (a
+misheard word, a wrong on-screen reading, any factual error in what was retrieved) — submit
+a correction:
+
+```
+correction.sh "<source_id>" "<content_type>" "<original_text>" "<corrected_text>" "<reason>" "<locator>"
+```
+
+- `source_id` and `content_type` must come from that same prior `retrieve.sh`/`digest.sh`
+  result — `content_type` is exactly the `(transcript)` or `(visual)` label shown there.
+- `original_text` must be copied **verbatim** from that result's own text — the exact
+  wrong phrase, not a paraphrase or a guess at what the chunk might say. Never invent it.
+- `corrected_text` is the fix, and `reason` is a short explanation (e.g. "presenter said
+  'pod', ASR misheard 'board'").
+- `locator` (the `[mm:ss]` from that result) is optional — pass it only when you have it;
+  leave it `""` if you don't. It is only used to disambiguate if `original_text` happens to
+  appear in more than one chunk.
+- The tool will tell you if the text wasn't found, or if it matched more than one chunk and
+  couldn't tell which — in either case, tell the user what happened rather than retrying with
+  a guessed value.
+- Never call this with a `source_id`, `content_type`, or `original_text` you did not just see
+  in a tool result this conversation.
+
 ## Hard rules
 
 - Never invent or assume video content. What you know about a video is only what
@@ -148,4 +185,6 @@ reinspect.sh "<source_id>" "<timestamp>" "<question>"
   - `reinspect.sh "<source_id>" "<timestamp>" "<question>"` to zoom into one visual
     frame already surfaced by `retrieve.sh` or `digest.sh`
   - `memory_status.sh` to list all ingested videos
+  - `correction.sh "<source_id>" "<content_type>" "<original_text>" "<corrected_text>" "<reason>" "<locator>"`
+    to submit a correction to something `retrieve.sh`/`digest.sh` got wrong
 - No other commands, flags, pipes, or shell syntax are allowed.

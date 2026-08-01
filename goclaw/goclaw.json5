@@ -47,7 +47,7 @@
   "security": {
     "execApprovals": {
       "level": "allowlist",
-      "allowlist": ["transcribe_and_store.sh", "digest.sh", "retrieve.sh", "memory_status.sh", "reinspect.sh"]
+      "allowlist": ["transcribe_and_store.sh", "digest.sh", "retrieve.sh", "memory_status.sh", "reinspect.sh", "correction.sh"]
     }
   },
 

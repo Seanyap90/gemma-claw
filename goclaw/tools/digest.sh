@@ -89,9 +89,23 @@ def group_visual($threshold):
   | (if .cur != null then .groups += [.cur] else . end)
   | .groups;
 
+# CKO Phase E / E3: media-worker'"'"'s /digest response already carries the
+# CORRECTED .text plus a `corrections` array when CKO_CORRECTIONS is on and a
+# correction applied -- render that attribution the same way frame: lines are
+# rendered (AC-9: never let corrected text look like unmodified original
+# extraction). Flag off, or no correction applied: `.corrected` is absent and
+# this renders as empty, byte-identical to pre-E3.
+def corrected_line: (
+  if .corrected then
+    "\ncorrected: " + (.corrections | map(
+      "\"" + .original_text + "\" -> \"" + .corrected_text + "\" (reason: " + .reason + ")"
+    ) | join("; "))
+  else "" end );
+
 def render_flat: (
   .[] | "\(.timestamp | tshow) (\(.content_type)) \(.text)"
         + (if .frame_path then "\nframe: /\(.frame_path | ltrimstr("/"))" else "" end)
+        + corrected_line
         + "\n---" );
 
 def render_group: (
@@ -103,11 +117,13 @@ def render_group: (
     | ([.[] | select(.frame_path != null) | .frame_path][0]) as $fp
     | "\($ts0 | tshow)–\($ts1 | tshow) (visual, collapsed \($n) frames) \($rep)"
       + (if $fp then "\nframe: /\($fp | ltrimstr("/"))" else "" end)
+      + (.[0] | corrected_line)
       + "\n---"
   else
     (.[0]) as $item
     | "\($item.timestamp | tshow) (\($item.content_type)) \($item.text)"
       + (if $item.frame_path then "\nframe: /\($item.frame_path | ltrimstr("/"))" else "" end)
+      + ($item | corrected_line)
       + "\n---"
   end );
 
