@@ -480,6 +480,7 @@ html.light #header .logo {
 	});
 
 	sessionSelect.addEventListener('change', function() {
+		localStorage.setItem('goclaw-active-session', sessionSelect.value);
 		if (!ws || ws.readyState !== WebSocket.OPEN) return;
 		ws.send(JSON.stringify({
 			jsonrpc: '2.0',
@@ -801,7 +802,22 @@ html.light #header .logo {
 						opt.textContent = 'ws_default (0)';
 						sessionSelect.appendChild(opt);
 					}
+					var savedSession = localStorage.getItem('goclaw-active-session');
+					if (savedSession) {
+						for (var j = 0; j < sessionSelect.options.length; j++) {
+							if (sessionSelect.options[j].value === savedSession) {
+								sessionSelect.selectedIndex = j;
+								break;
+							}
+						}
+					}
 					// Load history for the active session
+					ws.send(JSON.stringify({
+						jsonrpc: '2.0',
+						method: 'session.switch',
+						params: { agentId: agentSelect.value, sessionKey: sessionSelect.value },
+						id: 'session-restore'
+					}));
 					messagesEl.innerHTML = '';
 					currentAssistant = null;
 					toolEls = {};
@@ -818,6 +834,7 @@ html.light #header .logo {
 				if (resp.id === 'session-new') {
 					if (resp.result && resp.result.sessionKey) {
 						loadSessions();
+						localStorage.setItem('goclaw-active-session', resp.result.sessionKey);
 					}
 					return;
 				}
