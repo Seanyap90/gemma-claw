@@ -127,12 +127,7 @@ func (h *WebSocketHandler) Handle(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("websocket client connected", "remote", r.RemoteAddr)
 	defer func() {
-		// Cancel any active run for this connection to prevent orphaned goroutines
 		h.mu.Lock()
-		if cancel, ok := h.activeRuns[conn]; ok {
-			cancel()
-			delete(h.activeRuns, conn)
-		}
 		delete(h.activeSessionKeys, conn)
 		h.mu.Unlock()
 	}()
