@@ -13,7 +13,6 @@ import type { Note } from "../types";
 import { uuid, now } from "../ids";
 import {
   generateFlashcards,
-  generateQuiz,
   generateNoteBody,
   generateTitle,
 } from "./index";
@@ -47,25 +46,6 @@ class FakeEngine implements Engine {
         cards: [
           { front: "What drives photosynthesis?", back: "Light", topic: "Light" },
           { front: "What is a reactant?", back: "Water", topic: "Water" },
-        ],
-      },
-      quiz: {
-        questions: [
-          {
-            type: "mcq",
-            topic: "Light",
-            difficulty: "basic",
-            question: "Main energy source?",
-            options: ["Light", "Sound", "Heat", "Cold"],
-            correctIndex: 0,
-            explanation: "Light powers it.",
-          },
-        ],
-      },
-      podcast: {
-        lines: [
-          { speaker: "host", text: "Hi!", spoken: "Hi!" },
-          { speaker: "guest", text: "Tell me about H2O", spoken: "Tell me about water" },
         ],
       },
     };
@@ -130,13 +110,6 @@ describe("generation tasks", () => {
     expect(cards[0].noteId).toBeTruthy();
   });
 
-  it("generateQuiz attaches ids and noteId", async () => {
-    const engine = new FakeEngine();
-    const note = makeNote();
-    const qs = await generateQuiz(engine, note, { count: 1 });
-    expect(qs[0].noteId).toBe(note.id);
-    expect(qs[0].correctIndex).toBe(0);
-  });
 });
 
 describe("createNoteFromSources pipeline", () => {

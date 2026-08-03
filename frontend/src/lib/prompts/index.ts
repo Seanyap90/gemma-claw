@@ -1,7 +1,7 @@
 /* Versioned prompt templates + JSON schemas for all generation tasks.
-   Structured tasks (flashcards, quiz, podcast) use strict JSON-schema output;
-   free-form tasks (notes, chat, title) stream markdown/text. No source citations
-   are emitted in generated content by design. */
+   Structured tasks (flashcards) use strict JSON-schema output; free-form
+   tasks (notes, chat, title) stream markdown/text. No source citations are
+   emitted in generated content by design. */
 
 export const PROMPTS_VERSION = 1;
 
@@ -133,60 +133,6 @@ export const flashcardsSchema = {
   },
 } as const;
 
-/* ---- Quiz --------------------------------------------------------------- */
-
-export function quizSystem(opts: {
-  count: number;
-  difficulty: string;
-  types: string[];
-}): string {
-  return [
-    `Create a ${opts.count}-question quiz from the source material at`,
-    `${opts.difficulty} difficulty. Use these question types: ${opts.types.join(", ")}.`,
-    "For mcq: exactly 4 plausible options, one correct. For true_false: options",
-    'are ["True","False"]. For fill_blank: options is a single-element array with',
-    "the exact answer, and correctIndex is 0; write the question with a ___ blank.",
-    "correctIndex is the 0-based index of the correct option. Every question needs",
-    "a one-sentence explanation of why the answer is correct. Tag each with a topic.",
-  ].join("\n");
-}
-
-export const quizSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["questions"],
-  properties: {
-    questions: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: [
-          "type",
-          "topic",
-          "difficulty",
-          "question",
-          "options",
-          "correctIndex",
-          "explanation",
-        ],
-        properties: {
-          type: { type: "string", enum: ["mcq", "true_false", "fill_blank"] },
-          topic: { type: "string" },
-          difficulty: {
-            type: "string",
-            enum: ["basic", "intermediate", "exam"],
-          },
-          question: { type: "string" },
-          options: { type: "array", items: { type: "string" } },
-          correctIndex: { type: "integer" },
-          explanation: { type: "string" },
-        },
-      },
-    },
-  },
-} as const;
-
 /* ---- Chat --------------------------------------------------------------- */
 
 export function chatSystem(noteTitle: string, sourceText: string): string {
@@ -204,46 +150,3 @@ export function chatSystem(noteTitle: string, sourceText: string): string {
   ].join("\n");
 }
 
-/* ---- Podcast ------------------------------------------------------------ */
-
-const PODCAST_TARGET: Record<string, number> = {
-  short: 12,
-  medium: 24,
-  long: 40,
-};
-
-export function podcastSystem(length: "short" | "medium" | "long"): string {
-  const lines = PODCAST_TARGET[length];
-  return [
-    "Write a two-host audio dialogue that teaches the source material, like a",
-    "study podcast. host = the explainer, guest = the curious learner who asks",
-    "good questions. Natural, engaging, accurate. Cover the key ideas.",
-    `Aim for about ${lines} turns total.`,
-    "For EACH line also provide a `spoken` field: the same content rewritten for",
-    "text-to-speech — expand abbreviations, spell out symbols and equations in",
-    "words, and phonetically respell hard/foreign/technical terms so a TTS voice",
-    "pronounces them correctly (e.g. 'DLENA' -> 'duh-LAY-nuh'). The `text` field",
-    "keeps the original readable version.",
-  ].join("\n");
-}
-
-export const podcastSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["lines"],
-  properties: {
-    lines: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["speaker", "text", "spoken"],
-        properties: {
-          speaker: { type: "string", enum: ["host", "guest"] },
-          text: { type: "string" },
-          spoken: { type: "string" },
-        },
-      },
-    },
-  },
-} as const;

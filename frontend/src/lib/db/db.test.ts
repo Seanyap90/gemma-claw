@@ -1,14 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Repo, COLLECTIONS } from "./index";
 import { memoryStore } from "./memory";
-import type {
-  ChatTurn,
-  Flashcard,
-  Note,
-  Podcast,
-  QuizAttempt,
-  QuizQuestion,
-} from "../types";
+import type { ChatTurn, Flashcard, Note } from "../types";
 
 function makeNote(overrides: Partial<Note> = {}): Note {
   const now = Date.now();
@@ -38,46 +31,6 @@ function makeCard(overrides: Partial<Flashcard> = {}): Flashcard {
     reps: 0,
     lapses: 0,
     state: "new",
-    ...overrides,
-  };
-}
-
-function makeQuestion(overrides: Partial<QuizQuestion> = {}): QuizQuestion {
-  return {
-    id: overrides.id ?? "q-1",
-    noteId: overrides.noteId ?? "note-1",
-    type: "mcq",
-    topic: "biology",
-    difficulty: "basic",
-    question: "What pigment absorbs light in photosynthesis?",
-    options: ["Chlorophyll", "Melanin", "Keratin", "Hemoglobin"],
-    correctIndex: 0,
-    explanation: "Chlorophyll absorbs light for photosynthesis.",
-    ...overrides,
-  };
-}
-
-function makeAttempt(overrides: Partial<QuizAttempt> = {}): QuizAttempt {
-  return {
-    id: overrides.id ?? "attempt-1",
-    noteId: overrides.noteId ?? "note-1",
-    questionId: overrides.questionId ?? "q-1",
-    topic: "biology",
-    correct: true,
-    at: Date.now(),
-    ...overrides,
-  };
-}
-
-function makePodcast(overrides: Partial<Podcast> = {}): Podcast {
-  return {
-    id: overrides.id ?? "podcast-1",
-    noteId: overrides.noteId ?? "note-1",
-    length: "short",
-    script: [
-      { speaker: "host", text: "Let's talk photosynthesis.", spoken: "Let's talk photosynthesis." },
-    ],
-    createdAt: Date.now(),
     ...overrides,
   };
 }
@@ -134,7 +87,7 @@ describe("Repo over memoryStore", () => {
     expect(forB.map((c) => c.id)).toEqual(["b-1"]);
   });
 
-  it("deleteNote cascades to flashcards, quiz, attempts, podcasts, and chat for that note", async () => {
+  it("deleteNote cascades to flashcards and chat for that note", async () => {
     const repo = new Repo(memoryStore());
     const targetId = "note-target";
     const otherId = "note-other";
@@ -146,14 +99,6 @@ describe("Repo over memoryStore", () => {
       makeCard({ id: "card-target", noteId: targetId }),
       makeCard({ id: "card-other", noteId: otherId }),
     ]);
-    await repo.putQuestions([
-      makeQuestion({ id: "q-target", noteId: targetId }),
-      makeQuestion({ id: "q-other", noteId: otherId }),
-    ]);
-    await repo.putAttempt(makeAttempt({ id: "attempt-target", noteId: targetId }));
-    await repo.putAttempt(makeAttempt({ id: "attempt-other", noteId: otherId }));
-    await repo.putPodcast(makePodcast({ id: "podcast-target", noteId: targetId }));
-    await repo.putPodcast(makePodcast({ id: "podcast-other", noteId: otherId }));
     await repo.putChat(makeChatTurn({ id: "chat-target", noteId: targetId }));
     await repo.putChat(makeChatTurn({ id: "chat-other", noteId: otherId }));
 
@@ -164,19 +109,6 @@ describe("Repo over memoryStore", () => {
 
     expect(await repo.cardsFor(targetId)).toEqual([]);
     expect((await repo.cardsFor(otherId)).map((c) => c.id)).toEqual(["card-other"]);
-
-    expect(await repo.questionsFor(targetId)).toEqual([]);
-    expect((await repo.questionsFor(otherId)).map((q) => q.id)).toEqual(["q-other"]);
-
-    expect(await repo.attemptsFor(targetId)).toEqual([]);
-    expect((await repo.attemptsFor(otherId)).map((a) => a.id)).toEqual([
-      "attempt-other",
-    ]);
-
-    expect(await repo.podcastsFor(targetId)).toEqual([]);
-    expect((await repo.podcastsFor(otherId)).map((p) => p.id)).toEqual([
-      "podcast-other",
-    ]);
 
     expect(await repo.chatFor(targetId)).toEqual([]);
     expect((await repo.chatFor(otherId)).map((t) => t.id)).toEqual(["chat-other"]);

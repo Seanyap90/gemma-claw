@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Flashcard, QuizAttempt, QuizQuestion } from "../types";
+import type { Flashcard } from "../types";
 import { bucketOf, dueCards, newCardState, reviewCard, studyOrder } from "./fsrs";
-import { masteryByTopic, masteryColor } from "./mastery";
 
 const NOW = 1_700_000_000_000; // fixed epoch ms for determinism
 const DAY = 86_400_000;
@@ -14,33 +13,6 @@ function makeCard(overrides: Partial<Flashcard> = {}): Flashcard {
     back: "The process by which plants convert light into chemical energy.",
     topic: "biology",
     ...newCardState(NOW),
-    ...overrides,
-  };
-}
-
-function makeQuestion(overrides: Partial<QuizQuestion> = {}): QuizQuestion {
-  return {
-    id: overrides.id ?? "q-1",
-    noteId: "note-1",
-    type: "mcq",
-    topic: "biology",
-    difficulty: "basic",
-    question: "What pigment absorbs light in photosynthesis?",
-    options: ["Chlorophyll", "Melanin", "Keratin", "Hemoglobin"],
-    correctIndex: 0,
-    explanation: "Chlorophyll absorbs light for photosynthesis.",
-    ...overrides,
-  };
-}
-
-function makeAttempt(overrides: Partial<QuizAttempt> = {}): QuizAttempt {
-  return {
-    id: overrides.id ?? "attempt-1",
-    noteId: "note-1",
-    questionId: "q-1",
-    topic: "biology",
-    correct: true,
-    at: NOW,
     ...overrides,
   };
 }
@@ -163,65 +135,5 @@ describe("dueCards / studyOrder", () => {
       "due-review",
       "not-due",
     ]);
-  });
-});
-
-describe("masteryByTopic", () => {
-  it("rolls up correct/total/pct per topic present in questions", () => {
-    const questions = [
-      makeQuestion({ id: "q-bio-1", topic: "biology" }),
-      makeQuestion({ id: "q-bio-2", topic: "biology" }),
-      makeQuestion({ id: "q-chem-1", topic: "chemistry" }),
-    ];
-    const attempts = [
-      makeAttempt({ id: "a1", questionId: "q-bio-1", topic: "biology", correct: true }),
-      makeAttempt({ id: "a2", questionId: "q-bio-2", topic: "biology", correct: false }),
-      makeAttempt({ id: "a3", questionId: "q-bio-1", topic: "biology", correct: true }),
-      // chemistry has zero attempts
-    ];
-
-    const result = masteryByTopic(questions, attempts);
-
-    expect(result).toEqual([
-      { topic: "biology", correct: 2, total: 3, pct: 67 },
-      { topic: "chemistry", correct: 0, total: 0, pct: 0 },
-    ]);
-  });
-
-  it("sorts topics by name and ignores attempts for topics not in questions", () => {
-    const questions = [
-      makeQuestion({ id: "q1", topic: "zoology" }),
-      makeQuestion({ id: "q2", topic: "algebra" }),
-    ];
-    const attempts = [
-      makeAttempt({ id: "a1", topic: "algebra", correct: true }),
-      makeAttempt({ id: "a2", topic: "unrelated-topic", correct: true }),
-    ];
-
-    const result = masteryByTopic(questions, attempts);
-    expect(result.map((r) => r.topic)).toEqual(["algebra", "zoology"]);
-    expect(result.find((r) => r.topic === "algebra")).toEqual({
-      topic: "algebra",
-      correct: 1,
-      total: 1,
-      pct: 100,
-    });
-  });
-});
-
-describe("masteryColor", () => {
-  it("is red below 50", () => {
-    expect(masteryColor(0)).toBe("red");
-    expect(masteryColor(49)).toBe("red");
-  });
-
-  it("is amber from 50 up to (not including) 80", () => {
-    expect(masteryColor(50)).toBe("amber");
-    expect(masteryColor(79)).toBe("amber");
-  });
-
-  it("is green at 80 and above", () => {
-    expect(masteryColor(80)).toBe("green");
-    expect(masteryColor(100)).toBe("green");
   });
 });

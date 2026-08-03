@@ -3,8 +3,6 @@ import { useNavigate } from "react-router-dom";
 import { Cloud, Cpu, KeyRound, PenLine } from "lucide-react";
 import { detectProvider, providerLabel, saveApiKey } from "../lib/engine/keys";
 import { getEnginePrefs } from "../lib/prefs";
-import { localSetupStatus } from "../lib/localSetup";
-import LocalSetupModal from "../components/LocalSetupModal";
 import { useApp } from "../lib/app";
 import type { EngineMode } from "../lib/types";
 
@@ -15,7 +13,6 @@ export default function Onboarding() {
   const [mode, setMode] = useState<EngineMode | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
   const provider = detectProvider(apiKey.trim());
   const ready = mode === "local" || (mode === "cloud" && provider !== null);
 
@@ -32,15 +29,8 @@ export default function Onboarding() {
       enter("cloud");
       return;
     }
-    // Local: provision Ollama first IF a setup server is present and not already
-    // ready. On a static/dev host with no server, proceed and let the engine
-    // use a manually-running Ollama.
-    const status = await localSetupStatus();
-    const alreadyReady = status?.serving && status.hasChatModel && status.hasEmbedModel;
-    if (status && !alreadyReady) {
-      setSetupOpen(true);
-      return;
-    }
+    // Local mode expects an already-running local engine (ADR-13: NitroAI's
+    // auto-provisioning flow is out of scope) -- proceed directly.
     enter("local");
   }
 
@@ -64,14 +54,14 @@ export default function Onboarding() {
           onClick={() => setMode("local")}
           icon={Cpu}
           title="Fully local"
-          body="Everything runs on this device — private, offline, zero cost. Best for privacy; long lectures and quiz distractors are a little weaker than cloud. Downloads models on first use."
+          body="Everything runs on this device — private, offline, zero cost. Best for privacy; long lectures are a little weaker than cloud."
         />
         <ModeCard
           active={mode === "cloud"}
           onClick={() => setMode("cloud")}
           icon={Cloud}
           title="Bring your own key"
-          body="Use your OpenAI, Anthropic, or OpenRouter key for the highest-quality notes, quizzes, chat, and voices (Note: OpenRouter covers chat, notes, quiz, and flashcards; audio features and search require OpenAI or local mode, same as Anthropic keys.). You pay your provider directly — no NitroAI subscription, ever."
+          body="Use your OpenAI, Anthropic, or OpenRouter key for the highest-quality notes, flashcards, and chat. You pay your provider directly — no subscription, ever."
         />
       </div>
 
@@ -110,17 +100,6 @@ export default function Onboarding() {
       >
         {busy ? "Setting up…" : "Get started"}
       </button>
-
-      {setupOpen && (
-        <LocalSetupModal
-          onDone={() => enter("local")}
-          onCancel={() => {
-            setSetupOpen(false);
-            setBusy(false);
-            setMode("cloud");
-          }}
-        />
-      )}
     </div>
   );
 }

@@ -4,9 +4,9 @@
    in the browser, keeping the CLI free of DOM-bound imports.
 
    Re-ingest semantics: a note is matched to a prior one by sourceMeta.videoId.
-   A match is REPLACED (old note + its derived flashcards/quiz/podcast/chat are
-   deleted, then the fresh note is written) so re-running the CLI never leaves
-   stale study material behind or creates duplicates. */
+   A match is REPLACED (old note + its derived flashcards/chat are deleted,
+   then the fresh note is written) so re-running the CLI never leaves stale
+   study material behind or creates duplicates. */
 
 import type { Repo } from "./db";
 import type { Note } from "./types";

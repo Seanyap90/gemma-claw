@@ -2,8 +2,6 @@
  * native-helper endpoints the browser can't do itself:
  *   GET  /api/health               → liveness (the shell polls this)
  *   GET  /api/youtube-extract?url= → yt-dlp captions/audio
- *   GET  /api/local/status         → Ollama provisioning state
- *   GET  /api/local/setup          → SSE stream that installs/starts/pulls Ollama
  *
  * Pure Node built-ins, no framework, so the packaged app stays small and has
  * no extra supply chain. Exported as startServer() so both the Electron main
@@ -15,7 +13,6 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractYoutube } from "./ytdlp.mjs";
-import { provision, status } from "./ollama.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -86,36 +83,6 @@ async function handleApi(req, res, url, opts) {
     }
   }
 
-  if (p === "/api/local/status") {
-    try {
-      return sendJson(res, 200, await status(opts.binDir));
-    } catch (err) {
-      return sendJson(res, 500, { error: err instanceof Error ? err.message : "status failed" });
-    }
-  }
-
-  if (p === "/api/local/setup") {
-    // Server-Sent Events: provisions Ollama and streams progress. Called ONLY
-    // when the user has chosen the local engine.
-    res.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-store",
-      connection: "keep-alive",
-    });
-    const emit = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`);
-    try {
-      const result = await provision({
-        binDir: opts.binDir,
-        appOrigin: opts.appOrigin,
-        emit,
-      });
-      emit({ phase: "done", ...result });
-    } catch (err) {
-      emit({ phase: "error", message: err instanceof Error ? err.message : "setup failed" });
-    }
-    return res.end();
-  }
-
   return sendJson(res, 404, { error: "unknown endpoint" });
 }
 
@@ -127,8 +94,7 @@ export function startServer({ distDir, binDir, port = 0, host = "127.0.0.1" } = 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://${host}`);
     if (url.pathname.startsWith("/api/")) {
-      const appOrigin = `http://${host}:${server.address()?.port ?? port}`;
-      handleApi(req, res, url, { binDir, appOrigin }).catch((err) =>
+      handleApi(req, res, url, { binDir }).catch((err) =>
         sendJson(res, 500, { error: err instanceof Error ? err.message : "internal error" }),
       );
       return;

@@ -2,16 +2,8 @@
    and returns domain objects. Persistence is the caller's job. */
 
 import type { Engine, ChatMessage, TokenHandler } from "../engine/types";
-import type {
-  Block,
-  ChatTurn,
-  Flashcard,
-  Note,
-  Podcast,
-  QuizQuestion,
-  QuizType,
-} from "../types";
-import { uuid, now } from "../ids";
+import type { Block, ChatTurn, Flashcard, Note } from "../types";
+import { uuid } from "../ids";
 import { markdownToBlocks, plainText } from "../markdown";
 import { newCardState } from "../study/fsrs";
 import { capTokens } from "./chunk";
@@ -20,19 +12,15 @@ import {
   chatSystem,
   flashcardsSchema,
   flashcardsSystem,
-  podcastSchema,
-  podcastSystem,
-  quizSchema,
-  quizSystem,
   titleSystem,
   titleUser,
   topicsSchema,
   topicsSystem,
 } from "../prompts";
 
-/* Token budget for study-tool grounding (cards/quiz/chat/podcast). Note-body
-   budgets live with the map-reduce in ./noteMarkdown. */
-const STUDY_TOKENS = 8000; // grounding cap for cards/quiz/chat/podcast
+/* Token budget for study-tool grounding (cards/chat). Note-body budgets live
+   with the map-reduce in ./noteMarkdown. */
+const STUDY_TOKENS = 8000; // grounding cap for cards/chat
 
 /* Study tools are generated from the *notes* (like Turbo), which are far smaller
    than a raw transcript; fall back to raw source only for a note with no body. */
@@ -113,35 +101,6 @@ export async function generateFlashcards(
   }));
 }
 
-/* ---- Quiz --------------------------------------------------------------- */
-
-export interface QuizOptions {
-  count?: number;
-  difficulty?: "basic" | "intermediate" | "exam";
-  types?: QuizType[];
-}
-
-export async function generateQuiz(
-  engine: Engine,
-  note: Note,
-  opts: QuizOptions = {},
-): Promise<QuizQuestion[]> {
-  const count = opts.count ?? 8;
-  const difficulty = opts.difficulty ?? "intermediate";
-  const types = opts.types ?? ["mcq", "true_false", "fill_blank"];
-  const content = studyContent(note);
-  const { questions } = await engine.structured<{
-    questions: Omit<QuizQuestion, "id" | "noteId">[];
-  }>({
-    system: quizSystem({ count, difficulty, types }),
-    messages: [{ role: "user", content }],
-    schema: quizSchema as unknown as Record<string, unknown>,
-    schemaName: "quiz",
-    tier: "strong",
-  });
-  return questions.map((q) => ({ ...q, id: uuid(), noteId: note.id }));
-}
-
 /* ---- Chat --------------------------------------------------------------- */
 
 export async function chatAnswer(
@@ -164,47 +123,4 @@ export async function chatAnswer(
     },
     onToken,
   );
-}
-
-/* ---- Podcast ------------------------------------------------------------ */
-
-export async function generatePodcastScript(
-  engine: Engine,
-  note: Note,
-  length: "short" | "medium" | "long" = "short",
-): Promise<Podcast> {
-  const content = studyContent(note);
-  const { lines } = await engine.structured<{
-    lines: { speaker: "host" | "guest"; text: string; spoken: string }[];
-  }>({
-    system: podcastSystem(length),
-    messages: [{ role: "user", content }],
-    schema: podcastSchema as unknown as Record<string, unknown>,
-    schemaName: "podcast",
-    tier: "strong",
-  });
-  return { id: uuid(), noteId: note.id, length, script: lines, createdAt: now() };
-}
-
-export const DEFAULT_VOICES = { host: "alloy", guest: "nova" } as const;
-
-/* Synthesize each line with its speaker's voice and concatenate to one clip.
-   Throws EngineError (kind "unsupported"/"model_missing") if the active engine
-   has no TTS — the UI surfaces that cleanly. */
-export async function synthesizePodcastAudio(
-  engine: Engine,
-  podcast: Podcast,
-  voices: { host: string; guest: string } = DEFAULT_VOICES,
-  signal?: AbortSignal,
-): Promise<Blob> {
-  const parts: Blob[] = [];
-  for (const line of podcast.script) {
-    const blob = await engine.tts(line.spoken || line.text, {
-      voice: voices[line.speaker],
-      format: "mp3",
-      signal,
-    });
-    parts.push(blob);
-  }
-  return new Blob(parts, { type: "audio/mpeg" });
 }

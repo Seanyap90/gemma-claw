@@ -5,21 +5,17 @@
  *   2. opens a window pointed at it
  *   3. keeps the server alive — if it ever stops answering, it's restarted so
  *      the window is never left showing a dead page
- *   4. shuts the server (and any Ollama it started) down on quit
+ *   4. shuts the server down on quit
  *
- * Everything the browser can't do — yt-dlp extraction, Ollama provisioning —
- * lives behind that local server (see ../server/). Non-technical users install
- * nothing; developers can run the exact same server with `npm run serve`.
+ * Everything the browser can't do — yt-dlp extraction — lives behind that
+ * local server (see ../server/). Non-technical users install nothing;
+ * developers can run the exact same server with `npm run serve`.
  */
 
 import { app, BrowserWindow, shell } from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startServer } from "../server/httpServer.mjs";
-import {
-  ensureServingIfProvisioned,
-  shutdown as shutdownOllama,
-} from "../server/ollama.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -99,10 +95,6 @@ async function createWindow() {
 
   await mainWindow.loadURL(info.url);
   startHealthWatch();
-
-  // If this machine was set up for local AI in a past session, restart Ollama
-  // now (we kill it on quit). No-op for cloud users. Non-blocking.
-  void ensureServingIfProvisioned(binDir(), info.url);
 }
 
 app.whenReady().then(createWindow);
@@ -115,10 +107,9 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
-/* Tear the local server and any Ollama we spawned down when the app exits. */
+/* Tear the local server down when the app exits. */
 app.on("will-quit", () => {
   clearInterval(healthTimer);
-  shutdownOllama();
   if (serverInfo) {
     try {
       serverInfo.server.close();

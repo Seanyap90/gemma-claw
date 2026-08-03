@@ -18,7 +18,7 @@ export interface CreateNoteOptions {
   engine: Engine;
   inputs: IngestInput[];
   language?: string;
-  /* Also auto-generate flashcards + quiz after the note (default false; the UI
+  /* Also auto-generate flashcards after the note (default false; the UI
      generates those lazily when their tab is opened). */
   onProgress?: ProgressCb;
   signal?: AbortSignal;
