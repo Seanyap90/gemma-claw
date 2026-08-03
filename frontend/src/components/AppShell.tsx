@@ -30,7 +30,7 @@ export default function AppShell() {
             <div className="flex items-center gap-2">
               <PenLine className="size-5 text-accent" />
               <span className="font-display text-lg font-semibold tracking-tight">
-                nitro ai
+                knowledge os
               </span>
             </div>
           )}

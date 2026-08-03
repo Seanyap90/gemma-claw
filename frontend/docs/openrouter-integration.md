@@ -68,7 +68,7 @@ Each task is independently verifiable. `npm run build` (tsc) and `npx vitest run
   - `BASE_URL = "https://openrouter.ai/api/v1"`.
   - `constructor(apiKey, modelOverride?)`.
   - `capabilities()` → `{ chat: true, transcription: false, tts: false, embeddings: false }`.
-  - `headers()` → `Content-Type`, `Authorization: Bearer <apiKey>`, plus optional `"HTTP-Referer": "https://nitroai.app"` and `"X-Title": "NitroAI"`.
+  - `headers()` → `Content-Type`, `Authorization: Bearer <apiKey>`, plus optional `"HTTP-Referer": "https://knowledgeos.app"` and `"X-Title": "KnowledgeOS"`.
   - `resolveModel(tier)` → `modelOverride` if set, else `tier === "strong" ? "openai/gpt-4o" : "openai/gpt-4o-mini"`.
   - `complete()` → **copy `OpenAIEngine.complete()` verbatim** (identical SSE parse); only base URL/headers differ.
   - `structured()` → **copy `OpenAIEngine.structured()` verbatim** (`response_format` json_schema, `strict: true`, parse `choices[0].message.content`).

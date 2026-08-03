@@ -1,7 +1,8 @@
-/* NitroAI Tauri backend. The frontend holds the app logic; the native side owns
-   the one thing the browser can't do securely: storing the BYO API key in the OS
-   keychain (macOS Keychain / Windows Credential Manager / Secret Service). The
-   web/dev build falls back to localStorage — see src/lib/engine/keys.ts. */
+/* KnowledgeOS Tauri backend. The frontend holds the app logic; the native side
+   owns the one thing the browser can't do securely: storing the BYO API key
+   in the OS keychain (macOS Keychain / Windows Credential Manager / Secret
+   Service). The web/dev build falls back to localStorage — see
+   src/lib/engine/keys.ts. */
 
 use base64::{engine::general_purpose, Engine as _};
 use std::fs;
@@ -9,6 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tauri::Manager;
 
+// Pinned storage identifier (P0.5-3, I-NC41): this is the OS keychain
+// service name under which an existing installation's saved API key lives.
+// It must NOT change with the KnowledgeOS rename -- doing so would make
+// save_api_key/load_api_key look in a keychain entry that doesn't exist,
+// silently losing access to an already-saved key. It intentionally matches
+// tauri.conf.json's `identifier` (also pinned) and electron-builder.cjs's
+// `appId`. See frontend/STORAGE-IDENTIFIERS.md.
 const SERVICE: &str = "com.nitroai.app";
 const ACCOUNT: &str = "api_key";
 
@@ -82,7 +90,7 @@ fn ensure_ytdlp(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         ytdlp_asset()
     );
     let bytes = reqwest::blocking::Client::builder()
-        .user_agent("NitroAI")
+        .user_agent("KnowledgeOS")
         .build()
         .map_err(|e| e.to_string())?
         .get(&url)
@@ -144,7 +152,7 @@ fn vtt_to_text(vtt: &str) -> String {
 #[tauri::command]
 fn youtube_extract(app: tauri::AppHandle, url: String) -> Result<YoutubeResult, String> {
     let bin = ensure_ytdlp(&app)?;
-    let dir = std::env::temp_dir().join(format!("nitroai-yt-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("knowledgeos-yt-{}", std::process::id()));
     let _ = fs::create_dir_all(&dir);
     let out_tmpl = dir.join("%(id)s.%(ext)s").to_string_lossy().to_string();
 

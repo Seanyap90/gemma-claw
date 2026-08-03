@@ -16,6 +16,7 @@ export function providerLabel(p: Provider): string {
   return { openai: "OpenAI", anthropic: "Anthropic", openrouter: "OpenRouter" }[p];
 }
 
+// Pinned storage identifier -- see frontend/STORAGE-IDENTIFIERS.md.
 const LS_KEY = "nitroai.apikey";
 
 /* Detect the Tauri runtime without importing the API at module load. */
@@ -32,7 +33,7 @@ async function bridgeKeyToCli(key: string): Promise<void> {
   try {
     await fetch("/api/cli-key", {
       method,
-      headers: { "Content-Type": "application/json", "x-nitroai-cli-bridge": "1" },
+      headers: { "Content-Type": "application/json", "x-knowledgeos-cli-bridge": "1" },
       body: method === "POST" ? JSON.stringify({ key }) : undefined,
     });
   } catch {
@@ -81,7 +82,7 @@ export async function clearApiKey(): Promise<void> {
      non-OpenRouter marker so it takes the DELETE branch. */
   if (typeof fetch !== "undefined") {
     try {
-      await fetch("/api/cli-key", { method: "DELETE", headers: { "x-nitroai-cli-bridge": "1" } });
+      await fetch("/api/cli-key", { method: "DELETE", headers: { "x-knowledgeos-cli-bridge": "1" } });
     } catch {
       /* no dev server */
     }

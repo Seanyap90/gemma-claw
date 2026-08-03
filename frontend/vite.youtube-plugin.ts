@@ -15,7 +15,7 @@ import type { ServerResponse } from "node:http";
 // @ts-expect-error — plain-JS Node module, no type declarations
 import { extractYoutube } from "./server/ytdlp.mjs";
 
-const CACHE_DIR = path.join(process.cwd(), "node_modules", ".cache", "nitroai");
+const CACHE_DIR = path.join(process.cwd(), "node_modules", ".cache", "knowledgeos");
 
 function middleware(): Connect.NextHandleFunction {
   return (req, res: ServerResponse, next) => {
@@ -41,7 +41,7 @@ function middleware(): Connect.NextHandleFunction {
 
 export function youtubeExtractPlugin(): Plugin {
   return {
-    name: "nitroai-youtube-extract",
+    name: "knowledgeos-youtube-extract",
     configureServer(server) {
       server.middlewares.use(middleware());
     },

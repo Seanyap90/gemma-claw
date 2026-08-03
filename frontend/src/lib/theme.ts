@@ -1,5 +1,6 @@
 export type Theme = "light" | "dark";
 
+// Pinned storage identifier -- see frontend/STORAGE-IDENTIFIERS.md.
 const KEY = "nitroai.theme";
 
 export function getTheme(): Theme {

@@ -12,9 +12,9 @@ const port = Number(process.env.PORT) || 4180;
 
 const { url } = await startServer({
   distDir: path.join(__dirname, "..", "dist"),
-  binDir: path.join(__dirname, "..", "node_modules", ".cache", "nitroai"),
+  binDir: path.join(__dirname, "..", "node_modules", ".cache", "knowledgeos"),
   port,
 });
 
-console.log(`NitroAI server running at ${url}`);
+console.log(`KnowledgeOS server running at ${url}`);
 console.log("Open that URL in your browser, or run the desktop shell with `npm run app`.");

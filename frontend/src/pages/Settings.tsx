@@ -25,8 +25,8 @@ import type { EngineMode } from "../lib/types";
 
 const DATA_FOLDER =
   typeof navigator !== "undefined" && navigator.platform.startsWith("Win")
-    ? "%APPDATA%\\NitroAI"
-    : "~/Library/Application Support/NitroAI";
+    ? "%APPDATA%\\KnowledgeOS"
+    : "~/Library/Application Support/KnowledgeOS";
 
 export default function Settings() {
   const { prefs, savePrefs, repo, bump } = useApp();
@@ -75,7 +75,7 @@ export default function Settings() {
     try {
       const bundle = JSON.parse(await file.text());
       if (!isPlaylistBundle(bundle)) {
-        throw new Error("That file isn't a NitroAI playlist-notes bundle.");
+        throw new Error("That file isn't a valid playlist-notes bundle.");
       }
       const r = await importPlaylistBundle(repo, bundle);
       bump(); // refresh note lists elsewhere in the app
@@ -230,7 +230,7 @@ export default function Settings() {
               Your data
             </h2>
             <p className="mt-1 text-sm text-ink-faint">
-              NitroAI is free and open source (AGPL-3.0). Your notes are yours —
+              KnowledgeOS is free and open source (AGPL-3.0). Your notes are yours —
               export any single note as Markdown, PDF, or Word from its menu, or
               export everything at once here — in whatever order the Dashboard is
               sorted by. Nothing is ever locked behind a paywall.
@@ -249,7 +249,7 @@ export default function Settings() {
                   const sort = loadSort();
                   const notes = sortNotes(stored, sort);
                   const all = notes.map((n) => exportMarkdown(n)).join("\n\n---\n\n");
-                  downloadText("nitroai-notes.md", all, "text/markdown");
+                  downloadText("knowledgeos-notes.md", all, "text/markdown");
                   setExportMsg(
                     `Exported ${notes.length} note${notes.length > 1 ? "s" : ""} in ${sortLabel(sort).toLowerCase()}.`,
                   );

@@ -28,9 +28,13 @@ const canNotarize =
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
+  // appId stays "com.nitroai.app" -- Electron derives the on-disk userData
+  // folder from productName (below), not appId, but there is no reason for
+  // the two packaging systems' identifiers (this one and Tauri's, which
+  // MUST stay pinned per I-NC41) to diverge. See STORAGE-IDENTIFIERS.md.
   appId: "com.nitroai.app",
-  productName: "NitroAI",
-  copyright: "NitroAI contributors",
+  productName: "KnowledgeOS",
+  copyright: "KnowledgeOS contributors",
   // Publishing is handled by the release workflow, not electron-builder.
   publish: null,
   files: ["dist/**", "server/**", "electron/**", "!**/*.map"],
@@ -41,7 +45,7 @@ module.exports = {
   mac: {
     target: [{ target: "dmg", arch: ["arm64", "x64"] }],
     category: "public.app-category.education",
-    artifactName: "NitroAI-mac-${arch}.${ext}",
+    artifactName: "KnowledgeOS-mac-${arch}.${ext}",
     // With a real cert: let electron-builder discover it from CSC_LINK and
     // apply the hardened runtime (required for notarization). Without one:
     // identity:null so electron-builder skips, and afterPack ad-hoc signs.
@@ -54,10 +58,10 @@ module.exports = {
     // (passed by the release workflow).
     notarize: canNotarize,
   },
-  dmg: { title: "NitroAI ${version}" },
+  dmg: { title: "KnowledgeOS ${version}" },
   win: {
     target: [{ target: "nsis", arch: ["x64"] }],
-    artifactName: "NitroAI-Setup-Windows.${ext}",
+    artifactName: "KnowledgeOS-Setup-Windows.${ext}",
     // Windows Authenticode signing activates automatically when these are set.
     // (WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD — see README.)
   },

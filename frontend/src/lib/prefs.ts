@@ -4,6 +4,7 @@ import type { EnginePrefs } from "./types";
    in the OS keychain (Tauri) or a separate localStorage slot in web mode; see
    engine/keys.ts. `mode` is null until the user explicitly picks at onboarding. */
 
+// Pinned storage identifier -- see frontend/STORAGE-IDENTIFIERS.md.
 const KEY = "nitroai.prefs";
 
 const defaults: EnginePrefs = {

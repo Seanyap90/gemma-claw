@@ -3,7 +3,7 @@
  * The OpenRouter key the user saves in the UI lives in browser localStorage,
  * which a headless Node CLI can't read. This plugin lets the app hand that key
  * to the local machine: the browser POSTs it here and we write it to a
- * gitignored file (node_modules/.cache/nitroai/openrouter.key, mode 0600) that
+ * gitignored file (node_modules/.cache/knowledgeos/openrouter.key, mode 0600) that
  * scripts/playlist-ingest.ts reads. DELETE removes it (mirrors "Remove key").
  *
  * Hardening: dev/preview only (this plugin isn't in the production bundle);
@@ -21,14 +21,14 @@ import path from "node:path";
 import type { Connect, Plugin } from "vite";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-const CACHE_DIR = path.join(process.cwd(), "node_modules", ".cache", "nitroai");
+const CACHE_DIR = path.join(process.cwd(), "node_modules", ".cache", "knowledgeos");
 const KEY_FILE = path.join(CACHE_DIR, "openrouter.key");
 
 /* The app sends this header on its bridge requests. A cross-origin attacker's
    fetch cannot set a custom header without triggering a CORS preflight, which
    this endpoint does not answer — so such requests are blocked by the browser
    before they reach us. Same-origin requests (our own app) set it freely. */
-const BRIDGE_HEADER = "x-nitroai-cli-bridge";
+const BRIDGE_HEADER = "x-knowledgeos-cli-bridge";
 
 function readBody(req: IncomingMessage, limitBytes = 8192): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -98,7 +98,7 @@ function middleware(): Connect.NextHandleFunction {
 
 export function cliKeyBridgePlugin(): Plugin {
   return {
-    name: "nitroai-cli-key-bridge",
+    name: "knowledgeos-cli-key-bridge",
     apply: "serve", // dev + preview only, never in the production build
     configureServer(server) {
       server.middlewares.use(middleware());

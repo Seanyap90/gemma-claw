@@ -21,6 +21,7 @@ export const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: "course", label: "Course order" },
 ];
 
+// Pinned storage identifier -- see frontend/STORAGE-IDENTIFIERS.md.
 export const SORT_STORAGE_KEY = "nitroai.dashboardSort";
 
 export function sortLabel(sort: SortKey): string {

@@ -152,8 +152,8 @@ export class OpenRouterEngine implements Engine {
     return {
       "Content-Type": "application/json",
       Authorization: `Bearer ${this.apiKey}`,
-      "HTTP-Referer": "https://nitroai.app",
-      "X-Title": "NitroAI",
+      "HTTP-Referer": "https://knowledgeos.app",
+      "X-Title": "KnowledgeOS",
     };
   }
 

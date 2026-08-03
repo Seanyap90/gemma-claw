@@ -7,6 +7,11 @@ import { COLLECTIONS, type Store } from "./index";
 
 const DB_VERSION = 1;
 
+// "nitroai" locates every existing installation's IndexedDB database --
+// notes, cards, FSRS history. It must NOT change with the KnowledgeOS
+// rename (P0.5-3, I-NC41): renaming it would silently orphan that data,
+// since a new empty database would open at the new name instead.
+// See frontend/STORAGE-IDENTIFIERS.md for the full list of pinned names.
 export async function idbStore(name = "nitroai"): Promise<Store> {
   const db: IDBPDatabase = await openDB(name, DB_VERSION, {
     upgrade(database) {

@@ -2,7 +2,7 @@
  *
  * Enumerates a YouTube playlist, extracts each video's transcript (captions
  * via yt-dlp), generates study-note Markdown with OpenRouter, and writes a
- * bundle JSON that NitroAI imports (Settings -> Your data -> Import playlist
+ * bundle JSON that KnowledgeOS imports (Settings -> Your data -> Import playlist
  * notes). It never touches the browser DB directly — the app owns storage.
  *
  * This is TypeScript that imports app source (src/lib/**) and a server module
@@ -16,8 +16,8 @@
  *
  * Requirements:
  *   OPENROUTER_API_KEY   (required) OpenRouter key for generation
- *   NITROAI_MODEL        (optional) override model id (default: engine's free tier)
- *   NITROAI_LANG         (optional) note language (default: English)
+ *   KNOWLEDGEOS_MODEL        (optional) override model id (default: engine's free tier)
+ *   KNOWLEDGEOS_LANG         (optional) note language (default: English)
  */
 
 import path from "node:path";
@@ -29,7 +29,7 @@ import { resilient } from "../src/lib/engine/resilient";
 import { generateNoteMarkdown } from "../src/lib/generation/noteMarkdown";
 import { BUNDLE_KIND, BUNDLE_VERSION, type PlaylistBundle, type PlaylistBundleItem } from "../src/lib/import";
 
-const CACHE_DIR = path.join(process.cwd(), "node_modules", ".cache", "nitroai");
+const CACHE_DIR = path.join(process.cwd(), "node_modules", ".cache", "knowledgeos");
 
 interface Args {
   playlistUrl: string;
@@ -71,7 +71,7 @@ function parseArgs(argv: string[]): Args {
     end: opts.all ? null : opts.end ? Number(opts.end) : null,
     all: Boolean(opts.all),
     out: typeof opts.out === "string" ? opts.out : "playlist-notes.json",
-    lang: typeof opts.lang === "string" ? opts.lang : process.env.NITROAI_LANG || "English",
+    lang: typeof opts.lang === "string" ? opts.lang : process.env.KNOWLEDGEOS_LANG || "English",
     list: Boolean(opts.list || opts["dry-run"]),
   };
 }
@@ -143,7 +143,7 @@ function logSummary(outPath: string, byVideo: Map<string, PlaylistBundleItem>): 
   log("");
   log(`${outPath}: ${ok} ok, ${skipped} skipped (no captions), ${failed} failed — ${items.length} in bundle.`);
   log("Re-run the same command to resume — already-done videos are skipped, so no quota is wasted.");
-  log("Then: NitroAI → Settings → Your data → Import playlist notes (JSON).");
+  log("Then: KnowledgeOS → Settings → Your data → Import playlist notes (JSON).");
 }
 
 async function main(): Promise<void> {
@@ -201,11 +201,11 @@ async function main(): Promise<void> {
   const apiKey = resolveApiKey();
   if (!apiKey) {
     throw new Error(
-      "No OpenRouter key found. Either save your sk-or-... key in NitroAI " +
+      "No OpenRouter key found. Either save your sk-or-... key in KnowledgeOS " +
         "(Settings → Cloud) with the dev server running, or set OPENROUTER_API_KEY.",
     );
   }
-  const engine = resilient(new OpenRouterEngine(apiKey, process.env.NITROAI_MODEL || undefined));
+  const engine = resilient(new OpenRouterEngine(apiKey, process.env.KNOWLEDGEOS_MODEL || undefined));
 
   for (const entry of todo) {
     const label = `[${entry.index}] ${entry.title ?? entry.videoId}`;

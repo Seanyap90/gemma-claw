@@ -13,6 +13,10 @@ import type { Note } from "./types";
 import { uuid, now } from "./ids";
 import { markdownToBlocks } from "./markdown";
 
+// Pinned identifier (P0.5-3, I-NC41 principle): an already-exported bundle
+// file on someone's disk has this exact string embedded in it. Changing it
+// would make isPlaylistBundle() reject a file that used to be valid, with no
+// upside -- this string is never shown to a user. See STORAGE-IDENTIFIERS.md.
 export const BUNDLE_KIND = "nitroai-playlist-notes";
 export const BUNDLE_VERSION = 1;
 
@@ -59,7 +63,7 @@ export async function importPlaylistBundle(
   bundle: PlaylistBundle,
 ): Promise<ImportResult> {
   if (!isPlaylistBundle(bundle)) {
-    throw new Error("Not a NitroAI playlist-notes bundle.");
+    throw new Error("Not a valid playlist-notes bundle.");
   }
 
   // Map existing notes by their source videoId so re-imports replace in place.

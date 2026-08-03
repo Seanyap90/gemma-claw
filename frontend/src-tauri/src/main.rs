@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    nitroai_lib::run()
+    knowledgeos_lib::run()
 }
