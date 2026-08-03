@@ -19,13 +19,16 @@ import glob
 import hmac
 import json
 import os
+import queue
 import re
 import shutil
 import sqlite3
 import struct
 import subprocess
 import tempfile
+import threading
 import time
+import uuid
 
 import requests
 import sqlite_vec
@@ -1183,6 +1186,187 @@ def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
     return total
 
 
+def _acquire_transcript_and_visual(url, workdir, want_visual, source_id):
+    """Shared by both /ingest paths: caption-first transcript with whisper
+    fallback, then the visual pass if requested. Raises on failure; callers
+    decide how to report it (sync 502 vs. a failed job record)."""
+    transcript = try_captions(url, workdir)
+    source = "captions"
+    if not transcript or len(transcript.strip()) < 20:
+        transcript = whisper_transcribe(url, workdir)
+        source = "whisper"
+    if not transcript or not transcript.strip():
+        raise RuntimeError("no transcript could be produced")
+    visual = None
+    if want_visual:
+        source_max_height = int(os.environ.get("SMOLVLM_SOURCE_MAX_HEIGHT", "480"))
+        visual = run_visual_pass(
+            download_video(url, workdir, max_height=source_max_height),
+            workdir, source_id=source_id)
+    return transcript, source, visual
+
+
+# P1-2 (NITRO-CKO-BACKLOG.md, ADR-2, I-NC25): job resource for async ingest.
+# Only exercised when CKO_WRITER=media-worker -- ADR-1's own words are that
+# THIS is what makes /ingest "the complete ingestion transaction" (acquire ->
+# transcript -> visual -> enrich -> write -> project -> report). Under the
+# default CKO_WRITER=goclaw, /ingest stays fully synchronous and unchanged
+# (goclaw's transcribe_and_store.sh depends on that exact response shape
+# TODAY; making /ingest return 202 unconditionally would break the live
+# ingestion path, which I-NC47 forbids for a flag-off caller). No new flag is
+# introduced for this -- it piggybacks on CKO_WRITER, which already governs
+# whether media-worker owns the complete transaction.
+JOBS_DIR = f"{MEMORY_ROOT}/jobs"
+_JOB_QUEUE_MAXSIZE = 10  # bounded per I-NC25; admission beyond this is 503, never queued invisibly
+_job_queue = queue.Queue(maxsize=_JOB_QUEUE_MAXSIZE)
+_jobs_lock = threading.Lock()  # guards each job file's read-modify-write
+
+
+def _now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _job_path(job_id):
+    return f"{JOBS_DIR}/{job_id}.json"
+
+
+def _write_job(record):
+    os.makedirs(JOBS_DIR, exist_ok=True)
+    path = _job_path(record["job_id"])
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+    os.replace(tmp, path)  # same-filesystem atomic rename, same idiom as manifest/sidecar
+
+
+def _read_job(job_id):
+    path = _job_path(job_id)
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _new_job(source_id, url, want_visual):
+    now = _now_iso()
+    record = {
+        "job_id": uuid.uuid4().hex,
+        "state": "queued",  # queued|running|succeeded|failed|already_ingested (I-NC25, §6.1.3)
+        "source_id": source_id,
+        "url": url,
+        "want_visual": want_visual,
+        "stage": None,
+        "stages": [],
+        "error": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    _write_job(record)
+    return record
+
+
+def _update_job(job_id, **fields):
+    with _jobs_lock:
+        record = _read_job(job_id)
+        if record is None:
+            return
+        record.update(fields)
+        record["updated_at"] = _now_iso()
+        _write_job(record)
+
+
+def _stage_start(job_id, name):
+    with _jobs_lock:
+        record = _read_job(job_id)
+        if record is None:
+            return
+        record["stage"] = name
+        record["stages"].append({"name": name, "started_at": _now_iso(), "ended_at": None})
+        record["updated_at"] = _now_iso()
+        _write_job(record)
+
+
+def _stage_end(job_id, name):
+    with _jobs_lock:
+        record = _read_job(job_id)
+        if record is None:
+            return
+        for s in reversed(record["stages"]):
+            if s["name"] == name and s["ended_at"] is None:
+                s["ended_at"] = _now_iso()
+                break
+        record["updated_at"] = _now_iso()
+        _write_job(record)
+
+
+def _run_ingest_job(job_id, meta, url, want_visual):
+    """The complete ingestion transaction (ADR-1 §2.2): transcript -> visual
+    -> enrich -> write -> project -> terminal. Holds the SAME exclusive
+    ingest lock the synchronous path always has, for the SAME reason
+    (single-slot GPU/model server) -- so /reinspect's existing non-blocking
+    lock check continues to correctly report unavailability while a job is
+    actively running (do-not-modify boundary, P1-2)."""
+    _update_job(job_id, state="running")
+    os.makedirs(SPOOL_DIR, exist_ok=True)
+    workdir = tempfile.mkdtemp(dir=SPOOL_DIR)
+    try:
+        with open(LOCK_PATH, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+
+            _stage_start(job_id, "transcript")
+            transcript, source, visual = _acquire_transcript_and_visual(
+                url, workdir, want_visual, meta.get("video_id"))
+            _stage_end(job_id, "transcript")
+
+            _stage_start(job_id, "enrichment")
+            gen = generate_enrichment(transcript)
+            _stage_end(job_id, "enrichment")
+
+            _stage_start(job_id, "write")
+            write_cko_entries(meta, gen, transcript, source, visual)
+            _stage_end(job_id, "write")
+
+            _stage_start(job_id, "projection")
+            db = get_db()
+            try:
+                index_source(meta.get("video_id"), db)
+                db.commit()
+            finally:
+                db.close()
+            _stage_end(job_id, "projection")
+
+        _update_job(job_id, state="succeeded", stage=None)
+    except Exception as exc:  # noqa: BLE001 - the job record IS the error surface
+        _update_job(job_id, state="failed", stage=None, error=str(exc))
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _job_worker():
+    """Single background worker -- ingestion stays serialized to one active
+    job (I-NC25; the GPU and model server are single-slot). A bounded queue
+    (not this thread) is what makes admission beyond capacity explicit."""
+    while True:
+        job_id, meta, url, want_visual = _job_queue.get()
+        try:
+            _run_ingest_job(job_id, meta, url, want_visual)
+        except Exception:  # noqa: BLE001 - must never kill the worker thread
+            app.logger.exception("job %s crashed outside its own handler", job_id)
+        finally:
+            _job_queue.task_done()
+
+
+threading.Thread(target=_job_worker, daemon=True).start()
+
+
+@app.get("/jobs/<job_id>")
+def get_job(job_id):
+    record = _read_job(job_id)
+    if record is None:
+        return jsonify(error="job not found"), 404
+    return jsonify(**record)
+
+
 @app.post("/ingest")
 def ingest():
     body = request.get_json(force=True, silent=True) or {}
@@ -1191,32 +1375,31 @@ def ingest():
     if not url:
         return jsonify(error="missing url"), 400
 
+    if CKO_WRITER == "media-worker":
+        # P1-2: resolve source_id via the fast metadata-only call, then queue
+        # the long work (transcript/visual/enrich/write/project) and return
+        # immediately (ADR-2) -- no product request may depend on an HTTP
+        # connection outliving a model pass.
+        try:
+            meta = fetch_metadata(url)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify(error=str(exc)), 502
+        job = _new_job(meta.get("video_id"), url, want_visual)
+        try:
+            _job_queue.put_nowait((job["job_id"], meta, url, want_visual))
+        except queue.Full:
+            return jsonify(error="ingest queue is full, try again later"), 503
+        return jsonify(job_id=job["job_id"], source_id=job["source_id"],
+                       state=job["state"]), 202
+
     os.makedirs(SPOOL_DIR, exist_ok=True)
     with open(LOCK_PATH, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         workdir = tempfile.mkdtemp(dir=SPOOL_DIR)
         try:
             meta = fetch_metadata(url)
-            transcript = try_captions(url, workdir)
-            source = "captions"
-            if not transcript or len(transcript.strip()) < 20:
-                transcript = whisper_transcribe(url, workdir)
-                source = "whisper"
-            if not transcript or not transcript.strip():
-                return jsonify(error="no transcript could be produced"), 502
-            source_max_height = int(os.environ.get("SMOLVLM_SOURCE_MAX_HEIGHT", "480"))
-            visual = run_visual_pass(download_video(url, workdir, max_height=source_max_height), workdir,
-                                     source_id=meta.get("video_id")) \
-                     if want_visual else None
-            if CKO_WRITER == "media-worker":
-                gen = generate_enrichment(transcript)
-                write_cko_entries(meta, gen, transcript, source, visual)
-                db = get_db()
-                try:
-                    index_source(meta.get("video_id"), db)
-                    db.commit()
-                finally:
-                    db.close()
+            transcript, source, visual = _acquire_transcript_and_visual(
+                url, workdir, want_visual, meta.get("video_id"))
             return jsonify(metadata=meta, transcript=transcript,
                            source=source, visual=visual)
         except subprocess.TimeoutExpired:

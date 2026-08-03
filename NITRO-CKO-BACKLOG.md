@@ -322,6 +322,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | Q-2 | `de1674c` + `796c203` | Hosted-only: Electron, Tauri, Node packaging removed; 276 packages pruned; vite preview verified |
 | P1-0 | `a9b944f` | Serialization-parity spike: 5/5 byte-identical vs live `goclaw` jq 1.7.1; settings pinned |
 | P1-0b + P1-1 | `7d92899` | CKO write path ported into media-worker behind `CKO_WRITER` (default `goclaw`, unchanged); AC-23 3/3 PASS via isolated differential; corpus has no >99-min source (finding, not fixed) |
+| P1-2 | *(pending commit)* | Async job model, gated on `CKO_WRITER=media-worker`; AC-28 verified live (3 concurrent ingests, reinspect-busy, restart-survival); default `goclaw` reverified unchanged |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -334,7 +335,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P0-5 | **Deferred, now unblocked** | P0.5 has landed; product surface exists. Ready to revisit when user decides. |
 | P1-0 | **Done — `eval/oracle/spike_serialization_parity.py`** | 5/5 parity, 2026-08-04 |
 | P1-0b + P1-1 | **Done** — `CKO_WRITER` flag + write-path port, AC-23 3/3 PASS | `CKO_WRITER` stays at default `goclaw` pending an explicit decision to flip it |
-| P1-2–P1-14, P2–P9 | **Not started** | P1-2 (make ingestion a job) is the natural next task |
+| P1-2 | **Done** — async job model, AC-28 verified live | Piggybacks on `CKO_WRITER`; no new flag |
+| P1-3–P1-14, P2–P9 | **Not started** | P1-3 (idempotency + `source_id` charter) is the natural next task |
 
 ### Open spec questions
 
@@ -566,7 +568,7 @@ default.
 
 ---
 
-### P1-2 — Make ingestion a job
+### P1-2 — Make ingestion a job **[DONE — `MW/server.py`]**
 
 | | |
 |---|---|
@@ -578,6 +580,45 @@ default.
 | **Do-not-modify** | The exclusive-lock discipline itself — ingestion stays **serialized to one active job** (the model server is single-slot). The reinspection endpoint's non-blocking lock acquisition and its unavailable response. |
 | **Acceptance test** | AC-28: three ingests submitted at once return three job ids immediately; all three complete; per-job terminal state is reported; no request approaches the proxy timeout. A reinspection attempted mid-ingest returns the documented unavailability. Job records survive a media-worker restart. |
 | **Spec refs** | ADR-2, I-NC25, §6.1.3, §6.2, AC-28 |
+
+**Design note, not in the SPEC's literal text but load-bearing.** The async/job
+behavior is gated behind the **same** `CKO_WRITER` flag P1-1 introduced, not a
+new one. Reasoning: ADR-1 itself says `CKO_WRITER=media-worker` is what makes
+`/ingest` "the complete ingestion transaction" (acquire → transcript → visual
+→ enrich → write → project → report — exactly the job's stage list). Under the
+default `CKO_WRITER=goclaw`, `/ingest` stays fully synchronous, byte-identical
+to today: goclaw's `transcribe_and_store.sh` depends on that exact response
+shape (`{metadata, transcript, source, visual}`) *today*, in production, and
+making `/ingest` return `202` unconditionally would break the live ingestion
+path the moment this shipped — which I-NC47 forbids for a flag-off caller.
+§5.2's rollback table lists 5 flags, not 6, because this piggybacks on
+`CKO_WRITER` rather than adding a new one.
+
+**Result (2026-08-03).** Job store: one JSON file per job at
+`${MEMORY_ROOT}/jobs/<job_id>.json`, atomic tmp+rename (same idiom as
+manifest/sidecar). Single background worker thread + a bounded
+(`maxsize=10`) queue — ingestion stays serialized to one active job; a full
+queue is `503`, never silently blocked. The worker acquires the *same*
+`LOCK_PATH` exclusive lock the synchronous path always held, only for the
+long stages (transcript/visual/write/projection) — so `/reinspect`'s
+untouched non-blocking lock check continues to correctly report `423 busy`
+while a job is running.
+
+**AC-28, verified on the live stack** (`CKO_WRITER=media-worker`,
+transiently, then reverted to default):
+- 3 concurrent `/ingest` calls (`Q9fHJLSyd7Q`, `srINQe3iB14`, `6_gMoe7Ik8k`)
+  each returned `202` + job id in ~1.5s.
+- Polling showed exactly one job `running` at a time (serialized); all 3
+  reached `succeeded`.
+- A 4th job (`Q9fHJLSyd7Q`, `visual:true`, ~50s runtime) was polled mid-flight:
+  `/reinspect` returned `423 {"status":"busy","answer":"visual system busy
+  (ingest in progress)"}`, unchanged from today.
+- That job's record (full stage timing, `state:"succeeded"`) was read back
+  correctly via `GET /jobs/{id}` **after `docker restart media-worker`**.
+- Default (`CKO_WRITER=goclaw`) reverified byte-identical before and after:
+  same response keys, 59/59 manifests unchanged.
+- 44/44 unit tests pass (5 new: job store lifecycle,
+  `media-worker/test_retrieval_units.py`).
 
 ---
 

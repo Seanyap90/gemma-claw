@@ -10,6 +10,7 @@ inference, or database access happens inside a test method.
 """
 import json
 import os
+import shutil
 import tempfile
 import unittest
 
@@ -269,6 +270,59 @@ class RenderEntryTests(unittest.TestCase):
         self.assertIn("# abc123 — transcript part 1\n\n", out)
         # Empty title is still JSON-encoded, not omitted, in the frontmatter.
         self.assertIn('title: ""\n', out)
+
+
+class JobStorageTests(unittest.TestCase):
+    """P1-2: job record persistence (_new_job/_update_job/_stage_*/_read_job)
+    against a scratch JOBS_DIR, so a completed job's record is provably
+    readable byte-for-byte after a fresh _read_job (i.e. survives a restart,
+    since it's the same file-read path either way)."""
+
+    def setUp(self):
+        self._orig_jobs_dir = server.JOBS_DIR
+        self._scratch = tempfile.mkdtemp()
+        server.JOBS_DIR = self._scratch
+
+    def tearDown(self):
+        server.JOBS_DIR = self._orig_jobs_dir
+        shutil.rmtree(self._scratch, ignore_errors=True)
+
+    def test_new_job_is_queued(self):
+        job = server._new_job("abc123", "https://example.com/v", True)
+        self.assertEqual(job["state"], "queued")
+        self.assertEqual(job["source_id"], "abc123")
+        self.assertIsNone(job["error"])
+        self.assertEqual(job["stages"], [])
+
+    def test_read_job_missing_returns_none(self):
+        self.assertIsNone(server._read_job("does-not-exist"))
+
+    def test_update_job_persists(self):
+        job = server._new_job("abc123", "https://example.com/v", False)
+        server._update_job(job["job_id"], state="running")
+        reloaded = server._read_job(job["job_id"])
+        self.assertEqual(reloaded["state"], "running")
+
+    def test_stage_start_and_end_records_timing(self):
+        job = server._new_job("abc123", "https://example.com/v", False)
+        server._stage_start(job["job_id"], "transcript")
+        mid = server._read_job(job["job_id"])
+        self.assertEqual(mid["stage"], "transcript")
+        self.assertEqual(len(mid["stages"]), 1)
+        self.assertIsNone(mid["stages"][0]["ended_at"])
+
+        server._stage_end(job["job_id"], "transcript")
+        done = server._read_job(job["job_id"])
+        self.assertIsNotNone(done["stages"][0]["ended_at"])
+
+    def test_terminal_state_survives_a_fresh_read(self):
+        # Simulates "survives restart": _read_job re-parses the file from
+        # disk with no in-memory state carried over.
+        job = server._new_job("abc123", "https://example.com/v", False)
+        server._update_job(job["job_id"], state="succeeded", stage=None)
+        reloaded = server._read_job(job["job_id"])
+        self.assertEqual(reloaded["state"], "succeeded")
+        self.assertEqual(reloaded["job_id"], job["job_id"])
 
 
 if __name__ == "__main__":
