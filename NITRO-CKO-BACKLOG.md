@@ -323,7 +323,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-0 | `a9b944f` | Serialization-parity spike: 5/5 byte-identical vs live `goclaw` jq 1.7.1; settings pinned |
 | P1-0b + P1-1 | `7d92899` | CKO write path ported into media-worker behind `CKO_WRITER` (default `goclaw`, unchanged); AC-23 3/3 PASS via isolated differential; corpus has no >99-min source (finding, not fixed) |
 | P1-2 | `766a0df` | Async job model, gated on `CKO_WRITER=media-worker`; AC-28 verified live (3 concurrent ingests, reinspect-busy, restart-survival); default `goclaw` reverified unchanged |
-| P1-3 | *(pending commit)* | Idempotency + `source_id` charter, gated on `CKO_WRITER=media-worker`; AC-3 verified live (already_ingested short-circuit, force re-run, real prefix-collision rejection against corpus data) |
+| P1-3 | `f87a1a8` | Idempotency + `source_id` charter, gated on `CKO_WRITER=media-worker`; AC-3 verified live (already_ingested short-circuit, force re-run, real prefix-collision rejection against corpus data) |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
