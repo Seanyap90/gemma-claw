@@ -1558,10 +1558,10 @@ def retrieve_endpoint():
                          "chunk_index FROM chunks WHERE id=?", (rowid,)).fetchone()
         if not row or (sid and row[0] != sid):
             continue
-        # chunk_index (row[6]) is carried internally only, to match corrections
-        # below by the same stable key facts_fts already uses -- never exposed
-        # in the response (stripped before results/resp are built, regardless
-        # of CKO_CORRECTIONS, so the response shape is unaffected either way).
+        # chunk_index (row[6]) matches corrections below by the same stable
+        # key facts_fts already uses, AND (P1-5, I-NC26) stays on the
+        # response as the stable chunk key clients need for provenance,
+        # block merge keys and write-back -- the sole addition AC-7 covers.
         ranked.append({"source_id": row[0], "timestamp": row[1],
                        "content_type": row[2], "text": row[3], "md_path": row[4],
                        "frame_path": row[5], "chunk_index": row[6]})
@@ -1588,11 +1588,10 @@ def retrieve_endpoint():
 
     # CKO Phase E / E3: overlay ACTIVE corrections onto each result's text,
     # response-only (I-CKO7/I-CKO8: chunks.text/BM25/dense/facts_fts are never
-    # touched). chunk_index is stripped from every result afterward regardless
-    # of the flag, so the response shape is identical to pre-E3 whether or not
-    # CKO_CORRECTIONS is on except for the `corrected`/`corrections` fields
-    # this loop adds ONLY to a result an active correction actually applied to
-    # (AC-9: never presented as original extraction without attribution).
+    # touched). The response shape is identical whether or not CKO_CORRECTIONS
+    # is on except for the `corrected`/`corrections` fields this loop adds
+    # ONLY to a result an active correction actually applied to (AC-9: never
+    # presented as original extraction without attribution).
     # Corrections are loaded per DISTINCT source_id actually present in
     # `results` -- correct for both a single-video query (sid given) and a
     # corpus-wide query (sid absent, results may span many sources). Nested
@@ -1607,7 +1606,10 @@ def retrieve_endpoint():
                 by_key.setdefault(key, []).append(c)
             corrections_by_source[result_sid] = by_key
     for r in results:
-        chunk_index = r.pop("chunk_index", None)
+        # P1-5 (I-NC26, AC-7): chunk_index stays on the response now -- it is
+        # no longer stripped after use for correction matching. Additive
+        # only: still the same key, same position, just no longer popped.
+        chunk_index = r.get("chunk_index")
         by_key = corrections_by_source.get(r["source_id"])
         if by_key:
             new_text, applied = _apply_corrections(
@@ -1675,11 +1677,12 @@ def digest_endpoint():
     rows = sorted(rows, key=lambda r: (_ts_seconds(r[0]), r[1], r[4]))
 
     # CKO Phase E / E3: same overlay as /retrieve, applied to /digest's chunk
-    # list. chunk_index (r[4]) is used only for correction matching here too,
-    # exactly like /retrieve -- never exposed in the response, so window
-    # segmentation, ordering, and the chunk dict's own shape are all untouched
-    # (do-not-modify boundary: "ordering, ranking, slot reservation, and
-    # window segmentation are untouched").
+    # list. chunk_index (r[4]) is used for correction matching here too,
+    # exactly like /retrieve, AND (P1-5, I-NC26) is now included in the chunk
+    # dict itself -- the sole addition; window segmentation, ordering, and
+    # everything else about the chunk dict's shape are untouched (do-not-
+    # modify boundary: "ordering, ranking, slot reservation, and window
+    # segmentation are untouched").
     by_key = {}
     if CKO_CORRECTIONS:
         for c in corrections_for_source(sid):
@@ -1688,7 +1691,8 @@ def digest_endpoint():
 
     chunks = []
     for r in rows:
-        chunk = {"timestamp": r[0], "content_type": r[1], "text": r[2], "frame_path": r[3]}
+        chunk = {"timestamp": r[0], "content_type": r[1], "text": r[2],
+                 "frame_path": r[3], "chunk_index": r[4]}
         if by_key:
             new_text, applied = _apply_corrections(r[1], r[4], chunk["text"], by_key)
             if applied:

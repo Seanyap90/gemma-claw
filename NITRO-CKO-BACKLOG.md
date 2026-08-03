@@ -325,6 +325,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-2 | `766a0df` | Async job model, gated on `CKO_WRITER=media-worker`; AC-28 verified live (3 concurrent ingests, reinspect-busy, restart-survival); default `goclaw` reverified unchanged |
 | P1-3 | `f87a1a8` | Idempotency + `source_id` charter, gated on `CKO_WRITER=media-worker`; AC-3 verified live (already_ingested short-circuit, force re-run, real prefix-collision rejection against corpus data) |
 | P1-4 | `b13fb6e` | `visual_status_for` (SPEC §6.7 table) + `visual:false` rejection, gated on `CKO_WRITER=media-worker`; AC-4 verified against all 59 real manifests (0 unknown, 3 absent, 4 partial, 52 complete) |
+| P1-5 | *(pending commit)* | `chunk_index` exposed on `/digest` + `/retrieve` (not flag-gated); AC-7 verified live (before/after diff, all 3 named consumers re-run) |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -340,7 +341,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-2 | **Done** — async job model, AC-28 verified live | Piggybacks on `CKO_WRITER`; no new flag |
 | P1-3 | **Done** — idempotency + `source_id` charter, AC-3 verified live | Same gating pattern; goclaw default untouched |
 | P1-4 | **Done** — `visual_status_for` + `visual:false` rejection, AC-4 verified against 59/59 real manifests | Same gating pattern; `GET /source/{sid}` (P1-6) will consume this later |
-| P1-5–P1-14, P2–P9 | **Not started** | P1-5 (expose `chunk_index` on the read path) is the natural next task |
+| P1-5 | **Done** — `chunk_index` exposed on `/digest`/`/retrieve`, AC-7 verified live | Not flag-gated; pure read-path addition |
+| P1-6–P1-14, P2–P9 | **Not started** | P1-6 (source-state route + library sweep) is the natural next task |
 
 ### Open spec questions
 
@@ -716,7 +718,7 @@ unchanged (200, same response shape, 59/59 manifests untouched);
 
 ---
 
-### P1-5 — Expose `chunk_index` on the read path
+### P1-5 — Expose `chunk_index` on the read path **[DONE — `MW/server.py`]**
 
 | | |
 |---|---|
@@ -728,6 +730,29 @@ unchanged (200, same response shape, 59/59 manifests untouched);
 | **Do-not-modify** | **Everything else about both responses**: key order, ordering, ranking, RRF fusion, the visual slot-reservation quota, window semantics, the corrections overlay's applied/not-applied response shape, and the facts block's gating. This is one added key and nothing else. |
 | **Acceptance test** | A recorded pre-change response and the post-change response are identical after removing the new key. Consumers `GC/tools/retrieve.sh`, `GC/tools/digest.sh` and `EV/oracle/aggregate_audit.py` produce byte-identical output to before. |
 | **Spec refs** | I-NC26, §6.3.1, AC-7 |
+
+**Not gated behind `CKO_WRITER`** — unlike P1-1 through P1-4, this is a
+pure read-path change with no write-path variant; `/digest` and `/retrieve`
+behave identically regardless of the flag.
+
+**Result (2026-08-03).** `/retrieve`: `chunk_index` was already carried
+internally (for corrections matching) and explicitly popped before response
+construction — changed `.pop()` to `.get()`, so it's simply no longer
+removed. `/digest`: added `chunk_index` to the per-chunk dict already built
+from the same query row. Both changes are one line each; nothing else
+touched.
+
+**Verified live, against AC-7's exact wording.** Captured `/retrieve` and
+`/digest` responses from the running **pre-change** container (same query,
+same source), rebuilt and redeployed, captured the **post-change**
+responses, and diffed with `chunk_index` stripped back out: **identical** in
+both cases. All three named consumers re-run live against the new response:
+`GC/tools/retrieve.sh` and `GC/tools/digest.sh` (via `docker exec goclaw`)
+rendered unaffected text output (neither references `chunk_index`, confirmed
+by grep — both only pull named fields via jq dot-notation, never an
+exhaustive key list); `EV/oracle/aggregate_audit.py`'s `fetch_chunks()` (a
+plain `dict.get`/`c["content_type"]` reader, same pattern) parsed the new
+response correctly (16/16 transcript chunks for the test source).
 
 ---
 
