@@ -100,7 +100,7 @@ func (r *Runtime) Run(ctx context.Context, userMsg string, images []llm.ImageCon
 
 			// Inject relevant memory
 			if r.Memory != nil {
-				memEntries := r.Memory.Search(userMsg, 3)
+				memEntries := r.Memory.Search(userMsg, 8)
 				if extra := memory.FormatForPrompt(memEntries); extra != "" {
 					systemPrompt += extra
 				}
