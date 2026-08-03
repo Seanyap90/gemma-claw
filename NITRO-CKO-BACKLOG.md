@@ -289,6 +289,19 @@ video, so it is a change to the video read path, not an isolated addition.
 
 Gate: AC-1, AC-16, AC-21; I-NC23, I-NC34 landed.
 
+> **2026-08-03 — P0-5 deferred, operator decision.** AC-1 requires "the
+> product surface reaches ingest, digest, retrieve and the text-worker
+> endpoint through the shared origin" — evaluated from the packaged
+> frontend (§10 Q-2), which does not exist in this repository until P0.5
+> lands (itself blocked on Q-7). AC-1 was therefore never closable before
+> P0.5 regardless of proxy status. Building the reverse proxy now would
+> mean routing `/` to nothing, then likely reworking the config once a
+> real static build exists to serve. P0-9, P0-8, P0-3, P0-4 and P0-6 have
+> landed; P0-1/P0-2 and P0-5/P0-7 remain. **P0-5 now additionally depends
+> on P0.5** (see its entry below) — this does not reopen P0-4 or P0-6,
+> both of which were independently useful and are verified against the
+> live stack.
+
 ---
 
 ### P0-1 — Capture the goclaw baseline before anything changes
@@ -351,14 +364,22 @@ Gate: AC-1, AC-16, AC-21; I-NC23, I-NC34 landed.
 
 ---
 
-### P0-5 — Reverse proxy, single origin
+### P0-5 — Reverse proxy, single origin **[DEFERRED — see P0 gate note above]**
+
+**Deferred 2026-08-03.** Self-hosted, Tailscale-only deployment: goclaw is
+already reachable today at its existing published ports; media-worker has
+no published port with or without a proxy; `GC/tools/*.sh` and `EV/oracle/*`
+call over the Docker network, untouched either way. Nothing is blocked by
+the proxy's absence *today*. Its only reason to exist — one origin for the
+product surface — has no product surface to route to until P0.5 lands.
+Revisit once P0.5 produces a real static build.
 
 | | |
 |---|---|
 | **Objective** | Stand up one origin routing to the product surface, media-worker, the runtime WS, frames, and the operator fallback, per SPEC §2.1's table. |
 | **Inputs** | SPEC §2.1 route table; `OPS/docker-compose.yml`. |
 | **Outputs** | Proxy configuration and a compose service. media-worker gains a proxy route and **no published host port**. |
-| **Dependencies** | P0-4, P0-6 |
+| **Dependencies** | P0-4, P0-6, **P0.5 (added 2026-08-03 — no product surface to route to before it)** |
 | **Files touched** | `OPS/docker-compose.yml`, new proxy config |
 | **Do-not-modify** | media-worker's absence of a `ports:` key. goclaw's existing published ports (the operator fallback keeps its direct path — ADR-3). Container network names. |
 | **Acceptance test** | Each of the five paths in SPEC §2.1 resolves to the correct upstream. media-worker remains unreachable from the host except through the proxy. Proxy timeouts are set above the longest *non-job* request and below the old one-hour synchronous ingest — an ingest must fail fast here, because P1-2 makes it a job. |
