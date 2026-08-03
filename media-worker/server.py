@@ -28,7 +28,7 @@ import time
 
 import requests
 import sqlite_vec
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_file
 from sentence_transformers import SentenceTransformer
 
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
@@ -396,6 +396,36 @@ def whisper_transcribe(url: str, workdir: str) -> str:
 def health():
     return jsonify(status="ok", whisper_model=WHISPER_MODEL,
                     smolvlm=smolvlm_gguf_present())
+
+
+FRAMES_ROOT = os.path.abspath(f"{MEMORY_ROOT}/frames")
+
+
+@app.get("/frames/<path:rel>")
+def frames(rel):
+    """Read-only frame delivery from the shared memory volume (P0-4,
+    NITRO-CKO-BACKLOG.md). Mirrors goclaw's existing /frames/* route
+    (patch 0004) guard-for-guard: only .jpg/.jpeg, rooted and clamped
+    against FRAMES_ROOT before any filesystem access, 404 on anything
+    that would read outside it, missing, or a directory."""
+    ext = os.path.splitext(rel)[1].lower()
+    if ext not in (".jpg", ".jpeg"):
+        return "", 404
+
+    # Root the relative path before joining, the same way Go's
+    # filepath.Clean("/"+rel) does, so a leading ".." cannot climb past
+    # FRAMES_ROOT no matter how the segment was encoded.
+    cleaned = os.path.normpath("/" + rel).lstrip("/")
+    full = os.path.abspath(os.path.join(FRAMES_ROOT, cleaned))
+    if full != FRAMES_ROOT and not full.startswith(FRAMES_ROOT + os.sep):
+        return "", 404
+
+    if not os.path.isfile(full):
+        return "", 404
+
+    resp = send_file(full, mimetype="image/jpeg", conditional=True)
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
 
 
 def download_video(url, workdir, max_height=480):
