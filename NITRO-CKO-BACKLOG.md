@@ -77,6 +77,11 @@ repository), `EV/` = `eval/`, `OPS/` = deployment files at repository root.
 
 ### Added — P0.5, Transfer and rename
 
+**Q-7 resolved 2026-08-03: full transfer.** NitroAI's checkout at
+`/home/seanai/NitroAI` becomes historical; every task below copies from it
+into this repository, which becomes the sole location for further frontend
+work. **Q-8 resolved 2026-08-03: `AGPL-3.0-or-later`** — P0.5-4 is unblocked.
+
 **P0.5-1 — Salvage the async-progress pattern before deleting its host.**
 `KO/src/components/LocalSetupModal.tsx` (118 L) is **[V]** the most mature
 async/SSE progress component in the codebase — phase reporting, percent, error
@@ -103,7 +108,7 @@ identifier.
 
 **P0.5-4 — Licence and attribution.** Add a `LICENSE` to this repository
 compatible with `AGPL-3.0-or-later`; preserve the frontend's copyright notices
-through the move. *Spec:* ADR-15, Q-8. *Blocked on:* Q-8.
+through the move. *Spec:* ADR-15, Q-8 (resolved 2026-08-03: `AGPL-3.0-or-later`).
 
 **P0.5-5 — Node/Vite toolchain.** Stand up the build in this repository;
 **[V]** no `package.json` or `tsconfig.json` exists here. *Acceptance:* the
