@@ -12,6 +12,8 @@
  * developer would use it.
  */
 
+import { consumeEventStream } from "./jobStream";
+
 export interface LocalSetupEvent {
   phase: "installing" | "starting" | "pulling" | "log" | "ready" | "done" | "error";
   message?: string;
@@ -45,37 +47,16 @@ export async function runLocalSetup(
   onEvent: (e: LocalSetupEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch("/api/local/setup", { signal });
-  if (!res.ok || !res.body) throw new Error(`Local setup unavailable (${res.status}).`);
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let sawTerminal = false;
-
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let sep: number;
-    while ((sep = buffer.indexOf("\n\n")) !== -1) {
-      const chunk = buffer.slice(0, sep);
-      buffer = buffer.slice(sep + 2);
-      const line = chunk.split("\n").find((l) => l.startsWith("data:"));
-      if (!line) continue;
-      let event: LocalSetupEvent;
-      try {
-        event = JSON.parse(line.slice(5).trim());
-      } catch {
-        continue;
-      }
-      onEvent(event);
-      if (event.phase === "error") {
-        sawTerminal = true;
-        throw new Error(event.message || "Local setup failed.");
-      }
-      if (event.phase === "done") sawTerminal = true;
-    }
-  }
+  let reportedError: string | undefined;
+  const sawTerminal = await consumeEventStream<LocalSetupEvent>(
+    "/api/local/setup",
+    (e) => e.phase === "done" || e.phase === "error",
+    (e) => {
+      onEvent(e);
+      if (e.phase === "error") reportedError = e.message || "Local setup failed.";
+    },
+    signal,
+  );
+  if (reportedError) throw new Error(reportedError);
   if (!sawTerminal) throw new Error("Local setup ended unexpectedly.");
 }
