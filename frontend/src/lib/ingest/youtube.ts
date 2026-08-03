@@ -89,10 +89,6 @@ async function fetchTitle(id: string): Promise<string | undefined> {
   }
 }
 
-function inTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 interface YtExtract {
   transcript?: string | null;
   audioBase64?: string | null;
@@ -126,23 +122,9 @@ function resultFromExtract(r: YtExtract, url: string): IngestResult | null {
   return null;
 }
 
-/* Desktop path: the Rust `youtube_extract` command runs yt-dlp — captions first,
-   then audio extraction as a fallback — which is the only reliable free method
-   in 2026 (YouTube's PoToken gate blocks browser-side caption fetches). */
-async function ingestYoutubeDesktop(url: string): Promise<IngestResult> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  const r = await invoke<YtExtract>("youtube_extract", { url });
-  const result = resultFromExtract(r, url);
-  if (result) return result;
-  throw new Error(
-    "yt-dlp couldn't get captions or audio for this video. Make sure yt-dlp is installed.",
-  );
-}
-
-/* Browser path, step 1: the vite dev/preview server ships the same yt-dlp
-   extraction as the desktop app behind /api/youtube-extract (see
-   vite.youtube-plugin.ts). Returns null only when the helper isn't there at
-   all — i.e. a purely static deployment. */
+/* Browser path, step 1: the vite dev/preview server ships yt-dlp extraction
+   behind /api/youtube-extract (see vite.youtube-plugin.ts). Returns null only
+   when the helper isn't there at all — i.e. a purely static deployment. */
 async function ingestViaLocalServer(url: string): Promise<IngestResult | null> {
   let res: Response;
   try {
@@ -159,18 +141,15 @@ async function ingestViaLocalServer(url: string): Promise<IngestResult | null> {
   return resultFromExtract(body, url);
 }
 
-/* YouTube ingestion. On the desktop app this runs yt-dlp (captions → audio →
-   Whisper). In a plain browser, YouTube's 2026 bot-gating makes caption fetches
-   return empty, so after a best-effort attempt we fail with an honest, actionable
-   message rather than silently producing nothing. */
+/* YouTube ingestion. Under `npm run dev`/`preview` this runs yt-dlp via the
+   local helper (captions → audio → Whisper). In a plain browser, YouTube's
+   2026 bot-gating makes caption fetches return empty, so after a best-effort
+   attempt we fail with an honest, actionable message rather than silently
+   producing nothing. */
 export async function ingestYoutube(url: string): Promise<IngestResult> {
   const id = youtubeId(url);
   if (!id) {
     throw new Error(`"${url}" doesn't look like a YouTube URL.`);
-  }
-
-  if (inTauri()) {
-    return ingestYoutubeDesktop(url);
   }
 
   if (typeof fetch === "undefined") {
@@ -194,7 +173,7 @@ export async function ingestYoutube(url: string): Promise<IngestResult> {
 
   throw new Error(
     "This deployment can't reach YouTube (its bot-protection blocks transcript fetches from a static site). " +
-      "Use the KnowledgeOS desktop app or run the app locally (`npm run preview`) — both extract captions/audio " +
-      "automatically — or download the audio and drop it into “Record or upload audio”.",
+      "Run the app locally (`npm run preview`), which extracts captions/audio automatically, " +
+      "or download the audio and drop it into “Record or upload audio”.",
   );
 }

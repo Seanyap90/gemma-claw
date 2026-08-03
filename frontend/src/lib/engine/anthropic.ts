@@ -151,8 +151,8 @@ export class AnthropicEngine implements Engine {
       "Content-Type": "application/json",
       "x-api-key": this.apiKey,
       "anthropic-version": API_VERSION,
-      /* Required for the key to be usable directly from a browser/renderer
-         context (Tauri webview) instead of only from a server. */
+      /* Required for the key to be usable directly from a browser context
+         instead of only from a server. */
       "anthropic-dangerous-direct-browser-access": "true",
     };
   }

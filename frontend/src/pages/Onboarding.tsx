@@ -84,7 +84,7 @@ export default function Onboarding() {
             )}
           </div>
           <p className="mt-2 text-xs text-ink-faint">
-            Stored in your system keychain. One key powers every feature.
+            Stored locally in your browser. One key powers every feature.
           </p>
         </div>
       )}

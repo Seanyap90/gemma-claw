@@ -208,8 +208,8 @@ export default function Settings() {
                   <p className="mt-2 text-xs font-semibold text-danger-ink">{msg}</p>
                 )}
                 <p className="mt-2 text-xs text-ink-faint">
-                  Stored in your system keychain, never in app files. One key powers
-                  every feature.
+                  Stored locally in your browser, never sent anywhere but your
+                  provider. One key powers every feature.
                 </p>
               </div>
             ) : (
