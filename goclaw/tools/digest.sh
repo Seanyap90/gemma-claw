@@ -32,7 +32,7 @@ COLLAPSE="${DIGEST_COLLAPSE_VISUAL:-0}"
 [ "$COLLAPSE" = "1" ] && COLLAPSE_ARG=true || COLLAPSE_ARG=false
 
 RESP=$(curl -sS --max-time 30 -X POST http://media-worker:9000/digest \
-  -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/json' -H "X-API-Key: ${MEDIA_WORKER_API_KEY:-}" \
   --data "$(jq -nc --arg s "$VID" '{source_id:$s}')") \
   || { echo "(digest unavailable)"; exit 0; }
 

@@ -3,7 +3,8 @@ Q="$1"; SID="${2:-}"
 BODY=$(jq -nc --arg q "$Q" --arg s "$SID" \
   '{q:$q} + (if $s=="" then {} else {source_id:$s} end)')
 RESP=$(curl -sS --max-time 20 -X POST http://media-worker:9000/retrieve \
-  -H 'Content-Type: application/json' --data "$BODY") \
+  -H 'Content-Type: application/json' -H "X-API-Key: ${MEDIA_WORKER_API_KEY:-}" \
+  --data "$BODY") \
   || { echo "(retrieval unavailable)"; exit 0; }
 # CKO Phase E / E3: when CKO_CORRECTIONS is on and a result was corrected,
 # media-worker's /retrieve already returns the CORRECTED text in .text plus

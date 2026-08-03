@@ -22,12 +22,14 @@ Writes eval/runs/oracle/<video_id>/audit-plan.json (the gated correction plan).
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 from collections import defaultdict
 from pathlib import Path
 
 RUNS_DIR = Path(__file__).resolve().parents[1] / "runs" / "oracle"
+MW_API_KEY = os.environ.get("MEDIA_WORKER_API_KEY", "")
 
 
 def norm(s):
@@ -38,6 +40,7 @@ def fetch_chunks(video_id):
     out = subprocess.run(
         ["docker", "exec", "goclaw", "curl", "-s", "-X", "POST",
          "http://media-worker:9000/digest", "-H", "Content-Type: application/json",
+         "-H", f"X-API-Key: {MW_API_KEY}",
          "-d", json.dumps({"source_id": video_id})],
         capture_output=True, text=True, timeout=60)
     chunks = json.loads(out.stdout).get("chunks", [])

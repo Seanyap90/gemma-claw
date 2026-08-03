@@ -22,7 +22,8 @@ BODY=$(jq -nc --arg s "$SID" --arg ct "$CONTENT_TYPE" --arg o "$ORIGINAL" \
 # media-worker itself is unreachable.
 RESP=$(curl -sS --max-time 30 -w '\n%{http_code}' \
   -X POST http://media-worker:9000/correct \
-  -H 'Content-Type: application/json' --data "$BODY" 2>/dev/null) \
+  -H 'Content-Type: application/json' -H "X-API-Key: ${MEDIA_WORKER_API_KEY:-}" \
+  --data "$BODY" 2>/dev/null) \
   || { echo "(correction system unreachable: media-worker is not responding)"; exit 0; }
 
 CODE=${RESP##*$'\n'}

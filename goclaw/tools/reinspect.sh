@@ -9,7 +9,8 @@ BODY=$(jq -nc --arg s "$SID" --arg t "$TS" --arg q "$Q" \
 # Reporting both as "busy" once masked a dead container for hours; keep them distinct.
 RESP=$(curl -sS --max-time 500 -w '\n%{http_code}' \
   -X POST http://media-worker:9000/reinspect \
-  -H 'Content-Type: application/json' --data "$BODY" 2>/dev/null) \
+  -H 'Content-Type: application/json' -H "X-API-Key: ${MEDIA_WORKER_API_KEY:-}" \
+  --data "$BODY" 2>/dev/null) \
   || { echo "(visual system unreachable: media-worker is not responding)"; exit 0; }
 
 CODE=${RESP##*$'\n'}

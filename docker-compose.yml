@@ -52,6 +52,7 @@ services:
     networks: [agentnet]
     gpus: all
     environment:
+      - MEDIA_WORKER_API_KEY=${MEDIA_WORKER_API_KEY}
       - WHISPER_MODEL=${WHISPER_MODEL}
       - INGEST_VISUAL=1
       - SMOLVLM_MODEL_DIR=/models/smolvlm2
@@ -138,6 +139,7 @@ services:
       - LLAMA_MODEL_NAME=local-model
       - LLAMA_MODEL=${LLAMA_MODEL}  # CKO D1: truthful extraction_method provenance (I-CKO7), mirrors I-QV7
       - MEDIA_URL=http://media-worker:9000
+      - MEDIA_WORKER_API_KEY=${MEDIA_WORKER_API_KEY}
       - MEM_DIR=/home/goclaw/.goclaw/memory/entries
       - TOOLS_DIR=/tools
       - INGEST_VISUAL=1           # goclaw's _acquire_and_meta.sh sends visual:true

@@ -43,6 +43,7 @@ RUNS_DIR = EVAL_ROOT / "runs" / "oracle"
 # gate, not on the model being frozen. Pinned by id (not -latest) all the same.
 MODEL = os.environ.get("ORACLE_GEMINI_MODEL", "gemini-3.1-pro-preview")
 KEY = os.environ["GEMINI_API_KEY"]
+MW_API_KEY = os.environ.get("MEDIA_WORKER_API_KEY", "")
 API = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 YT = "https://www.youtube.com/watch?v={vid}"
 
@@ -92,6 +93,7 @@ def fetch_our_chunks(video_id):
     out = subprocess.run(
         ["docker", "exec", "goclaw", "curl", "-s", "-X", "POST",
          "http://media-worker:9000/digest", "-H", "Content-Type: application/json",
+         "-H", f"X-API-Key: {MW_API_KEY}",
          "-d", json.dumps({"source_id": video_id})],
         capture_output=True, text=True, timeout=60)
     if out.returncode != 0:

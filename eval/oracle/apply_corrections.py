@@ -20,12 +20,14 @@ Usage: python3 eval/oracle/apply_corrections.py <video_id> [--version TAG] [--dr
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 RUNS_DIR = Path(__file__).resolve().parents[1] / "runs" / "oracle"
+MW_API_KEY = os.environ.get("MEDIA_WORKER_API_KEY", "")
 
 
 def post_correct(source_id, content_type, wrong, correct, reason, locator,
@@ -38,6 +40,7 @@ def post_correct(source_id, content_type, wrong, correct, reason, locator,
     out = subprocess.run(
         ["docker", "exec", "goclaw", "curl", "-s", "-X", "POST",
          "http://media-worker:9000/correct", "-H", "Content-Type: application/json",
+         "-H", f"X-API-Key: {MW_API_KEY}",
          "-d", json.dumps(body)],
         capture_output=True, text=True, timeout=30)
     if out.returncode != 0:

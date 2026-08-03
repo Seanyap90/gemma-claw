@@ -16,6 +16,7 @@ import concurrent.futures
 import contextlib
 import fcntl
 import glob
+import hmac
 import json
 import os
 import re
@@ -38,6 +39,28 @@ SPOOL_DIR = os.environ.get("SPOOL_DIR", "/spool")
 LOCK_PATH = "/spool/ingest.lock"
 
 app = Flask(__name__)
+
+# P0-6 (NITRO-CKO-BACKLOG.md, I-NC34, SPEC §7.5): media-worker is a root
+# process with the GPU, subprocess and the corpus volume, and this program
+# exposes it through a shared origin. Every route except /health requires
+# this shared secret via X-API-Key. No CORS headers are set anywhere in this
+# app, so a cross-origin page cannot complete a request carrying this header
+# even if it knew the value: browsers require a CORS preflight for a custom
+# header, and with no Access-Control-Allow-Origin response the browser blocks
+# the real request -- the same header that authenticates also satisfies the
+# CSRF requirement, and no separate CSRF token is used.
+API_KEY = os.environ.get("MEDIA_WORKER_API_KEY", "")
+
+
+@app.before_request
+def _require_api_key():
+    if request.path == "/health":
+        return None
+    if not API_KEY or not hmac.compare_digest(
+            request.headers.get("X-API-Key", ""), API_KEY):
+        return jsonify(error="unauthorized"), 401
+    return None
+
 
 TS_RE = re.compile(r"(\d{2}):(\d{2}):(\d{2})[.,]\d{3}\s*-->")
 TAG_RE = re.compile(r"<[^>]+>")

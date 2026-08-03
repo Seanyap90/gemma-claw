@@ -12,5 +12,5 @@ VISUAL="${INGEST_VISUAL:-false}"
 # for several minutes on a longer video.
 curl -sS --fail-with-body --max-time 3600 \
   -X POST "${MEDIA_URL}/ingest" \
-  -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/json' -H "X-API-Key: ${MEDIA_WORKER_API_KEY:-}" \
   --data "$(jq -nc --arg u "$URL" --argjson v "$VISUAL" '{url: $u, visual: $v}')"
