@@ -109,6 +109,16 @@ services:
       # never gated -- only READS (retrieve/digest) are. Not needed in
       # goclaw's environment; correction.sh doesn't check this flag.
       - CKO_CORRECTIONS=${CKO_CORRECTIONS:-0}
+      # P1-1/ADR-1/I-NC47: which writer owns the CKO write path. Default
+      # "goclaw" = today's behavior, byte-unchanged (/ingest writes nothing;
+      # the bash path in the goclaw container is still the sole writer).
+      # "media-worker" makes /ingest the complete ingestion transaction.
+      # SPEC §5.2's rollback contract: reverting costs one env var + restart.
+      - CKO_WRITER=${CKO_WRITER:-goclaw}
+      # P1-1: media-worker's own text-LLM client (enrichment: summary/tags),
+      # only exercised when CKO_WRITER=media-worker. Same defaults as goclaw's.
+      - LLAMA_URL=http://llama-server:8080
+      - LLAMA_MODEL_NAME=local-model
     volumes:
       - whisper-models:/models
       - media-spool:/spool

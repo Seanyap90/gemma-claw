@@ -8,6 +8,7 @@ where those succeed -- inside the media-worker container:
 The test bodies themselves exercise only pure functions: no network, model
 inference, or database access happens inside a test method.
 """
+import json
 import os
 import tempfile
 import unittest
@@ -149,6 +150,125 @@ class RrfFuseTests(unittest.TestCase):
         # Both rowids get an identical 1/(k+1) RRF score; Python's sort is
         # stable so insertion order (bm25 arm first) is preserved on a tie.
         self.assertEqual(result, [1, 2])
+
+
+class ChunkStreamTests(unittest.TestCase):
+    """P1-1: _chunk_stream must reproduce _write_memory_entries.sh's
+    chunk_stream() -- word-bounded ~200-word chunks, herestring line
+    semantics included."""
+
+    def test_single_short_chunk(self):
+        # No trailing \n on raw -- isolates the word-boundary logic from the
+        # herestring "one extra blank line" quirk, covered separately below.
+        raw = "one two three\nfour five six"
+        chunks = server._chunk_stream(raw, chunk_words=200)
+        self.assertEqual(chunks, ["one two three\nfour five six\n"])
+
+    def test_flushes_at_threshold(self):
+        line = " ".join(f"w{i}" for i in range(100))  # 100 words
+        raw = f"{line}\n{line}\n{line}"  # 300 words total -> flush at 200
+        chunks = server._chunk_stream(raw, chunk_words=200)
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0], f"{line}\n{line}\n")
+        self.assertEqual(chunks[1], f"{line}\n")
+
+    def test_trailing_newline_reads_one_extra_blank_line(self):
+        # bash's `<<< "$raw"` always appends one more \n, so a RAW that
+        # already ends in \n produces one trailing blank "line" in the
+        # stream -- documented behavior, not a bug fixed here.
+        raw = "hello\n"
+        chunks = server._chunk_stream(raw, chunk_words=200)
+        self.assertEqual(chunks, ["hello\n\n"])
+
+    def test_empty_raw_yields_no_chunks(self):
+        self.assertEqual(server._chunk_stream("", chunk_words=200), [])
+
+    def test_whitespace_only_remainder_is_dropped(self):
+        # Final buffer of only \n/\t/space characters must not be emitted
+        # as a spurious trailing chunk (bash: ${buf//[$'\n\t ']/} check).
+        raw = "one two three"  # < 200 words, remainder is exactly this
+        chunks = server._chunk_stream(raw, chunk_words=200)
+        self.assertEqual(chunks, ["one two three\n"])
+
+
+class DistinctVisualCountTests(unittest.TestCase):
+    """P1-1: _distinct_visual_count must reproduce DISTINCT_VISUAL_JQ's
+    Jaccard-0.55 consecutive-collapse, same [a-z0-9]+ token definition."""
+
+    def test_empty(self):
+        self.assertEqual(server._distinct_visual_count([]), 0)
+
+    def test_single_frame(self):
+        self.assertEqual(server._distinct_visual_count(["Thank You"]), 1)
+
+    def test_identical_consecutive_frames_collapse(self):
+        texts = ["kubectl get pods", "kubectl get pods", "kubectl get pods"]
+        self.assertEqual(server._distinct_visual_count(texts), 1)
+
+    def test_dissimilar_frames_each_count(self):
+        texts = ["kubectl get pods", "totally different content here"]
+        self.assertEqual(server._distinct_visual_count(texts), 2)
+
+    def test_near_identical_above_threshold_collapses(self):
+        # Same token set except one extra word -> high Jaccard, should collapse.
+        texts = ["deploy the frontend service now", "deploy the frontend service"]
+        self.assertEqual(server._distinct_visual_count(texts), 1)
+
+
+class JsonScalarTests(unittest.TestCase):
+    def test_matches_pinned_settings(self):
+        self.assertEqual(
+            server._json_scalar("café"),
+            json.dumps("café", ensure_ascii=False, separators=(",", ":")))
+
+    def test_array(self):
+        self.assertEqual(server._json_scalar(["a", "b"]), '["a","b"]')
+
+    def test_empty_array(self):
+        self.assertEqual(server._json_scalar([]), "[]")
+
+
+class RenderEntryTests(unittest.TestCase):
+    """P1-1: _render_entry must reproduce write_chunk()'s 13-key frontmatter
+    and body layout byte-for-byte."""
+
+    def test_full_layout(self):
+        out = server._render_entry(
+            vid="abc123", wtype="video_transcript", kind="transcript", idx=1,
+            title="My Title", channel="My Channel",
+            url="https://www.youtube.com/watch?v=abc123",
+            upload_date="20260101", ingested="2026-08-04", source="captions",
+            tags_json='["a","b"]', summary="A summary.", body="[00:01] hello\n")
+        expected = (
+            "---\n"
+            "type: video_transcript\n"
+            "source_type: youtube_video\n"
+            "source_id: abc123\n"
+            "video_id: abc123\n"
+            "chunk: 1\n"
+            'title: "My Title"\n'
+            'channel: "My Channel"\n'
+            "url: https://www.youtube.com/watch?v=abc123\n"
+            'upload_date: "20260101"\n'
+            "ingested: 2026-08-04\n"
+            "source: captions\n"
+            'tags: ["a","b"]\n'
+            'summary: "A summary."\n'
+            "---\n"
+            "\n"
+            "# My Title — transcript part 1\n\n"
+            "[00:01] hello\n"
+        )
+        self.assertEqual(out, expected)
+
+    def test_empty_title_falls_back_to_vid_in_heading(self):
+        out = server._render_entry(
+            vid="abc123", wtype="video_transcript", kind="transcript", idx=1,
+            title="", channel="", url="", upload_date="", ingested="2026-08-04",
+            source="captions", tags_json="[]", summary="", body="x")
+        self.assertIn("# abc123 — transcript part 1\n\n", out)
+        # Empty title is still JSON-encoded, not omitted, in the frontmatter.
+        self.assertIn('title: ""\n', out)
 
 
 if __name__ == "__main__":

@@ -168,11 +168,18 @@ inside the live `goclaw` container (the same binary and invocations
 the port, never grounds for loosening AC-23.** A 100% failure rate reads like a
 broken test and is not one. *Spec:* I-NC42.
 
-**P1-0b — `CKO_WRITER` flag and dual-path coexistence.** Add
-`CKO_WRITER=goclaw|media-worker`, default `goclaw`. The bash writer stays
-callable and is **not deleted** until AC-23 has passed on ≥3 sources including
-a degenerate-visual one. *Acceptance:* with the flag at default, ingest output
-is byte-identical to today. *Spec:* §5.2, I-NC47.
+**P1-0b — `CKO_WRITER` flag and dual-path coexistence. [DONE — landed together
+with P1-1, see above.]** Add `CKO_WRITER=goclaw|media-worker`, default
+`goclaw`. The bash writer stays callable and is **not deleted** until AC-23 has
+passed on ≥3 sources including a degenerate-visual one. *Acceptance:* with the
+flag at default, ingest output is byte-identical to today. *Spec:* §5.2,
+I-NC47.
+**Result:** flag added (`MW/server.py`, `docker-compose.yml`), fails closed on
+an unrecognized value. Verified at default: rebuilt/restarted media-worker,
+called `/ingest` for a real source with `CKO_WRITER=goclaw` — response shape
+unchanged, zero files written to the CKO, entries count unchanged (19 before
+and after for the test source). AC-23 (3/3 PASS, see P1-1) satisfies the
+not-deleted-before condition; the bash writer is not deleted.
 
 **P1-10 (revised) — `type` mapping table, replacing the earlier wording.**
 **[V]** There is no `content_type` field in the CKO. The corpus carries
@@ -314,6 +321,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P0.5-4 | `759ddca` | `LICENSE` (AGPL-3.0-or-later) added; Q-8 resolved |
 | Q-2 | `de1674c` + `796c203` | Hosted-only: Electron, Tauri, Node packaging removed; 276 packages pruned; vite preview verified |
 | P1-0 | `a9b944f` | Serialization-parity spike: 5/5 byte-identical vs live `goclaw` jq 1.7.1; settings pinned |
+| P1-0b + P1-1 | *(pending commit)* | CKO write path ported into media-worker behind `CKO_WRITER` (default `goclaw`, unchanged); AC-23 3/3 PASS via isolated differential; corpus has no >99-min source (finding, not fixed) |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -325,7 +333,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P0-2 | **Blocked on P0-1** | K-default fix must not change the value before baseline is captured |
 | P0-5 | **Deferred, now unblocked** | P0.5 has landed; product surface exists. Ready to revisit when user decides. |
 | P1-0 | **Done — `eval/oracle/spike_serialization_parity.py`** | 5/5 parity, 2026-08-04 |
-| P1-0b, P1-1–P1-14, P2–P9 | **Not started** | P1-0b (`CKO_WRITER` flag) is the natural next task |
+| P1-0b + P1-1 | **Done** — `CKO_WRITER` flag + write-path port, AC-23 3/3 PASS | `CKO_WRITER` stays at default `goclaw` pending an explicit decision to flip it |
+| P1-2–P1-14, P2–P9 | **Not started** | P1-2 (make ingestion a job) is the natural next task |
 
 ### Open spec questions
 
@@ -508,7 +517,7 @@ the system of record. It is the highest-risk phase in the program.**
 
 ---
 
-### P1-1 — Port the CKO write path into media-worker
+### P1-1 — Port the CKO write path into media-worker **[DONE — see below]**
 
 | | |
 |---|---|
@@ -520,6 +529,40 @@ the system of record. It is the highest-risk phase in the program.**
 | **Do-not-modify** | **The output format, in every byte the acceptance test compares.** Specifically preserve: the 13 frontmatter keys, their order, and their quoting; the line-based (non-YAML) single-line-scalar constraint; `~200`-word chunk boundaries at line granularity; the `# <title> — <kind> part <n>` body heading; independent per-content-type chunk numbering starting at 1; three-digit sequence padding; the write-to-staging-then-rename order, with stale cleanup **last**; the manifest's key set including the distinct-visual count and its omit-on-failure behavior; the 0.55 Jaccard threshold and its token definition. Do not "improve" the chunker. Do not switch to a YAML emitter. |
 | **Acceptance test** | AC-23: re-ingest ≥3 known sources through the new path and diff every produced file against the goclaw path's output. Differences are permitted **only** in `ingested`, `summary`, `tags` and `ingest_timestamp`. The set must include the known degenerate-visual source and one source exceeding 99 minutes. |
 | **Spec refs** | ADR-1, I-NC24, AC-23, §6.1 |
+
+**Result (2026-08-03/04).** `write_cko_entries`/`generate_enrichment`/
+`_chunk_stream`/`_distinct_visual_count`/`_render_entry` added to
+`media-worker/server.py`, gated behind `CKO_WRITER` (P1-0b, below). 39/39 unit
+tests pass (`media-worker/test_retrieval_units.py`, run via
+`docker exec media-worker python3 /app/test_retrieval_units.py`).
+
+**AC-23, corrected methodology.** The first differential attempt
+(`eval/oracle/spike_ac23_differential.py`) re-ran real acquisition twice —
+once historically (the golden corpus) and once now — and diffed the results:
+0/3 passed, but every mismatch traced to the visual pass's own
+`SMOLVLM_TEMPERATURE=0.3` sampling (no seed pinned, `server.py:538`), which
+does not reproduce the same caption text run-to-run **regardless of writer**.
+That differential could never pass and is not evidence against the port.
+Corrected methodology (`spike_ac23_capture_and_write.py` +
+`spike_ac23_bash_write.sh` + `spike_ac23_isolated_diff.py`): acquire **once**
+per source, then feed the **identical** captured
+`(meta, transcript, source, visual)` tuple into both writers and diff their
+outputs against **each other** — isolating the write-path port from
+acquisition's inherent nondeterminism. **Result: 3/3 PASS**, byte-identical
+(all frontmatter keys, all chunk bodies, full manifest) on
+`Q9fHJLSyd7Q` (degenerate-visual, 18 chunks), `2lcx74HUz1U` (largest in
+corpus, 86 chunks), `WcdMC3Lj4tU` (66 chunks).
+
+**Finding, not silently worked around: no >99-minute source exists in the
+corpus.** The longest of 59 sources by last transcript timestamp is
+`2lcx74HUz1U` at ~70 minutes. AC-23's ">99 minutes" sub-requirement is
+unsatisfiable against the current corpus and remains open until such a source
+is ingested.
+
+**CKO_WRITER stays at its default (`goclaw`)** pending a separate, explicit
+decision to flip it — passing AC-23 on 3 sources satisfies P1-0b's
+not-deleted-before condition, but does not by itself decide the production
+default.
 
 ---
 

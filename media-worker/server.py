@@ -38,6 +38,11 @@ WHISPER_BIN = os.environ.get("WHISPER_BIN", "/opt/whisper.cpp/build/bin/whisper-
 SPOOL_DIR = os.environ.get("SPOOL_DIR", "/spool")
 LOCK_PATH = "/spool/ingest.lock"
 
+# P1-1 (NITRO-CKO-BACKLOG.md, ADR-1): the text-LLM client _model_metadata.sh
+# used for enrichment, now needed here too. Same defaults goclaw is given.
+LLAMA_URL = os.environ.get("LLAMA_URL", "http://llama-server:8080")
+LLAMA_MODEL_NAME = os.environ.get("LLAMA_MODEL_NAME", "local-model")
+
 app = Flask(__name__)
 
 # P0-6 (NITRO-CKO-BACKLOG.md, I-NC34, SPEC §7.5): media-worker is a root
@@ -592,6 +597,19 @@ CKO_LEVEL1B = os.environ.get("CKO_LEVEL1B", "0") not in ("0", "", None)
 # retrieve/digest are byte-identical to pre-Phase-E (AC-6-equivalent for E).
 CKO_CORRECTIONS = os.environ.get("CKO_CORRECTIONS", "0") not in ("0", "", None)
 
+# P1-0b/ADR-1/I-NC47: which writer owns the CKO write path. "goclaw" (default)
+# is today's behavior, byte-unchanged -- /ingest performs no write and the
+# bash path (_write_memory_entries.sh, invoked from goclaw) is still the sole
+# writer. "media-worker" makes /ingest itself the complete ingestion
+# transaction (write_cko_entries below). Both writers coexist for the whole
+# AC-23 differential window; the bash path is not deleted until it passes on
+# >=3 sources including a degenerate-visual one. Fails closed on typos rather
+# than silently falling back to a default, matching I-NC37/I-NC43's pattern.
+CKO_WRITER = os.environ.get("CKO_WRITER", "goclaw")
+if CKO_WRITER not in ("goclaw", "media-worker"):
+    raise RuntimeError(
+        f"CKO_WRITER must be 'goclaw' or 'media-worker', got {CKO_WRITER!r}")
+
 # CKO C2 / I-CKO6: structured fields must be emitted by Qwen3-VL directly, in
 # a call separate from _describe_frame's prose caption -- never post-processed
 # out of that prose by a second model (that would reopen the confabulation
@@ -923,6 +941,248 @@ def run_visual_pass(video, workdir, source_id=None):
                 "model": smolvlm_model_name(), "sampling": "uniform"}
 
 
+def generate_enrichment(raw: str) -> dict:
+    """P1-1 port of goclaw/tools/_model_metadata.sh. Same prompt, schema,
+    temperature, max_tokens and one-retry-then-empty contract. `summary` and
+    `tags` are in AC-23's exempt set (model-generated, non-deterministic) --
+    this reproduces the *contract*, never the same bytes as a given bash run."""
+    excerpt = raw.encode("utf-8")[:8000].decode("utf-8", errors="ignore")
+    req = {
+        "model": LLAMA_MODEL_NAME,
+        "temperature": 0.3,
+        "max_tokens": 400,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system",
+             "content": "You label video transcripts. Respond with JSON only, no prose."},
+            {"role": "user", "content": (
+                "Read this transcript excerpt. Return a JSON object with a 2-3 "
+                "sentence \"summary\" of the whole video and 3-6 short lowercase "
+                f"topic \"tags\".\n\nTRANSCRIPT:\n{excerpt}")},
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "video_meta", "strict": True,
+                "schema": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["summary", "tags"],
+                },
+            },
+        },
+    }
+
+    def _attempt():
+        try:
+            r = requests.post(f"{LLAMA_URL}/v1/chat/completions", json=req, timeout=120)
+            r.raise_for_status()
+            content = r.json()["choices"][0]["message"]["content"]
+            gen = json.loads(content)
+            if isinstance(gen.get("summary"), str) and isinstance(gen.get("tags"), list):
+                return gen
+        except Exception:
+            return None
+        return None
+
+    return _attempt() or _attempt() or {"summary": "", "tags": []}
+
+
+def _json_scalar(value) -> str:
+    """Pinned per I-NC42/P1-0 (eval/oracle/spike_serialization_parity.py,
+    5/5 parity): byte-identical to jq's `--arg v "$X" '$v'` / `-c`."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _chunk_stream(raw: str, chunk_words: int = 200) -> list[str]:
+    """P1-1 port of _write_memory_entries.sh's chunk_stream(): word-bounded
+    ~200-word chunks. Byte-identical line handling to bash's `<<< "$raw"`,
+    which always appends exactly one trailing newline to the fed text (so a
+    RAW already ending in \\n reads one extra blank final line)."""
+    stream = raw + "\n"
+    lines = stream.split("\n")[:-1]
+    chunks: list[str] = []
+    buf: list[str] = []
+    cur = 0
+    for line in lines:
+        buf.append(line)
+        buf.append("\n")
+        cur += len(line.split())
+        if cur >= chunk_words:
+            chunks.append("".join(buf))
+            buf = []
+            cur = 0
+    remainder = "".join(buf)
+    if remainder.translate(str.maketrans("", "", "\n\t ")):
+        chunks.append(remainder)
+    return chunks
+
+
+_VISUAL_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _distinct_visual_count(texts: list[str]) -> int:
+    """P1-1 port of transcribe_and_store.sh's DISTINCT_VISUAL_JQ: consecutive
+    near-identical caption collapse by Jaccard similarity at the VR-B1/VR-C1
+    threshold (0.55), over the SAME token definition (lowercased [a-z0-9]+
+    runs), in timeline order."""
+    n = 0
+    prev = None
+    for t in texts:
+        tk = set(_VISUAL_TOKEN_RE.findall((t or "").lower()))
+        if prev is None:
+            n = 1
+        else:
+            union = prev | tk
+            jaccard = 1.0 if not union else len(prev & tk) / len(union)
+            if jaccard < 0.55:
+                n += 1
+        prev = tk
+    return n
+
+
+def _render_entry(vid, wtype, kind, idx, title, channel, url, upload_date,
+                   ingested, source, tags_json, summary, body) -> str:
+    """P1-1 port of write_chunk()'s frontmatter+body emission, byte-for-byte:
+    13 keys, this order, line-based (not YAML), single-line scalars."""
+    heading_title = title if title else vid
+    return (
+        "---\n"
+        f"type: {wtype}\n"
+        "source_type: youtube_video\n"
+        f"source_id: {vid}\n"
+        f"video_id: {vid}\n"
+        f"chunk: {idx}\n"
+        f"title: {_json_scalar(title)}\n"
+        f"channel: {_json_scalar(channel)}\n"
+        f"url: {url}\n"
+        f'upload_date: "{upload_date}"\n'
+        f"ingested: {ingested}\n"
+        f"source: {source}\n"
+        f"tags: {tags_json}\n"
+        f"summary: {_json_scalar(summary)}\n"
+        "---\n"
+        "\n"
+        f"# {heading_title} — {kind} part {idx}\n\n"
+        f"{body}"
+    )
+
+
+def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
+    """P1-1 (NITRO-CKO-BACKLOG.md, ADR-1, I-NC24): ports
+    goclaw/tools/_write_memory_entries.sh (chunking, frontmatter, staged
+    atomic entry placement, stale-chunk cleanup, Level-1a sidecar) and the
+    manifest-assembly half of transcribe_and_store.sh into media-worker.
+    Behavior-preserving -- byte-identical to the bash path except the four
+    fields AC-23 exempts (ingested, summary, tags, ingest_timestamp). Only
+    called when CKO_WRITER=media-worker; the bash path is untouched and
+    remains the default.
+
+    Level 1b (transcript fact extraction) is NOT ported here: it is gated by
+    CKO_LEVEL1B, which is 0 across the entire corpus today (I-NC17 -- fact
+    grounding is gated by the CKO program, not this one), and porting it
+    would mean writing a NEW capability (a second LLM-call site) this task
+    has no need to exercise. Level 1a sidecar records ARE ported: they need
+    no new call, since run_visual_pass already attaches
+    on_screen_text/commands/entities/extraction_method/evidence onto each
+    frame dict when CKO_LEVEL1A is on.
+    """
+    mem_dir = mem_dir or ENTRIES
+    os.makedirs(mem_dir, exist_ok=True)
+
+    vid = meta["video_id"]
+    title = meta.get("title") or ""
+    channel = meta.get("channel") or ""
+    url = meta.get("url") or ""
+    upload_date = meta.get("upload_date") or ""
+    summary = gen.get("summary") or ""
+    tags = gen.get("tags") or []
+    tags_json = _json_scalar(tags)
+    ingested = time.strftime("%Y-%m-%d", time.gmtime())
+
+    stage_dir = tempfile.mkdtemp(prefix=f".stage-{vid}.", dir=mem_dir)
+    new_set: set[str] = set()
+    total = 0
+    structured_records = []
+
+    def _write(wtype, kind, infix, seq, body, frame=None):
+        nonlocal total
+        name = f"{vid}{infix}-{seq:03d}.md"
+        content = _render_entry(vid, wtype, kind, seq, title, channel, url,
+                                 upload_date, ingested, source, tags_json,
+                                 summary, body)
+        with open(os.path.join(stage_dir, name), "w", encoding="utf-8") as fh:
+            fh.write(content)
+        new_set.add(name)
+        total += 1
+        if kind == "visual" and CKO_LEVEL1A and frame is not None:
+            structured_records.append({
+                "source_id": vid, "content_type": "visual", "chunk_index": seq,
+                "on_screen_text": frame.get("on_screen_text") or "",
+                "commands": frame.get("commands") or [],
+                "entities": frame.get("entities") or [],
+                "extraction_method": frame.get("extraction_method") or "",
+                "evidence": frame.get("evidence") or frame.get("timestamp") or "",
+            })
+
+    frames = (visual or {}).get("frames") or []
+    try:
+        for seqnum, body in enumerate(_chunk_stream(raw), start=1):
+            _write("video_transcript", "transcript", "", seqnum, body)
+        for frame in frames:
+            ts, text = frame["timestamp"], frame["text"]
+            _write("video_visual", "visual", "-visual", frame["seq"],
+                   f"{ts} {text}", frame=frame)
+        for name in new_set:
+            os.replace(os.path.join(stage_dir, name), os.path.join(mem_dir, name))
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+    for old in glob.glob(f"{mem_dir}/{vid}-*.md"):
+        if os.path.basename(old) not in new_set:
+            os.remove(old)
+
+    sidecar_path = f"{mem_dir}/{vid}-sidecar.json"
+    if CKO_LEVEL1A and structured_records:
+        sidecar = json.dumps({"source_id": vid, "records": structured_records},
+                              ensure_ascii=False, separators=(",", ":"))
+        tmp = f"{sidecar_path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(sidecar)
+        os.replace(tmp, sidecar_path)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(sidecar_path)
+
+    distinct_count = _distinct_visual_count([f.get("text", "") for f in frames])
+    visual_manifest = ({k: v for k, v in visual.items() if k != "frames"}
+                       if visual is not None else None)
+    visual_pass = bool(visual is not None and (visual.get("frames_with_content") or 0) > 0)
+
+    manifest = {
+        "source_id": vid,
+        "source_type": "youtube_video",
+        "title": title,
+        "ingest_timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "transcript_source": source,
+        "chunks_written": total,
+        "visual_pass": visual_pass,
+        "visual": visual_manifest,
+    }
+    manifest["visual_distinct_count"] = distinct_count
+
+    manifest_path = f"{mem_dir}/{vid}-manifest.json"
+    tmp = f"{manifest_path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
+    os.replace(tmp, manifest_path)
+
+    return total
+
+
 @app.post("/ingest")
 def ingest():
     body = request.get_json(force=True, silent=True) or {}
@@ -948,6 +1208,15 @@ def ingest():
             visual = run_visual_pass(download_video(url, workdir, max_height=source_max_height), workdir,
                                      source_id=meta.get("video_id")) \
                      if want_visual else None
+            if CKO_WRITER == "media-worker":
+                gen = generate_enrichment(transcript)
+                write_cko_entries(meta, gen, transcript, source, visual)
+                db = get_db()
+                try:
+                    index_source(meta.get("video_id"), db)
+                    db.commit()
+                finally:
+                    db.close()
             return jsonify(metadata=meta, transcript=transcript,
                            source=source, visual=visual)
         except subprocess.TimeoutExpired:
