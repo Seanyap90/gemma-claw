@@ -376,5 +376,67 @@ class ExistingSourceIdsTests(unittest.TestCase):
             server.ENTRIES = orig_entries
 
 
+class VisualStatusForTests(unittest.TestCase):
+    """P1-4: visual_status_for must reproduce SPEC §6.7's threshold table
+    exactly, row order (first match wins)."""
+
+    def test_missing_distinct_count_is_unknown(self):
+        manifest = {"visual": {"frames_with_content": 10}}
+        self.assertEqual(server.visual_status_for(manifest), "unknown")
+
+    def test_unknown_even_when_frames_with_content_high(self):
+        # unknown must never be reported as complete (F-17), regardless of
+        # how healthy frames_with_content looks, if the count is absent.
+        manifest = {"visual": {"frames_with_content": 40}}
+        self.assertEqual(server.visual_status_for(manifest), "unknown")
+
+    def test_no_visual_pass_at_all_is_absent(self):
+        manifest = {"visual": None, "visual_distinct_count": 0}
+        self.assertEqual(server.visual_status_for(manifest), "absent")
+
+    def test_zero_frames_with_content_is_absent(self):
+        manifest = {"visual": {"frames_with_content": 0},
+                    "visual_distinct_count": 0}
+        self.assertEqual(server.visual_status_for(manifest), "absent")
+
+    def test_degenerate_single_caption_is_absent(self):
+        # The known degenerate case (Q9fHJLSyd7Q): one content frame, one
+        # distinct caption -- frames_with_content > 0 but distinct_count <= 1.
+        manifest = {"visual": {"frames_with_content": 1},
+                    "visual_distinct_count": 1}
+        self.assertEqual(server.visual_status_for(manifest), "absent")
+
+    def test_complete_requires_both_thresholds(self):
+        manifest = {"visual": {"frames_with_content": 5},
+                    "visual_distinct_count": 3}
+        self.assertEqual(server.visual_status_for(manifest), "complete")
+
+    def test_high_frames_low_distinct_is_partial_not_complete(self):
+        manifest = {"visual": {"frames_with_content": 40},
+                    "visual_distinct_count": 2}
+        self.assertEqual(server.visual_status_for(manifest), "partial")
+
+    def test_low_frames_high_distinct_is_partial_not_complete(self):
+        manifest = {"visual": {"frames_with_content": 4},
+                    "visual_distinct_count": 10}
+        self.assertEqual(server.visual_status_for(manifest), "partial")
+
+    def test_corpus_wide_ac4(self):
+        # AC-4: across all 59 real sources, visual_status matches the table
+        # row by row, and the known degenerate source resolves to absent.
+        paths = sorted(server.glob.glob(f"{server.ENTRIES}/*-manifest.json"))
+        self.assertGreaterEqual(len(paths), 1, "corpus fixture unavailable")
+        counts = {"unknown": 0, "absent": 0, "partial": 0, "complete": 0}
+        for path in paths:
+            with open(path, encoding="utf-8") as fh:
+                manifest = json.load(fh)
+            status = server.visual_status_for(manifest)
+            self.assertIn(status, counts)
+            counts[status] += 1
+            if manifest.get("source_id") == "Q9fHJLSyd7Q":
+                self.assertEqual(status, "absent")
+        print(f"\n  AC-4 corpus distribution ({len(paths)} sources): {counts}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

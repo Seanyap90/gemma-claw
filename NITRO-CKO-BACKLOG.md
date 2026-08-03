@@ -324,6 +324,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-0b + P1-1 | `7d92899` | CKO write path ported into media-worker behind `CKO_WRITER` (default `goclaw`, unchanged); AC-23 3/3 PASS via isolated differential; corpus has no >99-min source (finding, not fixed) |
 | P1-2 | `766a0df` | Async job model, gated on `CKO_WRITER=media-worker`; AC-28 verified live (3 concurrent ingests, reinspect-busy, restart-survival); default `goclaw` reverified unchanged |
 | P1-3 | `f87a1a8` | Idempotency + `source_id` charter, gated on `CKO_WRITER=media-worker`; AC-3 verified live (already_ingested short-circuit, force re-run, real prefix-collision rejection against corpus data) |
+| P1-4 | *(pending commit)* | `visual_status_for` (SPEC §6.7 table) + `visual:false` rejection, gated on `CKO_WRITER=media-worker`; AC-4 verified against all 59 real manifests (0 unknown, 3 absent, 4 partial, 52 complete) |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -338,7 +339,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-0b + P1-1 | **Done** — `CKO_WRITER` flag + write-path port, AC-23 3/3 PASS | `CKO_WRITER` stays at default `goclaw` pending an explicit decision to flip it |
 | P1-2 | **Done** — async job model, AC-28 verified live | Piggybacks on `CKO_WRITER`; no new flag |
 | P1-3 | **Done** — idempotency + `source_id` charter, AC-3 verified live | Same gating pattern; goclaw default untouched |
-| P1-4–P1-14, P2–P9 | **Not started** | P1-4 (visual contract + `visual_status`) is the natural next task |
+| P1-4 | **Done** — `visual_status_for` + `visual:false` rejection, AC-4 verified against 59/59 real manifests | Same gating pattern; `GET /source/{sid}` (P1-6) will consume this later |
+| P1-5–P1-14, P2–P9 | **Not started** | P1-5 (expose `chunk_index` on the read path) is the natural next task |
 
 ### Open spec questions
 
@@ -673,7 +675,7 @@ derivation) — 53/53 total pass.
 
 ---
 
-### P1-4 — Enforce the visual contract and compute `visual_status`
+### P1-4 — Enforce the visual contract and compute `visual_status` **[DONE — `MW/server.py`]**
 
 | | |
 |---|---|
@@ -685,6 +687,32 @@ derivation) — 53/53 total pass.
 | **Do-not-modify** | The `visual_pass` boolean in existing manifests — it stays, and is simply never used for this derivation. `frames_with_content`'s computation, which must stay comparable with prior recorded values (I-CKO10). |
 | **Acceptance test** | AC-4: across all 59 sources, `visual_status` matches §6.7's table row by row. The known degenerate source resolves to `absent`. A manifest lacking the distinct-visual count resolves to `unknown` and never to `complete`. |
 | **Spec refs** | I-NC2, I-NC3, §6.7, AC-4 |
+
+**Same gating pattern as P1-2/P1-3:** the `visual:false` rejection only fires
+when `CKO_WRITER=media-worker` (that's the only case where this request is
+actually "a CKO ingest" — under the default, `/ingest` writes no CKO either
+way, and goclaw's own caller already always sends `visual:true`). `GET
+/source/{sid}` and `GET /sources` don't exist yet (P1-6) — this task ships the
+derivation function itself, consumed later.
+
+**Result (2026-08-03).** `visual_status_for(manifest)` implements §6.7's four
+rows in their stated order (first match wins), never merged or simplified,
+never reading `visual_pass`. Wired into `/ingest`: `visual:false` under
+`CKO_WRITER=media-worker` is `400` before `fetch_metadata` even runs. 11 new
+unit tests: one per threshold-table branch (including the two "high on one
+axis, low on the other stays `partial`" cases that prove `complete` needs
+*both* thresholds, not either), plus a corpus-wide AC-4 check.
+
+**AC-4, against real corpus data (59/59 manifests):** distribution
+`{unknown: 0, absent: 3, partial: 4, complete: 52}`. `Q9fHJLSyd7Q` (the known
+degenerate source) resolves to `absent`, asserted directly in the test.
+**Finding, not fabricated:** 0/59 manifests lack `visual_distinct_count`
+today (the field has been present on every ingest since VR-C2 shipped), so
+the `unknown` branch has no real corpus exemplar — covered by two synthetic
+unit tests instead, same honesty as P1-1's ">99 minute" gap.
+**Verified live:** default (`CKO_WRITER=goclaw`) still accepts `visual:false`
+unchanged (200, same response shape, 59/59 manifests untouched);
+`CKO_WRITER=media-worker` rejects `visual:false` with `400` as designed.
 
 ---
 

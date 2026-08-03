@@ -1047,6 +1047,36 @@ def _distinct_visual_count(texts: list[str]) -> int:
     return n
 
 
+def visual_status_for(manifest: dict) -> str:
+    """P1-4 (NITRO-CKO-BACKLOG.md, I-NC3, §6.7, AC-4). The fixed threshold
+    table, used exactly as given -- not merged, not simplified, not derived
+    from the `visual_pass` boolean (which is affirmatively misleading: a
+    source can have visual_pass=true with a single "Thank You" caption).
+    Row order is the table's own precedence, first match wins:
+
+        visual_distinct_count absent from manifest      -> unknown
+        frames_with_content == 0                         -> absent
+        visual_distinct_count <= 1                        -> absent
+        frames_with_content >= 5 and distinct_count >= 3   -> complete
+        otherwise                                          -> partial
+
+    `unknown` must never be reported as `complete` (F-17) -- the first
+    branch below guarantees that structurally: everything after it assumes
+    the count exists."""
+    if "visual_distinct_count" not in manifest:
+        return "unknown"
+    visual = manifest.get("visual") or {}
+    frames_with_content = visual.get("frames_with_content") or 0
+    distinct_count = manifest["visual_distinct_count"]
+    if frames_with_content == 0:
+        return "absent"
+    if distinct_count <= 1:
+        return "absent"
+    if frames_with_content >= 5 and distinct_count >= 3:
+        return "complete"
+    return "partial"
+
+
 def _render_entry(vid, wtype, kind, idx, title, channel, url, upload_date,
                    ingested, source, tags_json, summary, body) -> str:
     """P1-1 port of write_chunk()'s frontmatter+body emission, byte-for-byte:
@@ -1405,6 +1435,17 @@ def ingest():
     want_visual = bool(body.get("visual", False))
     if not url:
         return jsonify(error="missing url"), 400
+
+    # P1-4 (I-NC2): a CKO ingest without a visual pass is a product defect,
+    # not a variant -- rejected, not silently accepted. Only enforced when
+    # this request actually IS a CKO ingest (CKO_WRITER=media-worker); under
+    # the default, /ingest writes no CKO either way (F-1's old behavior,
+    # unchanged), so nothing here is "a CKO source" to enforce the contract
+    # against, and goclaw's own callers already always send visual:true
+    # (INGEST_VISUAL=1) regardless.
+    if CKO_WRITER == "media-worker" and not want_visual:
+        return jsonify(error="a CKO ingest without a visual pass is "
+                       "rejected (I-NC2)"), 400
 
     if CKO_WRITER == "media-worker":
         # P1-2: resolve source_id via the fast metadata-only call, then queue
