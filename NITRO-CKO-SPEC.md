@@ -800,7 +800,8 @@ purpose is attributable evidence (I-CKO8).
 
 ### ADR-6 — One origin, and the desktop app is a decision, not a detail
 
-**Status:** Accepted, with one item escalated to §10.
+**Status:** Accepted. The escalated item (§10, Q-2) resolved 2026-08-03:
+hosted-only — Electron, Tauri, and the Node server all removed (P0.5).
 **Context.** **[V]** NitroAI ships as an Electron app (`main:
 electron/main.mjs`, electron-builder, a Tauri target, and its own Node server
 with a yt-dlp bridge). It is AGPL-3.0-or-later. The plan describes it as a
@@ -1532,7 +1533,7 @@ Everything else in this document is decided. These are not.
 | Q | Question | Blocks | Recommendation |
 |---|---|---|---|
 | **Q-1** | **I-NC21's conflict rule** — agreement tier beats recency. | P4 | **Sign as written.** It is the one invariant derived from principle rather than from this system, which is why it was flagged. v2.0 adds the two clauses that make it *total* (within-tier ties by `created`; tier evaluated before span length in the overlay), which was the real gap — the original rule was underspecified, not wrong. Reversing it changes no other invariant. |
-| **Q-2** | **NitroAI packaging** — hosted-only, or desktop app against a remote origin? | **P0**, and AC-1's meaning | Not recoverable from the documents; **[V]** the repo ships Electron, Tauri and a Node server, so this is a live product decision. Hosted-only is simpler and matches the one-origin architecture; desktop retains the local-first property that ADR-4 already erodes. Whichever is chosen, AC-1 must be evaluated in it. |
+| **Q-2** | ~~NitroAI packaging — hosted-only, or desktop app against a remote origin?~~ **RESOLVED 2026-08-03.** | **P0**, and AC-1's meaning | **Hosted-only.** Operator decision: no desktop app. Per ADR-6's own framing, this drops Electron, Tauri, *and* the Node server (`server/httpServer.mjs`, `standalone.mjs`, `ytdlp.mjs`) together — none of the three are an established gemma-openclaw dependency; all three exist only because P0.5's full transfer copied NitroAI's whole tree in. The Node server's one live function, YouTube-URL ingestion via its own yt-dlp bridge, is redundant with media-worker's own CKO ingest pipeline and was always going to be replaced by it once P2/P3 wires KnowledgeOS's generation to `/digest` — removing it now doesn't erode anything gemma-openclaw depends on today. AC-1 is evaluated from a browser tab from here on. |
 | **Q-3** | **Cloud engine providers** — retained, or removed with `lib/engine`? | P6 | **Retain for now** (ADR-7). Removing them is a product decision that should be taken on its own merits, not absorbed into a refactor that happens to touch the directory. |
 | **Q-4** | **Does `artifacts.db` ship before or after the parallel-run window?** | P4 | It is the program's first irreversible step (ADR-4). Recommendation: ship it **after** P3 has demonstrated note quality, so a rollback to the local store is still a rollback of an unproven feature rather than of the user's whole library. |
 
