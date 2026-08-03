@@ -7,6 +7,8 @@ gochat_frame_current_situation.png
 *.md
 !README.md
 !goclaw/workspace-default/IDENTITY.md
+!NITRO-CKO-SPEC.md
+!NITRO-CKO-BACKLOG.md
 eval/runs/
 eval/groundtruth/
 eval/prompts/
