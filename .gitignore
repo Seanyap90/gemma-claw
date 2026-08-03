@@ -9,6 +9,11 @@ gochat_frame_current_situation.png
 !goclaw/workspace-default/IDENTITY.md
 !NITRO-CKO-SPEC.md
 !NITRO-CKO-BACKLOG.md
+# Vendored/transferred source trees are faithful copies of someone else's
+# project, not this project's working notes -- their markdown (docs, test
+# fixtures) is source, and the blanket rule above must not eat it silently.
+!goclaw/vendor/**/*.md
+!frontend/**/*.md
 eval/runs/
 eval/groundtruth/
 eval/prompts/
