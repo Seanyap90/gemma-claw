@@ -1206,6 +1206,37 @@ def _acquire_transcript_and_visual(url, workdir, want_visual, source_id):
     return transcript, source, visual
 
 
+# P1-3 (NITRO-CKO-BACKLOG.md, I-NC1, I-NC24, I-NC39): idempotency and the
+# source_id charter. Only exercised when CKO_WRITER=media-worker, for the
+# same reason as P1-2 -- the default (goclaw) path assigns/validates nothing,
+# exactly as today (F-2's defect is unchanged there by design). Existing
+# source_ids in the corpus are NEVER retroactively charter-checked: the
+# charter applies at assignment of a NEW id, not to the 59 already-ingested
+# sources (do-not-modify boundary).
+SOURCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+
+
+def _existing_source_ids():
+    suffix = "-manifest.json"
+    return {os.path.basename(p)[:-len(suffix)]
+            for p in glob.glob(f"{ENTRIES}/*{suffix}")}
+
+
+def _validate_source_id_charter(source_id, existing_ids):
+    """Returns an error string, or None if source_id may be newly assigned.
+    Only called for a source_id with no existing manifest (a genuinely new
+    id) -- re-ingesting the SAME id is idempotency, not a charter question."""
+    if not SOURCE_ID_RE.match(source_id or ""):
+        return (f"source_id {source_id!r} does not match "
+                f"^[A-Za-z0-9_-]{{6,64}}$")
+    for existing in existing_ids:
+        if existing.startswith(source_id) or source_id.startswith(existing):
+            return (f"source_id {source_id!r} is a prefix of, or prefixed "
+                    f"by, existing source_id {existing!r} -- rejected "
+                    f"(stale-chunk cleanup globs on the id, I-NC39)")
+    return None
+
+
 # P1-2 (NITRO-CKO-BACKLOG.md, ADR-2, I-NC25): job resource for async ingest.
 # Only exercised when CKO_WRITER=media-worker -- ADR-1's own words are that
 # THIS is what makes /ingest "the complete ingestion transaction" (acquire ->
@@ -1247,11 +1278,11 @@ def _read_job(job_id):
         return json.load(fh)
 
 
-def _new_job(source_id, url, want_visual):
+def _new_job(source_id, url, want_visual, state="queued"):
     now = _now_iso()
     record = {
         "job_id": uuid.uuid4().hex,
-        "state": "queued",  # queued|running|succeeded|failed|already_ingested (I-NC25, §6.1.3)
+        "state": state,  # queued|running|succeeded|failed|already_ingested (I-NC25, §6.1.3)
         "source_id": source_id,
         "url": url,
         "want_visual": want_visual,
@@ -1380,11 +1411,29 @@ def ingest():
         # the long work (transcript/visual/enrich/write/project) and return
         # immediately (ADR-2) -- no product request may depend on an HTTP
         # connection outliving a model pass.
+        force = bool(body.get("force", False))
         try:
             meta = fetch_metadata(url)
         except Exception as exc:  # noqa: BLE001
             return jsonify(error=str(exc)), 502
-        job = _new_job(meta.get("video_id"), url, want_visual)
+        source_id = meta.get("video_id")
+
+        # P1-3 (I-NC1, I-NC24): idempotency and the source_id charter. Checked
+        # here, before a spool dir or the model server exist for this
+        # request, so an already-ingested source truly does no acquisition,
+        # transcription or visual pass (AC-3) -- not just an equivalent
+        # response.
+        existing_ids = _existing_source_ids()
+        if source_id in existing_ids and not force:
+            job = _new_job(source_id, url, want_visual, state="already_ingested")
+            return jsonify(job_id=job["job_id"], source_id=job["source_id"],
+                           state=job["state"]), 202
+        if source_id not in existing_ids:
+            charter_error = _validate_source_id_charter(source_id, existing_ids)
+            if charter_error:
+                return jsonify(error=charter_error), 400
+
+        job = _new_job(source_id, url, want_visual)
         try:
             _job_queue.put_nowait((job["job_id"], meta, url, want_visual))
         except queue.Full:

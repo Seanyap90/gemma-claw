@@ -323,6 +323,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-0 | `a9b944f` | Serialization-parity spike: 5/5 byte-identical vs live `goclaw` jq 1.7.1; settings pinned |
 | P1-0b + P1-1 | `7d92899` | CKO write path ported into media-worker behind `CKO_WRITER` (default `goclaw`, unchanged); AC-23 3/3 PASS via isolated differential; corpus has no >99-min source (finding, not fixed) |
 | P1-2 | `766a0df` | Async job model, gated on `CKO_WRITER=media-worker`; AC-28 verified live (3 concurrent ingests, reinspect-busy, restart-survival); default `goclaw` reverified unchanged |
+| P1-3 | *(pending commit)* | Idempotency + `source_id` charter, gated on `CKO_WRITER=media-worker`; AC-3 verified live (already_ingested short-circuit, force re-run, real prefix-collision rejection against corpus data) |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -336,7 +337,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-0 | **Done — `eval/oracle/spike_serialization_parity.py`** | 5/5 parity, 2026-08-04 |
 | P1-0b + P1-1 | **Done** — `CKO_WRITER` flag + write-path port, AC-23 3/3 PASS | `CKO_WRITER` stays at default `goclaw` pending an explicit decision to flip it |
 | P1-2 | **Done** — async job model, AC-28 verified live | Piggybacks on `CKO_WRITER`; no new flag |
-| P1-3–P1-14, P2–P9 | **Not started** | P1-3 (idempotency + `source_id` charter) is the natural next task |
+| P1-3 | **Done** — idempotency + `source_id` charter, AC-3 verified live | Same gating pattern; goclaw default untouched |
+| P1-4–P1-14, P2–P9 | **Not started** | P1-4 (visual contract + `visual_status`) is the natural next task |
 
 ### Open spec questions
 
@@ -622,7 +624,7 @@ transiently, then reverted to default):
 
 ---
 
-### P1-3 — Idempotency and the `source_id` charter
+### P1-3 — Idempotency and the `source_id` charter **[DONE — `MW/server.py`]**
 
 | | |
 |---|---|
@@ -634,6 +636,40 @@ transiently, then reverted to default):
 | **Do-not-modify** | Existing `source_id` values for the 59 ingested sources — the charter applies at assignment, and must not retroactively invalidate the corpus. The `(source_id, content_type, chunk_index)` chunk key. |
 | **Acceptance test** | AC-3: ingest the same URL twice; the second performs no acquisition, transcription or visual pass — asserted by absence of the work (no spool directory created, no model server spawned), not by response equality. `force: true` does re-run. An id that is a prefix of an existing id is rejected at assignment. |
 | **Spec refs** | I-NC1, I-NC24, §6.1.1, §6.1.2, AC-3 |
+
+**Same gating pattern as P1-2:** only exercised when `CKO_WRITER=media-worker`.
+The default `goclaw` path assigns and validates nothing, exactly as today
+(F-2's defect is left exactly where it was for that path, by design — goclaw
+itself does no idempotency check either).
+
+**Result (2026-08-03).** `SOURCE_ID_RE` (`^[A-Za-z0-9_-]{6,64}$`),
+`_existing_source_ids()` (derived from `*-manifest.json` filenames — cheaper
+and more direct than parsing chunk filenames), `_validate_source_id_charter()`
+(pattern + bidirectional prefix check, existing ids never retroactively
+checked). Wired into `/ingest`: an exact source_id match with no `force`
+short-circuits to a terminal `already_ingested` job record, created and
+returned **before** any spool directory or model server touches the request.
+9 new unit tests (charter pattern/prefix cases, `_existing_source_ids`
+derivation) — 53/53 total pass.
+
+**AC-3, verified on the live stack:**
+- Re-ingesting `Q9fHJLSyd7Q` (already in the corpus) with `force` absent
+  returned `{"state":"already_ingested", ...}` in ~1s, with the `/spool`
+  directory listing byte-identical before and after (diffed).
+- The same call with `force:true` returned `state:"queued"`, transitioned
+  through `running`/`transcript`/`enrichment`, and reached `succeeded` --
+  confirming `force` is the only re-extraction path.
+- Charter tested against **real corpus data**, not synthetic fixtures: taking
+  an actual existing id (`2NzYX8_lX_0`) and truncating it to `2NzYX8`
+  correctly rejects with the documented prefix-collision message; an
+  unrelated new id, a too-short id, and an id with invalid characters were
+  each checked against the live `_existing_source_ids()` set with the
+  expected accept/reject outcome. (A real HTTP-level collision test isn't
+  constructible — video_id is assigned by YouTube, not chosen by the
+  caller -- so this exercises the charter function directly against genuine
+  corpus state, which is what actually matters.)
+- Default (`CKO_WRITER=goclaw`) reverified byte-identical before and after:
+  same response keys, 59/59 manifests unchanged.
 
 ---
 

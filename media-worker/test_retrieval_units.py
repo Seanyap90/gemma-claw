@@ -325,5 +325,56 @@ class JobStorageTests(unittest.TestCase):
         self.assertEqual(reloaded["job_id"], job["job_id"])
 
 
+class SourceIdCharterTests(unittest.TestCase):
+    """P1-3: _validate_source_id_charter must enforce I-NC39's pattern and
+    bidirectional prefix-collision rule, and only for genuinely NEW ids."""
+
+    def test_valid_new_id_no_collision(self):
+        self.assertIsNone(server._validate_source_id_charter("abc123XYZ", set()))
+
+    def test_too_short_rejected(self):
+        self.assertIsNotNone(server._validate_source_id_charter("ab", set()))
+
+    def test_invalid_characters_rejected(self):
+        self.assertIsNotNone(
+            server._validate_source_id_charter("abc 123!", {"abc123"}))
+
+    def test_exceeds_max_length_rejected(self):
+        self.assertIsNotNone(
+            server._validate_source_id_charter("a" * 65, set()))
+
+    def test_64_chars_is_allowed(self):
+        self.assertIsNone(
+            server._validate_source_id_charter("a" * 64, set()))
+
+    def test_new_id_is_prefix_of_existing_rejected(self):
+        # "abc123" is a strict prefix of the existing "abc123extra".
+        self.assertIsNotNone(
+            server._validate_source_id_charter("abc123", {"abc123extra"}))
+
+    def test_existing_is_prefix_of_new_id_rejected(self):
+        self.assertIsNotNone(
+            server._validate_source_id_charter("abc123extra", {"abc123"}))
+
+    def test_unrelated_existing_ids_do_not_collide(self):
+        self.assertIsNone(
+            server._validate_source_id_charter("xyz789", {"abc123", "def456"}))
+
+
+class ExistingSourceIdsTests(unittest.TestCase):
+    def test_derives_ids_from_manifest_filenames(self):
+        scratch = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
+        orig_entries = server.ENTRIES
+        server.ENTRIES = scratch
+        try:
+            open(f"{scratch}/abc123-manifest.json", "w").close()
+            open(f"{scratch}/xyz789-manifest.json", "w").close()
+            open(f"{scratch}/abc123-001.md", "w").close()  # not a manifest
+            self.assertEqual(server._existing_source_ids(), {"abc123", "xyz789"})
+        finally:
+            server.ENTRIES = orig_entries
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
