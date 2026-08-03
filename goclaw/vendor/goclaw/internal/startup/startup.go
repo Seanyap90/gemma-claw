@@ -225,6 +225,9 @@ func StartGateway(configPath, version string, opts ...Options) (*Result, error) 
 		if err := memMgr.Load(); err != nil {
 			slog.Warn("failed to load memory", "error", err)
 		}
+		if err := memMgr.StartWatch(); err != nil {
+			slog.Warn("failed to start memory watcher", "error", err)
+		}
 	}
 
 	// Init Cortex knowledge graph

@@ -12,7 +12,11 @@ import (
 	"time"
 )
 
-const defaultBashTimeout = 120 * time.Second
+// Raised from the upstream 120s: this deployment's only allowlisted command is
+// a video-transcription wrapper whose Whisper-on-CPU fallback can run for
+// several minutes. A tight timeout would orphan the tool_use (no tool_result)
+// and corrupt the session. The model can still pass a smaller per-call timeout.
+const defaultBashTimeout = 3600 * time.Second
 
 // ExecPolicy controls which commands the bash tool is allowed to execute.
 type ExecPolicy struct {
