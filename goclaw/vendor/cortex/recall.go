@@ -1,0 +1,504 @@
+package cortex
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// augmentForEmbedding prepends a memory's linked-entity context to its
+// content for the purpose of embedding only (fact-augmented keys, à la
+// Anthropic Contextual Retrieval). The stored content, FTS index, and
+// query-side embedding are unaffected — this text is passed solely to the
+// embedder at ingest, so a semantically-thin memory ("ships in April")
+// becomes findable by the entities it concerns. Names are sorted for a
+// deterministic key; blank names are dropped; with no names the content is
+// returned unchanged.
+func augmentForEmbedding(content string, entityNames []string) string {
+	names := make([]string, 0, len(entityNames))
+	for _, n := range entityNames {
+		if strings.TrimSpace(n) != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return content
+	}
+	sort.Strings(names)
+	return "Entities: " + strings.Join(names, ", ") + ". " + content
+}
+
+// RecallWithStrength runs Recall and adds an aggregate strength score plus
+// an abstention hint. Use this when the caller (e.g. an agent) needs to
+// decide whether the knowledge graph actually knows the answer.
+func (c *Cortex) RecallWithStrength(ctx context.Context, query string, opts ...RecallOption) (RecallResult, error) {
+	results, err := c.Recall(ctx, query, opts...)
+	if err != nil {
+		return RecallResult{}, err
+	}
+	out := RecallResult{Results: results}
+	if len(results) == 0 {
+		out.Abstain = true // Strength stays 0
+		return out, nil
+	}
+	// Preferred path: an embedder gives an absolute cosine relevance signal,
+	// which actually discriminates relevant from irrelevant top hits (the RRF
+	// top score is ~constant and cannot). On any embed failure we log and fall
+	// through to the RRF fallback so a dead embedder degrades, never errors.
+	if c.cfg.embedder != nil {
+		if s, ok := c.cosineStrength(ctx, query, results); ok {
+			out.Strength = s
+			out.Abstain = s < AbstainRelevanceThreshold
+			return out, nil
+		}
+	}
+	// Fallback (no embedder, or embed failed): confidence-weighted RRF top score.
+	out.Strength = results[0].Score
+	out.Abstain = out.Strength < AbstainThreshold
+	return out, nil
+}
+
+// cosineStrength computes the abstention strength as the max cosine similarity
+// between the query and the top results' content. It embeds the query plus the
+// top AbstainTopK contents in a single batched call. Max (not mean): one strong
+// hit should defeat abstention even when other returned results are weak.
+// Returns (maxCos, true) on success, or (0, false) after logging on any embed
+// error or short vector slice — the caller then falls back to the RRF signal.
+func (c *Cortex) cosineStrength(ctx context.Context, query string, results []Result) (float64, bool) {
+	n := len(results)
+	if n > AbstainTopK {
+		n = AbstainTopK
+	}
+	contents := make([]string, n)
+	for i := 0; i < n; i++ {
+		contents[i] = results[i].Content
+	}
+
+	vecs, err := c.cfg.embedder.Embed(ctx, append([]string{query}, contents...))
+	if err != nil {
+		c.logf("cortex: abstention cosine embed failed: %v", err)
+		return 0, false
+	}
+	if len(vecs) < 1+n {
+		c.logf("cortex: abstention cosine embed returned %d vectors, want %d", len(vecs), 1+n)
+		return 0, false
+	}
+
+	queryVec := vecs[0]
+	var maxCos float64
+	for i := 0; i < n; i++ {
+		if cos := float64(cosineSimilarity(queryVec, vecs[i+1])); cos > maxCos {
+			maxCos = cos
+		}
+	}
+	return maxCos, true
+}
+
+// Recall searches the knowledge graph using multiple retrieval strategies,
+// merges the results via reciprocal rank fusion, and returns a unified
+// ranked list of Result items.
+func (c *Cortex) Recall(ctx context.Context, query string, opts ...RecallOption) ([]Result, error) {
+	// Rerank defaults OFF: benchmarking on a real graph showed MMR diversity
+	// reranking costs ~20pts of mid-rank recall (R@3/R@5) on fact-recall
+	// queries, because corroborating memories about the same entity are
+	// *similar* and MMR's diversity penalty wrongly demotes them as redundant.
+	// Diversity is the wrong objective for "find the specific fact". Opt in via
+	// WithRerank(true) for browse/explore use cases that want spread.
+	cfg := &recallConfig{limit: 20, rerank: false}
+	for _, o := range opts {
+		o(cfg)
+	}
+
+	// Resolve the temporal mode once; it governs the memory read paths.
+	mode := temporalMode{includeInvalid: cfg.includeInvalid, asOf: cfg.asOf}
+
+	// Decompose the query into sub-queries.
+	subQueries := c.decomposeQuery(ctx, query)
+
+	// Time-aware query expansion (3.2): if the decomposition carries a
+	// temporal_filter, derive a recall-global event-time window from its
+	// parsed from/to and narrow the memory read paths by it. Absent or
+	// unparseable bounds degrade to no narrowing.
+	for _, sq := range subQueries {
+		if sq.Type != "temporal_filter" {
+			continue
+		}
+		if fromStr, ok := sq.Params["from"].(string); ok {
+			mode.rangeFrom = ParseEventTime(fromStr)
+		}
+		if toStr, ok := sq.Params["to"].(string); ok {
+			mode.rangeTo = ParseEventTime(toStr)
+		}
+	}
+
+	// Execute sub-queries in parallel, collecting ranked lists and results.
+	var (
+		mu        sync.Mutex
+		lists     [][]rankedItem
+		resultMap = make(map[string]Result) // keyed by prefixed ID
+	)
+
+	var wg sync.WaitGroup
+	for _, sq := range subQueries {
+		sq := sq // capture
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			items, results := c.executeSubQuery(ctx, sq, cfg.limit, mode)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(items) > 0 {
+				lists = append(lists, items)
+			}
+			for k, v := range results {
+				resultMap[k] = v
+			}
+		}()
+	}
+	wg.Wait()
+
+	if len(lists) == 0 {
+		return []Result{}, nil
+	}
+
+	// Merge via reciprocal rank fusion.
+	merged := rrfMerge(lists, 60)
+
+	// Confidence-weight the fusion score: a result's rank score is its RRF
+	// score scaled by how certain we are about it. Confidence is in [0,1];
+	// coerced at ingest so unset == 1.0 (no penalty). A genuine 0.0 is the
+	// least-trustworthy state and is preserved (not rescued), so it ranks
+	// last. A defensive negative (only reachable via direct struct misuse) is
+	// floored to 0.
+	weightedScore := func(rawScore, conf float64) float64 {
+		if conf < 0 {
+			conf = 0
+		}
+		return rawScore * conf
+	}
+
+	final := make([]Result, 0, len(merged))
+
+	// MMR diversity rerank (3.4): when enabled (default), an embedder is
+	// configured, AND results came from more than one retrieval mode, reorder
+	// the candidate set so near-duplicate results don't crowd out diverse ones.
+	// This is a refinement over the prefixed merged keys (which carry
+	// per-result vectors) — it reorders membership, never adds or drops
+	// members; the limit cap below is the only reducer.
+	//
+	// The len(lists) > 1 gate matters: MMR's diversity penalty demotes
+	// relevant-but-similar results, which is only worth it when there is an
+	// independent retrieval signal (e.g. vector alongside keyword) to justify
+	// the trade. With a single retrieval list — the only signal — reranking for
+	// diversity measurably hurts mid-rank recall (benchmark: R@3/R@5 dropped
+	// ~15-20pts on FTS-only) and rescues nothing, so we keep the fusion order.
+	// This also makes a dead vector path (e.g. embedder over quota → empty
+	// list) degrade cleanly to keyword order rather than a worse reranked one.
+	if cfg.rerank && c.cfg.embedder != nil && len(lists) > 1 && len(merged) > 1 {
+		cands := make([]mmrCandidate, 0, len(merged))
+		for _, item := range merged {
+			r, ok := resultMap[item.id]
+			if !ok {
+				continue
+			}
+			cands = append(cands, mmrCandidate{
+				id:    item.id, // prefixed key (mem:/chunk:/entity:)
+				score: weightedScore(item.score, r.Confidence),
+				vec:   c.vectorForKey(ctx, item.id),
+			})
+		}
+		// limit == len(cands) → MMR reorders every candidate, drops none.
+		order := mmrRerank(cands, RerankLambda, len(cands))
+		for _, key := range order {
+			r := resultMap[key]
+			r.Score = weightedScore(rrfScore(merged, key), r.Confidence)
+			final = append(final, r)
+		}
+		// MMR defines the order; skip the plain confidence-weighted sort.
+	} else {
+		// Build final results from merged ranked items in fusion order, then
+		// re-sort by the confidence-weighted score (rrfMerge sorted by raw
+		// score).
+		for _, item := range merged {
+			if r, ok := resultMap[item.id]; ok {
+				r.Score = weightedScore(item.score, r.Confidence)
+				final = append(final, r)
+			}
+		}
+		sort.SliceStable(final, func(i, j int) bool {
+			return final[i].Score > final[j].Score
+		})
+	}
+
+	// Apply min-confidence filter (post-RRF, pre-limit).
+	if cfg.minConfidence > 0 {
+		filtered := final[:0]
+		for _, r := range final {
+			if r.Confidence >= cfg.minConfidence {
+				filtered = append(filtered, r)
+			}
+		}
+		final = filtered
+	}
+
+	// Apply limit.
+	if len(final) > cfg.limit {
+		final = final[:cfg.limit]
+	}
+
+	return final, nil
+}
+
+// vectorForKey loads the stored embedding for a prefixed merged key so the
+// MMR reranker can compare results by similarity. Memory and chunk results
+// have vectors written at ingest (looked up by ref type); entities have no
+// embedding, so they contribute a nil vector and rank on relevance alone.
+func (c *Cortex) vectorForKey(ctx context.Context, key string) []float32 {
+	prefix, id, ok := strings.Cut(key, ":")
+	if !ok {
+		return nil
+	}
+	switch prefix {
+	case "mem":
+		return c.embeddingByRef(ctx, id, "memory")
+	case "chunk":
+		return c.embeddingByRef(ctx, id, "chunk")
+	default: // "entity" (no embedding) or unknown
+		return nil
+	}
+}
+
+// rrfScore returns the raw fusion score for a prefixed key from the merged
+// list, or 0 if absent. Used to recover the score after MMR reorders by key.
+func rrfScore(merged []rankedItem, key string) float64 {
+	for _, item := range merged {
+		if item.id == key {
+			return item.score
+		}
+	}
+	return 0
+}
+
+// decomposeQuery uses the LLM to break a query into sub-queries.
+// Falls back to keyword_search + memory_lookup if no LLM is configured
+// or if decomposition returns no results.
+func (c *Cortex) decomposeQuery(ctx context.Context, query string) []StructuredQuery {
+	if c.cfg.llm != nil {
+		sqs, err := c.cfg.llm.Decompose(ctx, query)
+		if err == nil && len(sqs) > 0 {
+			return sqs
+		}
+	}
+
+	// Fallback: keyword search + memory lookup with the raw query.
+	return []StructuredQuery{
+		{Type: "keyword_search", Params: map[string]any{"query": query}},
+		{Type: "memory_lookup", Params: map[string]any{"query": query}},
+		{Type: "memory_vector", Params: map[string]any{"query": query}},
+		{Type: "vector_search", Params: map[string]any{"query": query}},
+	}
+}
+
+// executeSubQuery runs a single sub-query and returns ranked items plus
+// a map of prefixed-ID to Result for later lookup.
+func (c *Cortex) executeSubQuery(ctx context.Context, sq StructuredQuery, limit int, mode temporalMode) ([]rankedItem, map[string]Result) {
+	query, _ := sq.Params["query"].(string)
+	if query == "" {
+		return nil, nil
+	}
+
+	switch sq.Type {
+	case "memory_lookup":
+		return c.recallMemories(ctx, query, limit, mode)
+	case "temporal_filter":
+		return c.recallMemories(ctx, query, limit, mode)
+	case "memory_vector":
+		return c.recallMemoryVector(ctx, query, limit, mode)
+	case "keyword_search":
+		return c.recallKeyword(ctx, query, limit)
+	case "vector_search":
+		return c.recallVector(ctx, query, limit)
+	case "graph_traverse":
+		return c.recallGraph(ctx, query, limit)
+	default:
+		return nil, nil
+	}
+}
+
+func (c *Cortex) recallMemories(ctx context.Context, query string, limit int, mode temporalMode) ([]rankedItem, map[string]Result) {
+	mems, err := c.searchMemoriesMode(ctx, query, limit, mode)
+	if err != nil || len(mems) == 0 {
+		return nil, nil
+	}
+
+	items := make([]rankedItem, len(mems))
+	results := make(map[string]Result, len(mems))
+	for i, m := range mems {
+		key := "mem:" + m.ID
+		items[i] = rankedItem{id: key, rank: i}
+		res := Result{
+			Type:       "memory",
+			Content:    m.Content,
+			Confidence: m.Confidence,
+			EntityIDs:  m.EntityIDs,
+			Source:     m.Source,
+			Speaker:    m.Speaker,
+		}
+		if excerpt := c.firstChunkBySource(ctx, m.Source); excerpt != "" {
+			res.Metadata = map[string]any{"source_excerpt": excerpt}
+		}
+		results[key] = res
+	}
+	return items, results
+}
+
+// logf emits a diagnostic via the configured logger, or no-ops when none is
+// set. Used to surface best-effort failures (e.g. embedder errors) that recall
+// otherwise swallows, so a dead embedding endpoint doesn't masquerade as
+// "no results".
+func (c *Cortex) logf(format string, args ...any) {
+	if c.cfg.logf != nil {
+		c.cfg.logf(format, args...)
+	}
+}
+
+func (c *Cortex) recallMemoryVector(ctx context.Context, query string, limit int, mode temporalMode) ([]rankedItem, map[string]Result) {
+	if c.cfg.embedder == nil {
+		return nil, nil
+	}
+	mems, err := c.searchMemoryVectorMode(ctx, query, limit, mode)
+	if err != nil {
+		c.logf("cortex: recall memory_vector embed/search failed: %v", err)
+		return nil, nil
+	}
+	if len(mems) == 0 {
+		return nil, nil
+	}
+
+	items := make([]rankedItem, len(mems))
+	results := make(map[string]Result, len(mems))
+	for i, m := range mems {
+		key := "mem:" + m.ID
+		items[i] = rankedItem{id: key, rank: i}
+		res := Result{
+			Type:       "memory",
+			Content:    m.Content,
+			Confidence: m.Confidence,
+			EntityIDs:  m.EntityIDs,
+			Source:     m.Source,
+			Speaker:    m.Speaker,
+		}
+		if excerpt := c.firstChunkBySource(ctx, m.Source); excerpt != "" {
+			res.Metadata = map[string]any{"source_excerpt": excerpt}
+		}
+		results[key] = res
+	}
+	return items, results
+}
+
+func (c *Cortex) recallKeyword(ctx context.Context, query string, limit int) ([]rankedItem, map[string]Result) {
+	chunks, err := c.SearchKeyword(ctx, query, limit)
+	if err != nil || len(chunks) == 0 {
+		return nil, nil
+	}
+
+	items := make([]rankedItem, len(chunks))
+	results := make(map[string]Result, len(chunks))
+	for i, ch := range chunks {
+		key := "chunk:" + ch.ID
+		items[i] = rankedItem{id: key, rank: i}
+		conf := 1.0
+		if ch.EntityID != "" {
+			if e, err := c.GetEntity(ctx, ch.EntityID); err == nil {
+				conf = e.Confidence
+			}
+		}
+		results[key] = Result{
+			Type:       "chunk",
+			Content:    ch.Content,
+			Confidence: conf,
+			Metadata:   ch.Metadata,
+		}
+	}
+	return items, results
+}
+
+func (c *Cortex) recallVector(ctx context.Context, query string, limit int) ([]rankedItem, map[string]Result) {
+	if c.cfg.embedder == nil {
+		return nil, nil
+	}
+
+	chunks, err := c.SearchVector(ctx, query, limit)
+	if err != nil {
+		c.logf("cortex: recall vector_search embed/search failed: %v", err)
+		return nil, nil
+	}
+	if len(chunks) == 0 {
+		return nil, nil
+	}
+
+	items := make([]rankedItem, len(chunks))
+	results := make(map[string]Result, len(chunks))
+	for i, ch := range chunks {
+		key := "chunk:" + ch.ID
+		items[i] = rankedItem{id: key, rank: i}
+		conf := 1.0
+		if ch.EntityID != "" {
+			if e, err := c.GetEntity(ctx, ch.EntityID); err == nil {
+				conf = e.Confidence
+			}
+		}
+		results[key] = Result{
+			Type:       "chunk",
+			Content:    ch.Content,
+			Confidence: conf,
+			Metadata:   ch.Metadata,
+		}
+	}
+	return items, results
+}
+
+func (c *Cortex) recallGraph(ctx context.Context, query string, limit int) ([]rankedItem, map[string]Result) {
+	// Find entities matching the query by name.
+	entities, err := c.FindEntities(ctx, EntityFilter{NameLike: "%" + query + "%"})
+	if err != nil || len(entities) == 0 {
+		return nil, nil
+	}
+
+	// Traverse from the first matching entity.
+	graph, err := c.Traverse(ctx, entities[0].ID, WithDepth(1))
+	if err != nil || graph == nil {
+		return nil, nil
+	}
+
+	items := make([]rankedItem, 0, len(graph.Entities))
+	results := make(map[string]Result, len(graph.Entities))
+	for i, e := range graph.Entities {
+		key := "entity:" + e.ID
+		items = append(items, rankedItem{id: key, rank: i})
+
+		// Build a content summary for the entity.
+		content := fmt.Sprintf("%s (%s)", e.Name, e.Type)
+		// Include relationship info.
+		var relParts []string
+		for _, r := range graph.Relationships {
+			if r.SourceID == e.ID || r.TargetID == e.ID {
+				relParts = append(relParts, r.Type)
+			}
+		}
+		if len(relParts) > 0 {
+			content += " [" + strings.Join(relParts, ", ") + "]"
+		}
+
+		results[key] = Result{
+			Type:       "entity",
+			Content:    content,
+			Confidence: e.Confidence,
+			EntityIDs:  []string{e.ID},
+			Source:     e.Source,
+		}
+	}
+	return items, results
+}

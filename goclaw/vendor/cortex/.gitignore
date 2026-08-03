@@ -1,0 +1,25 @@
+# Binaries
+/cortex
+/cortex-mcp
+/cortex-http
+bin/
+
+# Database
+*.db
+
+# Coverage
+coverage.out
+coverage.html
+
+# OS
+.DS_Store
+
+# Environment / secrets
+.env
+
+# Internal docs and specs
+/docs
+/openspec
+
+# Exported vault (regenerable via: cortex export --vault ./vault)
+/vault
