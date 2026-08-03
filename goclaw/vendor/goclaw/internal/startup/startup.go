@@ -472,6 +472,7 @@ func StartGateway(configPath, version string, opts ...Options) (*Result, error) 
 			slog.Info("config updated via settings page")
 		}),
 		LogBuffer:      logBuf,
+		AllowedOrigins: cfg.Gateway.AllowedOrigins,
 	})
 
 	cleanup := func() {

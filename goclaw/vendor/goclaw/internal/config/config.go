@@ -40,6 +40,7 @@ type GatewayConfig struct {
 	Port   int        `json:"port"`
 	Auth   AuthConfig `json:"auth"`
 	Reload ReloadConfig `json:"reload"`
+	AllowedOrigins []string `json:"allowedOrigins"`
 }
 
 type AuthConfig struct {
