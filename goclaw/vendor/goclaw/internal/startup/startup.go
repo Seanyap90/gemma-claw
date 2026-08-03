@@ -473,6 +473,7 @@ func StartGateway(configPath, version string, opts ...Options) (*Result, error) 
 		}),
 		LogBuffer:      logBuf,
 		AllowedOrigins: cfg.Gateway.AllowedOrigins,
+		FramesDir:      filepath.Join(dataDir, "memory", "frames"),
 	})
 
 	cleanup := func() {

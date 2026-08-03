@@ -6,6 +6,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -22,6 +25,7 @@ type ServerOptions struct {
 	JobsHandler    http.HandlerFunc // optional /jobs handler
 	Settings       *SettingsHandlers // optional /settings handlers
 	LogBuffer      *LogBuffer       // optional log buffer for /logs
+	FramesDir      string           // optional root dir for read-only GET /frames/* (visual intelligence)
 }
 
 // Server is the GoClaw gateway HTTP + WebSocket server.
@@ -99,12 +103,50 @@ func (s *Server) routes() {
 		s.router.Get("/logs", NewLogsHandler(s.opts.LogBuffer))
 		s.router.Get("/logs/stream", NewLogsStreamHandler(s.opts.LogBuffer))
 	}
+
+	if s.opts.FramesDir != "" {
+		s.router.Get("/frames/*", s.handleFrames)
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprintf(w, `{"status":"ok","timestamp":"%s"}`, time.Now().UTC().Format(time.RFC3339))
+}
+
+// handleFrames serves persisted visual-intelligence frame JPEGs read-only from
+// s.opts.FramesDir. It is rooted at that directory, refuses any path that would
+// resolve outside it, and only serves .jpg/.jpeg files.
+func (s *Server) handleFrames(w http.ResponseWriter, r *http.Request) {
+	rel := chi.URLParam(r, "*")
+
+	ext := strings.ToLower(filepath.Ext(rel))
+	if ext != ".jpg" && ext != ".jpeg" {
+		http.NotFound(w, r)
+		return
+	}
+
+	root, err := filepath.Abs(s.opts.FramesDir)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	full := filepath.Join(root, filepath.Clean("/"+rel))
+	if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
+		http.NotFound(w, r)
+		return
+	}
+
+	info, err := os.Stat(full)
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	http.ServeFile(w, r, full)
 }
 
 // Start begins listening and serving.
