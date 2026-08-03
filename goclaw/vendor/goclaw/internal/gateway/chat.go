@@ -221,6 +221,7 @@ html.light #header .logo {
 .msg.assistant .content a { color: var(--accent2); }
 .msg.assistant .content strong { color: var(--text-strong); }
 .msg.assistant .content em { color: var(--text-em); }
+.msg.assistant .content img { max-width: 100%%; border-radius: 6px; display: block; margin: 0.5em 0; }
 .msg.assistant .content h1,
 .msg.assistant .content h2,
 .msg.assistant .content h3,
@@ -539,6 +540,26 @@ html.light #header .logo {
 		// Apply formatting on the now-safe text
 		s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
 		s = s.replace(/\*(.+?)\*/g, '<em>$1</em>');
+		// Image syntax: only same-origin /frames/ paths render as <img>; anything
+		// else (external, absolute, or model-constructed) is left as inert alt text —
+		// never loaded as an image (must run before the link regex below, since
+		// ![alt](url) would otherwise be consumed as a plain link with a stray '!').
+		s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, function(m, alt, url) {
+			var trimmed = url.trim();
+			if (trimmed.indexOf('/frames/') === 0) {
+				return '<img src="' + trimmed + '" alt="' + alt + '" loading="lazy">';
+			}
+			return alt;
+		});
+		// Bare frame paths: small local models often emit the path on its own line
+		// instead of the ![](...) form above. Render those too, under the identical
+		// allowlist (same-origin /frames/ prefix, .jpg/.jpeg only) — no new surface.
+		// Safe to run after the rule above: a path that rule emitted now sits inside
+		// src="..." and so is not preceded by whitespace/line-start, and the character
+		// class excludes quotes and angle brackets, so attribute breakout is impossible.
+		s = s.replace(/(^|\s)(\/frames\/[A-Za-z0-9_\-.\/]+\.jpe?g)(?=\s|$)/gm, function(m, pre, url) {
+			return pre + '<img src="' + url + '" alt="" loading="lazy">';
+		});
 		// Validate link URLs — block javascript: and data: schemes
 		s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function(m, text, url) {
 			var lower = url.trim().toLowerCase();
