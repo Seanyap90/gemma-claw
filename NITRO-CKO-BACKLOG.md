@@ -150,7 +150,7 @@ the swap is detectable when it comes.
 
 These are ordered. **P1-0 runs before any other P1 task.**
 
-**P1-0 — Serialization-parity harness. THE FIRST TASK OF P1. [DONE — `eval/oracle/spike_serialization_parity.py`]**
+**P1-0 — Serialization-parity harness. THE FIRST TASK OF P1. [DONE — `a9b944f`]**
 Before one line of the writer is ported, prove byte parity is achievable and
 pin the settings. **[V]** measured divergence: `jq -nc --arg` emits raw UTF-8
 and `["a","b"]`; `json.dumps` defaults to `\uXXXX` and `["a", "b"]`. Corpus
@@ -313,7 +313,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P0.5-3 | `9dd4d72` | Renamed to KnowledgeOS; storage identifiers pinned (I-NC41); `STORAGE-IDENTIFIERS.md` added |
 | P0.5-4 | `759ddca` | `LICENSE` (AGPL-3.0-or-later) added; Q-8 resolved |
 | Q-2 | `de1674c` + `796c203` | Hosted-only: Electron, Tauri, Node packaging removed; 276 packages pruned; vite preview verified |
-| P1-0 | *(uncommitted)* | Serialization-parity spike: 5/5 byte-identical vs live `goclaw` jq 1.7.1; settings pinned |
+| P1-0 | `a9b944f` | Serialization-parity spike: 5/5 byte-identical vs live `goclaw` jq 1.7.1; settings pinned |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
