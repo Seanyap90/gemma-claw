@@ -150,7 +150,7 @@ the swap is detectable when it comes.
 
 These are ordered. **P1-0 runs before any other P1 task.**
 
-**P1-0 — Serialization-parity harness. THE FIRST TASK OF P1.**
+**P1-0 — Serialization-parity harness. THE FIRST TASK OF P1. [DONE — `eval/oracle/spike_serialization_parity.py`]**
 Before one line of the writer is ported, prove byte parity is achievable and
 pin the settings. **[V]** measured divergence: `jq -nc --arg` emits raw UTF-8
 and `["a","b"]`; `json.dumps` defaults to `\uXXXX` and `["a", "b"]`. Corpus
@@ -159,6 +159,11 @@ impact: **2 908 / 2 908** entries carry tags, so the separator alone diverges on
 `ensure_ascii=False`, `separators=(',', ':')`.
 *Acceptance:* **AC-38** — parity on non-ASCII title, embedded quotes and
 backslashes, multi-tag array, empty array, summary with a newline.
+**Result (2026-08-04): 5/5 PARITY ACHIEVED**, verified against jq 1.7.1 running
+inside the live `goclaw` container (the same binary and invocations
+`_write_memory_entries.sh` uses) — see
+`eval/smoke/serialization-parity-spike-2026-08-04.md`. Settings pinned:
+`ensure_ascii=False`, `separators=(',', ':')`.
 *Escalate, do not adapt:* **if the differential fails, that is a finding about
 the port, never grounds for loosening AC-23.** A 100% failure rate reads like a
 broken test and is not one. *Spec:* I-NC42.
@@ -308,6 +313,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P0.5-3 | `9dd4d72` | Renamed to KnowledgeOS; storage identifiers pinned (I-NC41); `STORAGE-IDENTIFIERS.md` added |
 | P0.5-4 | `759ddca` | `LICENSE` (AGPL-3.0-or-later) added; Q-8 resolved |
 | Q-2 | `de1674c` + `796c203` | Hosted-only: Electron, Tauri, Node packaging removed; 276 packages pruned; vite preview verified |
+| P1-0 | *(uncommitted)* | Serialization-parity spike: 5/5 byte-identical vs live `goclaw` jq 1.7.1; settings pinned |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -318,7 +324,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P0-1 | **Deferred** — user decision | Costs Gemini credits (10 calls × 5 videos × K=2). User chose "not yet." |
 | P0-2 | **Blocked on P0-1** | K-default fix must not change the value before baseline is captured |
 | P0-5 | **Deferred, now unblocked** | P0.5 has landed; product surface exists. Ready to revisit when user decides. |
-| P1–P9 | **Not started** | P1-0 (serialization-parity harness) is the natural next task |
+| P1-0 | **Done — `eval/oracle/spike_serialization_parity.py`** | 5/5 parity, 2026-08-04 |
+| P1-0b, P1-1–P1-14, P2–P9 | **Not started** | P1-0b (`CKO_WRITER` flag) is the natural next task |
 
 ### Open spec questions
 
