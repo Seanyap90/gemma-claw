@@ -12,3 +12,5 @@ gochat_frame_current_situation.png
 eval/runs/
 eval/groundtruth/
 eval/prompts/
+eval/oracle/__pycache__/
+corpus-backups/
