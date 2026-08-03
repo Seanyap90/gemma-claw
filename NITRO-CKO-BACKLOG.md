@@ -1,7 +1,7 @@
 # KnowledgeOS (NITRO-CKO) — Implementation Backlog
 
 **Status:** Task list. Not an authority document.
-**Date:** 2026-08-03
+**Date:** 2026-08-03 (status updated 2026-08-03)
 **Governed by:** `NITRO-CKO-SPEC.md` **v3.0** (invariants I-NC1–41, ADR-1–17,
 AC-1–37). On any conflict, the SPEC wins.
 **Supersedes:** `NITRO-CKO-IMPLEMENTATION-PLAN.md` §4 as a work list.
@@ -82,7 +82,7 @@ repository), `EV/` = `eval/`, `OPS/` = deployment files at repository root.
 into this repository, which becomes the sole location for further frontend
 work. **Q-8 resolved 2026-08-03: `AGPL-3.0-or-later`** — P0.5-4 is unblocked.
 
-**P0.5-1 — Salvage the async-progress pattern before deleting its host.**
+**P0.5-1 — Salvage the async-progress pattern before deleting its host. [DONE — `5a2f330`]**
 `KO/src/components/LocalSetupModal.tsx` (118 L) is **[V]** the most mature
 async/SSE progress component in the codebase — phase reporting, percent, error
 states — and ADR-12 deletes it. Extract the pattern into a reusable job-progress
@@ -90,13 +90,13 @@ component **first**. *Acceptance:* the extracted component renders a job's
 phases, percent and terminal state from a stream, with the modal still present.
 *Do not modify:* nothing yet — this task only adds.
 
-**P0.5-2 — Remove out-of-scope surfaces.** Delete `QuizView.tsx` (382 L),
+**P0.5-2 — Remove out-of-scope surfaces. [DONE — `12e16aa`]** Delete `QuizView.tsx` (382 L),
 `PodcastPanel.tsx` (335 L), `LocalSetupModal.tsx` (118 L), `server/ollama.mjs`,
 `src/lib/localSetup.ts`, and the quiz/podcast prompt and schema exports.
 *Acceptance:* the app builds, tests pass, and no import resolves to a deleted
 module. *Spec:* ADR-13.
 
-**P0.5-3 — Transfer under the new name, pinning storage identifiers.**
+**P0.5-3 — Transfer under the new name, pinning storage identifiers. [DONE — `9dd4d72`]**
 Presentation strings become KnowledgeOS: `package.json` name/author,
 `electron/main.mjs` title, `tauri.conf.json` `productName`/`title`.
 **`idbStore`'s default name stays `nitroai`. `tauri.conf.json`'s `identifier`
@@ -106,11 +106,11 @@ FSRS history opens with all of it present. Test against a **populated** store.
 *Spec:* ADR-15, I-NC41. *Escalate if:* any task seems to require changing either
 identifier.
 
-**P0.5-4 — Licence and attribution.** Add a `LICENSE` to this repository
+**P0.5-4 — Licence and attribution. [DONE — `759ddca`]** Add a `LICENSE` to this repository
 compatible with `AGPL-3.0-or-later`; preserve the frontend's copyright notices
 through the move. *Spec:* ADR-15, Q-8 (resolved 2026-08-03: `AGPL-3.0-or-later`).
 
-**P0.5-5 — Node/Vite toolchain.** Stand up the build in this repository;
+**P0.5-5 — Node/Vite toolchain. [DONE — `4679de1` + `5a2f330`]** Stand up the build in this repository;
 **[V]** no `package.json` or `tsconfig.json` exists here. *Acceptance:* the
 frontend builds and its 11 test files run from this repository.
 
@@ -290,6 +290,48 @@ video, so it is a change to the video read path, not an isolated addition.
 
 ---
 
+## Development status — 2026-08-03
+
+### Completed (committed to main)
+
+| Task | Commit | Notes |
+|---|---|---|
+| P0-9 | `0587c13` | NITRO-CKO-SPEC.md + BACKLOG.md version-controlled |
+| P0-3 | `9302a68`–`ce5fd29` | goclaw+cortex vendored; nine patches applied; Dockerfile rebuilds network-isolated |
+| P0-8 | `2b26d2c` | Structured-output spike: 10/10 valid via `response_format: json_schema` |
+| P0-4 | `3e8af00` | `/frames/<rel>` route on media-worker; path-traversal guards; immutable cache headers |
+| P0-6 | `e3c730b` | `X-API-Key` auth on all non-`/health` routes; CSRF-by-construction; all tools + eval scripts updated |
+| P0-7 | `49c3647` | Corpus backup gitignored; restore verified against 59 sources / 2,908 chunks |
+| P0.5-transfer | `4679de1` | Full NitroAI checkout copied to `frontend/` (Q-7 resolved) |
+| P0.5-1 | `5a2f330` | `JobProgress.tsx` + `jobStream.ts` extracted from `LocalSetupModal` before deletion |
+| P0.5-2 | `12e16aa` | QuizView, PodcastPanel, LocalSetupModal, ollama.mjs, localSetup.ts deleted (ADR-13) |
+| P0.5-3 | `9dd4d72` | Renamed to KnowledgeOS; storage identifiers pinned (I-NC41); `STORAGE-IDENTIFIERS.md` added |
+| P0.5-4 | `759ddca` | `LICENSE` (AGPL-3.0-or-later) added; Q-8 resolved |
+| Q-2 | `de1674c` + `796c203` | Hosted-only: Electron, Tauri, Node packaging removed; 276 packages pruned; vite preview verified |
+
+**P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
+
+### Pending / deferred
+
+| Task | Status | Blocking reason |
+|---|---|---|
+| P0-1 | **Deferred** — user decision | Costs Gemini credits (10 calls × 5 videos × K=2). User chose "not yet." |
+| P0-2 | **Blocked on P0-1** | K-default fix must not change the value before baseline is captured |
+| P0-5 | **Deferred, now unblocked** | P0.5 has landed; product surface exists. Ready to revisit when user decides. |
+| P1–P9 | **Not started** | P1-0 (serialization-parity harness) is the natural next task |
+
+### Open spec questions
+
+| Q | Status |
+|---|---|
+| Q-1 (I-NC21 sign-off) | Open; recommendation: sign as written |
+| Q-3 (cloud engine providers) | Open; retained per ADR-7, deferred |
+| Q-4 (when irreversible step ships) | Open; blocks P3-1, P3-2 |
+| Q-5 (markdown provenance carrier) | Open; blocks all of P3 |
+| Q-6 (who renders windows) | Open; blocks P3 |
+
+---
+
 ## P0 — Foundations
 
 Gate: AC-1, AC-16, AC-21; I-NC23, I-NC34 landed.
@@ -339,7 +381,7 @@ Gate: AC-1, AC-16, AC-21; I-NC23, I-NC34 landed.
 
 ---
 
-### P0-3 — Vendor the goclaw fork, including cortex
+### P0-3 — Vendor the goclaw fork, including cortex **[DONE — `9302a68`–`ce5fd29`]**
 
 | | |
 |---|---|
@@ -354,7 +396,7 @@ Gate: AC-1, AC-16, AC-21; I-NC23, I-NC34 landed.
 
 ---
 
-### P0-4 — Serve frames from media-worker
+### P0-4 — Serve frames from media-worker **[DONE — `3e8af00`]**
 
 | | |
 |---|---|
@@ -392,7 +434,7 @@ Revisit once P0.5 produces a real static build.
 
 ---
 
-### P0-6 — Close the trust boundary before exposing anything
+### P0-6 — Close the trust boundary before exposing anything **[DONE — `e3c730b`]**
 
 | | |
 |---|---|
@@ -407,7 +449,7 @@ Revisit once P0.5 produces a real static build.
 
 ---
 
-### P0-7 — Corpus export, verified restorable
+### P0-7 — Corpus export, verified restorable **[DONE — `49c3647`]**
 
 | | |
 |---|---|
@@ -422,7 +464,7 @@ Revisit once P0.5 produces a real static build.
 
 ---
 
-### P0-8 — Structured-output spike against the pinned model server **[P]**
+### P0-8 — Structured-output spike against the pinned model server **[DONE — `2b26d2c`]**
 
 | | |
 |---|---|
@@ -437,7 +479,7 @@ Revisit once P0.5 produces a real static build.
 
 ---
 
-### P0-9 — Version-control the specification documents
+### P0-9 — Version-control the specification documents **[DONE — `0587c13`]**
 
 | | |
 |---|---|
