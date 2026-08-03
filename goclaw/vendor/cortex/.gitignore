@@ -21,5 +21,11 @@ coverage.html
 /docs
 /openspec
 
-# Exported vault (regenerable via: cortex export --vault ./vault)
-/vault
+# NOTE (gemma-openclaw vendoring, P0-3): upstream's own rule below excludes
+# a runtime *export output* directory a user creates by running
+# `cortex export --vault ./vault` at the repo root -- it collides in name
+# with vault/, the actual Go package (vault.go, manifest.go, render.go,
+# layout.go + tests + golden fixtures) that cmd/cortex/export.go imports.
+# That package must stay tracked in this vendored copy; only a real export
+# run's output should ever be excluded here.
+# /vault
