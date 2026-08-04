@@ -8,9 +8,11 @@ where those succeed -- inside the media-worker container:
 The test bodies themselves exercise only pure functions: no network, model
 inference, or database access happens inside a test method.
 """
+import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import unittest
 
@@ -436,6 +438,116 @@ class VisualStatusForTests(unittest.TestCase):
             if manifest.get("source_id") == "Q9fHJLSyd7Q":
                 self.assertEqual(status, "absent")
         print(f"\n  AC-4 corpus distribution ({len(paths)} sources): {counts}")
+
+
+class ContentDigestTests(unittest.TestCase):
+    def test_missing_file_has_sentinel_digest(self):
+        self.assertEqual(server._content_digest("/nonexistent/path/xyz"),
+                         hashlib.sha256(b"").hexdigest())
+
+    def test_different_content_different_digest(self):
+        f1 = tempfile.NamedTemporaryFile(delete=False)
+        f1.write(b"hello"); f1.close()
+        f2 = tempfile.NamedTemporaryFile(delete=False)
+        f2.write(b"world"); f2.close()
+        self.addCleanup(os.remove, f1.name)
+        self.addCleanup(os.remove, f2.name)
+        self.assertNotEqual(server._content_digest(f1.name), server._content_digest(f2.name))
+
+    def test_same_content_same_digest(self):
+        f1 = tempfile.NamedTemporaryFile(delete=False)
+        f1.write(b"hello"); f1.close()
+        self.addCleanup(os.remove, f1.name)
+        self.assertEqual(server._content_digest(f1.name), server._content_digest(f1.name))
+
+
+class ProjectionGenerationTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.execute(
+            "CREATE TABLE projection_generation "
+            "(source_id TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT 0)")
+
+    def test_unindexed_source_generation_is_zero(self):
+        self.assertEqual(server._projection_generation("abc123", self.db), 0)
+
+    def test_generation_present_after_insert(self):
+        self.db.execute(
+            "INSERT INTO projection_generation(source_id, generation) VALUES (?, ?)",
+            ("abc123", 3))
+        self.assertEqual(server._projection_generation("abc123", self.db), 3)
+
+
+class SourceEtagTests(unittest.TestCase):
+    """P1-6 (I-NC20): source_etag must change on manifest/corrections/sidecar
+    content changes and on a generation bump, and must NOT change for an
+    unrelated source's write."""
+
+    def setUp(self):
+        self.scratch = tempfile.mkdtemp()
+        self._orig_entries = server.ENTRIES
+        server.ENTRIES = self.scratch
+        self.db = sqlite3.connect(":memory:")
+        self.db.execute(
+            "CREATE TABLE projection_generation "
+            "(source_id TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT 0)")
+
+    def tearDown(self):
+        server.ENTRIES = self._orig_entries
+        shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def _write(self, name, content):
+        with open(f"{self.scratch}/{name}", "w", encoding="utf-8") as fh:
+            fh.write(content)
+
+    def test_etag_is_strong_not_weak(self):
+        self._write("abc123-manifest.json", '{"a":1}')
+        etag = server.source_etag("abc123", self.db)
+        self.assertFalse(etag.startswith("W/"))
+        self.assertTrue(etag.startswith('"') and etag.endswith('"'))
+
+    def test_etag_changes_when_manifest_changes(self):
+        self._write("abc123-manifest.json", '{"a":1}')
+        e1 = server.source_etag("abc123", self.db)
+        self._write("abc123-manifest.json", '{"a":2}')
+        e2 = server.source_etag("abc123", self.db)
+        self.assertNotEqual(e1, e2)
+
+    def test_etag_changes_when_sidecar_added(self):
+        self._write("abc123-manifest.json", '{"a":1}')
+        e1 = server.source_etag("abc123", self.db)
+        self._write("abc123-sidecar.json", '{"records":[]}')
+        e2 = server.source_etag("abc123", self.db)
+        self.assertNotEqual(e1, e2)
+
+    def test_etag_changes_when_corrections_file_changes(self):
+        self._write("abc123-manifest.json", '{"a":1}')
+        e1 = server.source_etag("abc123", self.db)
+        self._write("abc123-corrections.json", '{"records":[]}')
+        e2 = server.source_etag("abc123", self.db)
+        self.assertNotEqual(e1, e2)
+
+    def test_etag_changes_when_generation_bumps(self):
+        # Simulates a reindex-driven frame_path change: no content file
+        # changes, only the projection generation counter does.
+        self._write("abc123-manifest.json", '{"a":1}')
+        e1 = server.source_etag("abc123", self.db)
+        self.db.execute(
+            "INSERT INTO projection_generation(source_id, generation) VALUES (?, ?)",
+            ("abc123", 1))
+        e2 = server.source_etag("abc123", self.db)
+        self.assertNotEqual(e1, e2)
+
+    def test_etag_unaffected_by_unrelated_source(self):
+        self._write("abc123-manifest.json", '{"a":1}')
+        e1 = server.source_etag("abc123", self.db)
+        self._write("xyz789-manifest.json", '{"b":2}')
+        self._write("xyz789-sidecar.json", '{"records":[]}')
+        self.db.execute(
+            "INSERT INTO projection_generation(source_id, generation) VALUES (?, ?)",
+            ("xyz789", 5))
+        e2 = server.source_etag("abc123", self.db)
+        self.assertEqual(e1, e2)
 
 
 if __name__ == "__main__":

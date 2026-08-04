@@ -326,6 +326,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-3 | `f87a1a8` | Idempotency + `source_id` charter, gated on `CKO_WRITER=media-worker`; AC-3 verified live (already_ingested short-circuit, force re-run, real prefix-collision rejection against corpus data) |
 | P1-4 | `b13fb6e` | `visual_status_for` (SPEC §6.7 table) + `visual:false` rejection, gated on `CKO_WRITER=media-worker`; AC-4 verified against all 59 real manifests (0 unknown, 3 absent, 4 partial, 52 complete) |
 | P1-5 | `269cb4d` | `chunk_index` exposed on `/digest` + `/retrieve` (not flag-gated); AC-7 verified live (before/after diff, all 3 named consumers re-run) |
+| P1-6 | *(pending commit)* | `GET /source/{sid}` + `GET /sources`, strong ETag over content digests + projection generation; AC-20 verified live against all 59 real sources |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -342,7 +343,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-3 | **Done** — idempotency + `source_id` charter, AC-3 verified live | Same gating pattern; goclaw default untouched |
 | P1-4 | **Done** — `visual_status_for` + `visual:false` rejection, AC-4 verified against 59/59 real manifests | Same gating pattern; `GET /source/{sid}` (P1-6) will consume this later |
 | P1-5 | **Done** — `chunk_index` exposed on `/digest`/`/retrieve`, AC-7 verified live | Not flag-gated; pure read-path addition |
-| P1-6–P1-14, P2–P9 | **Not started** | P1-6 (source-state route + library sweep) is the natural next task |
+| P1-6 | **Done** — `GET /source/{sid}` + `GET /sources`, AC-20 verified against 59/59 real sources | Not flag-gated; pure read-path addition |
+| P1-7–P1-14, P2–P9 | **Not started** | P1-7 (serialize indexing) is the natural next task |
 
 ### Open spec questions
 
@@ -756,7 +758,7 @@ response correctly (16/16 transcript chunks for the test source).
 
 ---
 
-### P1-6 — Source-state route and library sweep
+### P1-6 — Source-state route and library sweep **[DONE — `MW/server.py`]**
 
 | | |
 |---|---|
@@ -768,6 +770,41 @@ response correctly (16/16 transcript chunks for the test source).
 | **Do-not-modify** | `/digest` and `/retrieve` — this is additive and must not change either read path. The corrections file's schema. |
 | **Acceptance test** | AC-20: staleness for all 59 sources resolves in **one** request, fetching no digest. `If-None-Match` with a current ETag yields `304`. The ETag changes when any of the three files changes, including a sidecar-only change and a `frame_path`-only change from a reindex — and does **not** change on an unrelated source's write. |
 | **Spec refs** | I-NC20, §6.3.2, AC-20 |
+
+**Not gated behind `CKO_WRITER`** (same reasoning as P1-5) — a read path over
+data that exists regardless of which writer produced it.
+
+**Result (2026-08-03).** `projection_generation` table added to `SCHEMA`
+(new table, no migration needed); `index_source` — the single call site
+every indexing path (`/index`, `/reindex_all`, both write paths' post-write
+index) already routes through — increments the calling source's row on
+every call. `_content_digest` (sha256 of raw bytes; a fixed sentinel for
+"absent," so absent→present is itself a digest change), `source_etag`
+(**strong** ETag, no `W/` prefix, over the three content digests + the
+generation counter, exactly per I-NC20 — v1.0's rejected triple is not
+used). `GET /source/{sid}`: manifest + a corrections summary
+(`count`/`active`/`proposed`) + `visual_status` (P1-4's function) +
+`If-None-Match` → `304`. `GET /sources`: one row per source
+(`source_id`, `etag`, `visual_status`, `chunk_counts` — total plus a
+per-content-type breakdown, `ingest_timestamp`) in a single response. 11 new
+unit tests (digest sentinel/stability, generation read, and every ETag
+invariant against a scratch `ENTRIES` dir + in-memory db) — 73/73 total pass.
+
+**AC-20, verified live against the real corpus:**
+- `GET /sources` returned all **59/59** real sources in one request.
+- `If-None-Match` with a freshly-captured ETag on `Q9fHJLSyd7Q` returned
+  `304`.
+- Reindexing `Q9fHJLSyd7Q` alone (`POST /index`, which touches no
+  manifest/corrections/sidecar bytes) changed *only* its own ETag — a
+  simultaneously-captured, unrelated source's ETag (`2NzYX8_lX_0`) was
+  **byte-identical** before and after, confirming the reindex-driven
+  `frame_path` case and the "no cross-source effect" requirement together.
+- A sidecar file was created for a third source (`srINQe3iB14`, which had
+  none) — its ETag changed; removing the sidecar again restored the **exact
+  original ETag**, confirming both directions and leaving no lasting state
+  change on the real corpus.
+- `/digest` and `/retrieve` reverified unaffected (same response shape as
+  P1-5 left them).
 
 ---
 

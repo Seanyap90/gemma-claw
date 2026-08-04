@@ -16,6 +16,7 @@ import concurrent.futures
 import contextlib
 import fcntl
 import glob
+import hashlib
 import hmac
 import json
 import os
@@ -32,7 +33,7 @@ import uuid
 
 import requests
 import sqlite_vec
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, Response, jsonify, request, send_file
 from sentence_transformers import SentenceTransformer
 
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
@@ -101,6 +102,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
   value, field UNINDEXED, source_id UNINDEXED, content_type UNINDEXED,
   chunk_index UNINDEXED, frame_path UNINDEXED, evidence UNINDEXED,
   extraction_method UNINDEXED);
+CREATE TABLE IF NOT EXISTS projection_generation (
+  source_id TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT 0);
 """
 
 def get_db():
@@ -330,6 +333,18 @@ def index_source(sid, db):
         rec = records_by_chunk.get((content_type, chunk_index))
         if rec:
             _index_fact_fields(db, sid, content_type, chunk_index, frame_path, rec)
+
+    # P1-6 (I-NC20, §6.3.2): the projection generation counter. frame_path is
+    # DERIVED here from disk state (line 319), never stored in the manifest,
+    # corrections file or sidecar -- so a reindex-driven frame_path change has
+    # no content-file hash to show up in. Every call to index_source (from
+    # /index, /reindex_all, and the write path's own post-write index) bumps
+    # this source's counter, which the ETag folds in alongside the three
+    # content digests. Per-source: indexing a DIFFERENT source never touches
+    # this row.
+    db.execute(
+        "INSERT INTO projection_generation(source_id, generation) VALUES (?, 1) "
+        "ON CONFLICT(source_id) DO UPDATE SET generation = generation + 1", (sid,))
     return n
 
 
@@ -1077,6 +1092,40 @@ def visual_status_for(manifest: dict) -> str:
     return "partial"
 
 
+def _content_digest(path: str) -> str:
+    """A stable digest of a file's raw bytes; a fixed sentinel (the digest of
+    empty bytes) when the file is absent, so absent-vs-present is itself a
+    digest change (P1-6, I-NC20)."""
+    if not os.path.exists(path):
+        return hashlib.sha256(b"").hexdigest()
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def _projection_generation(sid: str, db) -> int:
+    row = db.execute(
+        "SELECT generation FROM projection_generation WHERE source_id=?", (sid,)
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def source_etag(sid: str, db) -> str:
+    """P1-6 (I-NC20): a STRONG ETag (no `W/` prefix -- exact content, not
+    semantic equivalence) over the content digests of the manifest, the
+    corrections file and the sidecar, plus the projection generation counter
+    (index_source, above) -- the one dimension that changes (frame_path, from
+    a reindex) without touching any of the three files' bytes. v1.0's triple
+    (ingest_timestamp, corrections_count, latest_correction_created) is
+    rejected per I-NC20: it misses sidecar changes, reindex-driven frame_path
+    changes, and `created` has one-second resolution."""
+    manifest_digest = _content_digest(f"{ENTRIES}/{sid}-manifest.json")
+    corrections_digest = _content_digest(f"{ENTRIES}/{sid}-corrections.json")
+    sidecar_digest = _content_digest(f"{ENTRIES}/{sid}-sidecar.json")
+    generation = _projection_generation(sid, db)
+    combined = f"{manifest_digest}|{corrections_digest}|{sidecar_digest}|{generation}"
+    return '"' + hashlib.sha256(combined.encode()).hexdigest() + '"'
+
+
 def _render_entry(vid, wtype, kind, idx, title, channel, url, upload_date,
                    ingested, source, tags_json, summary, body) -> str:
     """P1-1 port of write_chunk()'s frontmatter+body emission, byte-for-byte:
@@ -1522,6 +1571,65 @@ def reindex_all_endpoint():
     total = sum(index_source(s, db) for s in sids)
     db.commit(); db.close()
     return jsonify(sources=len(sids), chunks=total)
+
+
+def _corrections_summary(sid):
+    records = corrections_for_source(sid)
+    summary = {"count": len(records), "active": 0, "proposed": 0}
+    for r in records:
+        status = r.get("status")
+        if status in summary:
+            summary[status] += 1
+    return summary
+
+
+# P1-6 (NITRO-CKO-BACKLOG.md, I-NC20, §6.3.2). Not gated behind CKO_WRITER --
+# a pure read path over data that exists regardless of which writer produced
+# it (manifest/corrections/sidecar files, and retrieval.db's chunks table via
+# index_source, which both write paths already call).
+@app.get("/source/<sid>")
+def get_source(sid):
+    manifest_path = f"{ENTRIES}/{sid}-manifest.json"
+    if not os.path.exists(manifest_path):
+        return jsonify(error="source not found"), 404
+    db = get_db()
+    etag = source_etag(sid, db)
+    if request.headers.get("If-None-Match") == etag:
+        db.close()
+        return Response(status=304, headers={"ETag": etag})
+    with open(manifest_path, encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    resp = jsonify(source_id=sid, manifest=manifest,
+                   corrections=_corrections_summary(sid),
+                   visual_status=visual_status_for(manifest))
+    resp.headers["ETag"] = etag
+    db.close()
+    return resp
+
+
+@app.get("/sources")
+def get_sources():
+    """AC-20: the whole library's staleness in ONE request -- the sweep;
+    GET /source/{sid} is the drill-down, not the other way around."""
+    db = get_db()
+    rows = []
+    for manifest_path in sorted(glob.glob(f"{ENTRIES}/*-manifest.json")):
+        sid = os.path.basename(manifest_path)[:-len("-manifest.json")]
+        with open(manifest_path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        type_counts = dict(db.execute(
+            "SELECT content_type, COUNT(*) FROM chunks WHERE source_id=? "
+            "GROUP BY content_type", (sid,)).fetchall())
+        rows.append({
+            "source_id": sid,
+            "etag": source_etag(sid, db),
+            "visual_status": visual_status_for(manifest),
+            "chunk_counts": {"total": sum(type_counts.values()), **type_counts},
+            "ingest_timestamp": manifest.get("ingest_timestamp"),
+        })
+    db.close()
+    return jsonify(sources=rows)
+
 
 @app.post("/retrieve")
 def retrieve_endpoint():
