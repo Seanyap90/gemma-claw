@@ -334,7 +334,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-6 | `907b238` | `GET /source/{sid}` + `GET /sources`, strong ETag over content digests + projection generation; AC-20 verified live against all 59 real sources |
 | P1-7 | `e0d3b63` | Serialized `/index`/`/reindex_all` via shared lock, `423` on collision; verified live with real concurrent requests |
 | P2-1 + P3-1b | `048c511` | Windowing ported into media-worker (Q-6 resolved), additive `windowed` field on `/digest` behind `DIGEST_WINDOWED`; AC-39 verified 59/59 real sources byte-identical, both rendering modes |
-| P2-2 | *pending commit* | Product-surface ingest: `frontend/src/lib/cko/**` client + job mapping, Settings UI, `createNoteFromSources` CKO branch; dev CORS bridge (`MW/server.py`) + debug port (`docker-compose.yml`); AC-28-style concurrency by test, full flow verified live in a real browser against the real stack |
+| P2-2 | `428b197` | Product-surface ingest: `frontend/src/lib/cko/**` client + job mapping, Settings UI, `createNoteFromSources` CKO branch; dev CORS bridge (`MW/server.py`) + debug port (`docker-compose.yml`); AC-28-style concurrency by test, full flow verified live in a real browser against the real stack |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
