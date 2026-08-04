@@ -19,6 +19,7 @@ import {
   saveApiKey,
 } from "../lib/engine/keys";
 import { createEngine } from "../lib/engine";
+import { EngineError } from "../lib/engine/types";
 import { ckoGetSources, CkoError } from "../lib/cko/client";
 import { clearCkoConfig, DEFAULT_CKO_BASE_URL, loadCkoConfig, saveCkoConfig } from "../lib/cko/config";
 import { exportMarkdown, downloadText } from "../lib/export";
@@ -48,12 +49,32 @@ export default function Settings() {
   const [ckoStatus, setCkoStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [ckoMsg, setCkoMsg] = useState("");
 
+  const [localBaseUrl, setLocalBaseUrl] = useState(prefs.localBaseUrl ?? "");
+  const [localStatus, setLocalStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [localMsg, setLocalMsg] = useState("");
+
   useEffect(() => {
     loadApiKey().then(setKey);
     const cko = loadCkoConfig();
     setCkoBaseUrl(cko.baseUrl);
     setCkoApiKey(cko.apiKey);
   }, []);
+
+  async function saveLocal() {
+    setLocalStatus("saving");
+    setLocalMsg("");
+    const trimmed = localBaseUrl.trim().replace(/\/$/, "");
+    try {
+      await createEngine({ mode: "local", localBaseUrl: trimmed || undefined }).validate();
+      savePrefs({ ...prefs, mode: "local", localBaseUrl: trimmed });
+      setLocalStatus("saved");
+      setLocalMsg("Connected to the local model server.");
+      setTimeout(() => setLocalStatus("idle"), 2500);
+    } catch (e) {
+      setLocalStatus("error");
+      setLocalMsg(e instanceof EngineError ? e.message : "Could not reach the local model server.");
+    }
+  }
 
   async function saveCko() {
     setCkoStatus("saving");
@@ -240,12 +261,35 @@ export default function Settings() {
               </div>
             ) : (
               <div className="mt-5 rounded-xl border border-edge bg-panel p-4">
-                <p className="text-sm font-semibold">Local models</p>
+                <p className="text-sm font-semibold">Local model server</p>
                 <p className="mt-1 text-sm text-ink-faint">
-                  Speech-to-text, note generation, and search run on this device
-                  via a local runtime (Ollama for text; Whisper for audio).
-                  Start Ollama, or switch to a cloud key.
+                  Notes and chat run on this stack's resident model (llama-server) — no key
+                  needed. Defaults to <code>http://localhost:8080</code>; if you're browsing
+                  remotely (e.g. over Tailscale), point it at that host instead.
                 </p>
+                <div className="mt-3 flex items-center gap-2">
+                  <input
+                    value={localBaseUrl}
+                    onChange={(e) => setLocalBaseUrl(e.target.value)}
+                    placeholder="http://localhost:8080"
+                    className="w-full rounded-xl border border-edge bg-card px-3 py-2 text-sm outline-none placeholder:text-ink-faint focus:border-accent"
+                  />
+                  <button
+                    onClick={saveLocal}
+                    disabled={localStatus === "saving"}
+                    className="shrink-0 rounded-xl bg-accent px-4 py-2 text-sm font-bold text-white hover:bg-accent-hover disabled:opacity-60"
+                  >
+                    {localStatus === "saving" ? "Checking…" : "Save & connect"}
+                  </button>
+                </div>
+                {localStatus === "saved" && (
+                  <p className="mt-2 flex items-center gap-1 text-sm font-semibold text-green-600">
+                    <CheckCircle2 className="size-4" /> {localMsg}
+                  </p>
+                )}
+                {localStatus === "error" && (
+                  <p className="mt-2 text-xs font-semibold text-danger-ink">{localMsg}</p>
+                )}
               </div>
             )}
           </div>

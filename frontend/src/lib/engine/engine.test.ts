@@ -405,11 +405,11 @@ describe("OpenRouterEngine", () => {
 });
 
 describe("LocalEngine", () => {
-  it("complete() parses newline-delimited JSON chunks from Ollama", async () => {
+  it("complete() streams tokens from llama-server's OpenAI-compatible SSE surface", async () => {
     const chunks = [
-      `${JSON.stringify({ message: { content: "Hel" }, done: false })}\n`,
-      `${JSON.stringify({ message: { content: "lo" }, done: false })}\n`,
-      `${JSON.stringify({ message: { content: "" }, done: true })}\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "Hel" } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "lo" } }] })}\n\n`,
+      `data: [DONE]\n\n`,
     ];
     const fetchMock = mockFetch(async () => streamResponse(chunks));
     vi.stubGlobal("fetch", fetchMock);
@@ -423,11 +423,47 @@ describe("LocalEngine", () => {
 
     expect(text).toBe("Hello");
     expect(tokens).toEqual(["Hel", "lo"]);
-    const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe("http://localhost:11434/api/chat");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://localhost:8080/v1/chat/completions");
+    const body = JSON.parse(init?.body as string);
+    expect(body.model).toBe("local-model");
+    expect(body.stream).toBe(true);
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
   });
 
-  it("transcribe() and tts() throw model_missing", async () => {
+  it("structured() sends a strict json_schema response_format", async () => {
+    const fetchMock = mockFetch(async () =>
+      jsonResponse({ choices: [{ message: { content: '{"topics":["a"]}' } }] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const engine = new LocalEngine();
+    const result = await engine.structured<{ topics: string[] }>({
+      messages: [{ role: "user", content: "hi" }],
+      schema: { type: "object" },
+      schemaName: "topics",
+    });
+
+    expect(result).toEqual({ topics: ["a"] });
+    const [, init] = fetchMock.mock.calls[0];
+    const body = JSON.parse(init?.body as string);
+    expect(body.response_format).toEqual({
+      type: "json_schema",
+      json_schema: { name: "topics", schema: { type: "object" }, strict: true },
+    });
+  });
+
+  it("capabilities() reports no transcription/tts/embeddings", () => {
+    const engine = new LocalEngine();
+    expect(engine.capabilities()).toEqual({
+      chat: true,
+      transcription: false,
+      tts: false,
+      embeddings: false,
+    });
+  });
+
+  it("transcribe(), tts() and embed() throw (not wired to this stack)", async () => {
     const engine = new LocalEngine();
     await expect(engine.transcribe(new Blob(["audio"]))).rejects.toMatchObject({
       name: "EngineError",
@@ -436,20 +472,29 @@ describe("LocalEngine", () => {
     await expect(engine.tts("hi", { voice: "default" })).rejects.toMatchObject({
       kind: "model_missing",
     });
+    await expect(engine.embed(["hi"])).rejects.toMatchObject({
+      kind: "unsupported",
+    });
   });
 
-  it("validate() throws model_missing when Ollama is unreachable", async () => {
+  it("validate() throws model_missing when llama-server is unreachable", async () => {
     vi.stubGlobal(
       "fetch",
       mockFetch(async () => {
         throw new TypeError("fetch failed");
       }),
     );
-    const engine = new LocalEngine("http://localhost:11434");
+    const engine = new LocalEngine("http://localhost:8080");
     await expect(engine.validate()).rejects.toMatchObject({
       name: "EngineError",
       kind: "model_missing",
     });
+  });
+
+  it("validate() succeeds against a healthy /health response", async () => {
+    vi.stubGlobal("fetch", mockFetch(async () => jsonResponse({ status: "ok" })));
+    const engine = new LocalEngine();
+    await expect(engine.validate()).resolves.toBeUndefined();
   });
 });
 

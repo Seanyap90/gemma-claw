@@ -240,12 +240,62 @@ gate on every phase, not a one-time check.
 
 ### Added — P2, generation stack
 
-**P2-1 — Retarget to llama-server.** Point the local adapter at
-`/v1/chat/completions` with `response_format: json_schema`; map `tier:
-fast|strong` both to `local-model`. *Acceptance:* flashcards generate with
-strict schema conformance and `truncated=0`. *Spec:* ADR-12. *Note:* **[V]**
-this is an upgrade — grammar-constrained decoding replaces the advisory
-`format:"json"` the Ollama path used.
+> **Numbering collision, found 2026-08-04.** This section's `P2-1`–`P2-6` and
+> the `## P2 — Deterministic notes` section below (also `P2-1`–`P2-5`) are two
+> different task lists that both survived into this document carrying the
+> same numbers — an artifact of the v2.0→v3.0 resequencing, never reconciled.
+> The commit history and the "Development status" table above track the
+> *Deterministic notes* numbering (that's what P2-1 through P2-5 mean
+> everywhere else in this file). Tasks in **this** section are referred to by
+> name, not number, to avoid the clash, and are tracked independently — they
+> don't block or get blocked by the Deterministic-notes ladder.
+
+**P2-1 "Retarget to llama-server" — DONE, 2026-08-04.** Point the local
+adapter at `/v1/chat/completions` with `response_format: json_schema`; map
+`tier: fast|strong` both to `local-model`. *Acceptance:* flashcards generate
+with strict schema conformance and `truncated=0`. *Spec:* ADR-12. *Note:*
+**[V]** this is an upgrade — grammar-constrained decoding replaces the
+advisory `format:"json"` the Ollama path used.
+
+**Result.** Found while checking the P2-2 dashboard live: onboarding forced a
+Local/Cloud choice, "Fully local" pointed `KO/src/lib/engine/local.ts` at
+Ollama's native API (`localhost:11434`), and Ollama was never running on this
+stack — a real, accepted, unimplemented decision (ADR-12), not something to
+route around. Rewrote `local.ts` against llama-server's OpenAI-compatible
+surface instead: same request shape media-worker's own `generate_enrichment`
+already uses in production (`model: "local-model"`,
+`chat_template_kwargs: {enable_thinking: false}`, streaming SSE for
+`complete()`, `response_format: json_schema` + `strict: true` for
+`structured()`). No API key or CORS config needed — llama-server's existing
+debug port (`docker-compose.yml`, already published pre-P2-2) has neither
+auth nor an origin restriction, confirmed live (`Access-Control-Allow-Origin`
+echoes whatever `Origin` was sent). `embed()` now throws (`ADR-12`: dropped,
+confirmed zero call sites in the app); `capabilities().embeddings` is
+`false`. `EnginePrefs` gains `localBaseUrl` (Settings UI, mirrors the CKO
+base-URL field) for remote/Tailscale access, since "localhost" in
+`local.ts`'s default means the *browser's* host, not the stack's.
+
+**Onboarding removed alongside this**, on operator request — not spec-driven,
+recorded for history: `Onboarding.tsx` deleted, `App.tsx`'s forced
+`/onboarding` redirect removed, `prefs.ts` defaults to
+`{mode: "local", onboarded: true}`. A fresh install now lands straight on the
+Dashboard using llama-server; Settings' existing Local/Cloud toggle still
+reaches the cloud-key path for when OpenAI/Anthropic/OpenRouter integrations
+are actively used again.
+
+**Verified live** against the real stack (llama-server already running,
+healthy, port 8080 published): fresh browser context (no localStorage) over
+Tailscale → straight to Dashboard, no onboarding screen → created a blank
+note → Assistant chat → real streamed completion from the resident model
+("Hello, how are you?" for "Say hello in exactly three words."), zero
+console errors. `structured()`'s wire format is unit-tested against the exact
+contract `generate_enrichment` already proves works in production (P1-1) and
+the P0-8 spike (10/10 valid `json_schema` completions on this same pinned
+llama.cpp build) — not independently re-driven through a live flashcards
+click-through in this session; that's the honest gap here, same pattern as
+this document's other "verified by test, not exercised live" notes. 6 new/
+rewritten unit tests in `lib/engine/engine.test.ts`; 171/171 total pass,
+typecheck and `npm run build` clean.
 
 **P2-2 — Replace `chars/4` with measured counts.** Retire `estimateTokens`;
 read `token_count` from the manifest, or call `/tokenize` where no manifest

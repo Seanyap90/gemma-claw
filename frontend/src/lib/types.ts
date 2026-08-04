@@ -140,11 +140,14 @@ export interface Job {
 /* ---- Engine preferences ------------------------------------------------- */
 
 export interface EnginePrefs {
-  /* null until the user makes an explicit choice at onboarding — NO default. */
   mode: EngineMode | null;
   onboarded: boolean;
   /* Per-mode model selection; empty string = provider/engine default. */
   cloudModel?: string;
   localModel?: string;
+  /* llama-server base URL override — needed when the browser isn't on the
+     same host as the stack (e.g. over Tailscale); empty = LocalEngine's
+     http://localhost:8080 default. */
+  localBaseUrl?: string;
   language: string;
 }

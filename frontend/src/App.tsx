@@ -1,15 +1,18 @@
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import AppShell from "./components/AppShell";
 import Dashboard from "./pages/Dashboard";
 import Settings from "./pages/Settings";
 import NoteView from "./pages/NoteView";
-import Onboarding from "./pages/Onboarding";
 import { useApp } from "./lib/app";
 
+/* No onboarding gate: prefs default to local mode (llama-server, ADR-12)
+   already onboarded, so a fresh install goes straight to the Dashboard.
+   The engine-choice screen (Onboarding.tsx) was removed until cloud
+   provider integrations are something users actually pick day-to-day --
+   Settings still lets you switch to a cloud key at any time. */
 export default function App() {
-  const location = useLocation();
-  const { ready, prefs } = useApp();
+  const { ready } = useApp();
 
   if (!ready) {
     return (
@@ -20,13 +23,8 @@ export default function App() {
     );
   }
 
-  if (!prefs.onboarded && location.pathname !== "/onboarding") {
-    return <Navigate to="/onboarding" replace />;
-  }
-
   return (
     <Routes>
-      <Route path="/onboarding" element={<Onboarding />} />
       <Route element={<AppShell />}>
         <Route path="/" element={<Dashboard />} />
         <Route path="/settings" element={<Settings />} />

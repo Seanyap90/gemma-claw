@@ -1,17 +1,22 @@
 import type { EnginePrefs } from "./types";
 
 /* Engine preferences persist in localStorage. The API key is NOT here — it
-   lives in its own localStorage slot; see engine/keys.ts. `mode` is null
-   until the user explicitly picks at onboarding. */
+   lives in its own localStorage slot; see engine/keys.ts.
+
+   Defaults straight to local mode (llama-server, ADR-12), already onboarded
+   -- the mode-choice screen was removed until cloud provider integrations
+   are actually being used day-to-day; Settings still lets you switch to a
+   cloud key at any time. */
 
 // Pinned storage identifier -- see frontend/STORAGE-IDENTIFIERS.md.
 const KEY = "nitroai.prefs";
 
 const defaults: EnginePrefs = {
-  mode: null,
-  onboarded: false,
+  mode: "local",
+  onboarded: true,
   cloudModel: "",
   localModel: "",
+  localBaseUrl: "",
   language: "English",
 };
 
