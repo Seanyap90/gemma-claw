@@ -1,0 +1,69 @@
+/* One-time bridge for sources that entered the CKO before the product
+   surface could write a Note for them (goclaw's bash pipeline, the
+   playlist-ingest CLI) -- P2-2's live ingest path only creates a Note at the
+   moment of a NEW /ingest call, so anything ingested earlier is invisible in
+   the Dashboard until backfilled here. Idempotent: a source_id that already
+   has a Note is left alone. */
+
+import type { Repo } from "../db";
+import type { Note } from "../types";
+import { uuid } from "../ids";
+import { ckoGetSource, ckoGetSources } from "./client";
+
+export interface BackfillResult {
+  total: number;
+  created: number;
+  skipped: number;
+  failed: Array<{ sourceId: string; error: string }>;
+}
+
+function epochMs(iso: string | null | undefined, fallback: number): number {
+  if (!iso) return fallback;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? fallback : t;
+}
+
+export async function backfillCkoNotes(
+  repo: Repo,
+  onProgress?: (done: number, total: number) => void,
+): Promise<BackfillResult> {
+  const [existing, sources] = await Promise.all([repo.listNotes(), ckoGetSources()]);
+  const known = new Set(existing.map((n) => n.sourceId).filter(Boolean));
+  const missing = sources.filter((s) => !known.has(s.source_id));
+
+  const result: BackfillResult = { total: sources.length, created: 0, skipped: sources.length - missing.length, failed: [] };
+  let done = 0;
+
+  await Promise.all(
+    missing.map(async (summary) => {
+      try {
+        const source = await ckoGetSource(summary.source_id);
+        const createdAt = epochMs(source.manifest.ingest_timestamp as string | undefined, Date.now());
+        const note: Note = {
+          id: uuid(),
+          title: source.manifest.title || summary.source_id,
+          sourceKind: "youtube",
+          sourceText: "",
+          sourceId: summary.source_id,
+          sourceMeta: { visualStatus: source.visual_status },
+          blocks: [],
+          createdAt,
+          updatedAt: createdAt,
+          lastOpenedAt: createdAt,
+        };
+        await repo.putNote(note);
+        result.created++;
+      } catch (e) {
+        result.failed.push({
+          sourceId: summary.source_id,
+          error: e instanceof Error ? e.message : "Unknown error",
+        });
+      } finally {
+        done++;
+        onProgress?.(done, missing.length);
+      }
+    }),
+  );
+
+  return result;
+}

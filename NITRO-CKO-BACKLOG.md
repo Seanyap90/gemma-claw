@@ -1067,6 +1067,33 @@ exercised directly at that level — 18 new unit tests total across
 `npm run build` clean (confirmed the built bundle contains the storage
 **key name** but never a saved key **value**).
 
+**Backfill for pre-existing CKO sources, found and added 2026-08-04.** Found
+checking the dashboard live: the 59 sources goclaw's own pipeline had already
+ingested were invisible in "My Notes" — this task's ingest path only creates
+a `Note` at the moment of a **new** `/ingest` call, and there is no other
+bridge from the CKO's `GET /sources` to the frontend's own note store. Not a
+bug in the task as specified, but a real, user-facing gap the acceptance
+test didn't cover because it only exercises a fresh ingest. Added
+`KO/src/lib/cko/backfill.ts` (`backfillCkoNotes`): calls `GET /sources`,
+diffs against existing `Note.sourceId`s, and creates one stub `Note` per
+missing source (title + `visual_status` from `GET /source/{sid}`,
+timestamps from the manifest's `ingest_timestamp` rather than `now()`) —
+idempotent, safe to re-run. Surfaced in Settings under the Knowledge source
+card ("Import existing sources into My Notes"). 5 new unit tests
+(`lib/cko/backfill.test.ts`, including idempotency against a real `Repo`/
+`Store`, just the in-memory backing rather than IndexedDB); **verified live
+against the real 59-source corpus** — "59 sources in the knowledge base (59
+imported)", Dashboard showing real titles ("Day 19/40 — kubernetes configmap
+and secret…", "FREE Kubernetes Full Course…", etc.). **Not independently
+re-verified live**: a second live run through the same browser *profile* (to
+exercise idempotency against real IndexedDB specifically, not just the
+unit-tested in-memory store) — Playwright's persistent-context mode proved
+too flaky to get a clean second run in the time available; the idempotency
+*logic* itself is unit-tested against the same `Repo` interface either
+backing store implements, so this is a coverage gap in the live check, not
+an unverified code path. 176/176 (frontend suite total) pass, typecheck and
+build clean.
+
 ---
 
 ### P2-3 — Ground the note body on the digest

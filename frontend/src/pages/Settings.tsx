@@ -22,6 +22,7 @@ import { createEngine } from "../lib/engine";
 import { EngineError } from "../lib/engine/types";
 import { ckoGetSources, CkoError } from "../lib/cko/client";
 import { clearCkoConfig, DEFAULT_CKO_BASE_URL, loadCkoConfig, saveCkoConfig } from "../lib/cko/config";
+import { backfillCkoNotes } from "../lib/cko/backfill";
 import { exportMarkdown, downloadText } from "../lib/export";
 import { loadSort, sortLabel, sortNotes } from "../lib/noteOrder";
 import { importPlaylistBundle, isPlaylistBundle } from "../lib/import";
@@ -48,6 +49,8 @@ export default function Settings() {
   const [ckoApiKey, setCkoApiKey] = useState("");
   const [ckoStatus, setCkoStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [ckoMsg, setCkoMsg] = useState("");
+  const [backfillStatus, setBackfillStatus] = useState<"idle" | "running" | "done" | "error">("idle");
+  const [backfillMsg, setBackfillMsg] = useState("");
 
   const [localBaseUrl, setLocalBaseUrl] = useState(prefs.localBaseUrl ?? "");
   const [localStatus, setLocalStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -88,6 +91,28 @@ export default function Settings() {
     } catch (e) {
       setCkoStatus("error");
       setCkoMsg(e instanceof CkoError ? e.message : "Could not validate the connection.");
+    }
+  }
+
+  async function runBackfill() {
+    if (!repo) return;
+    setBackfillStatus("running");
+    setBackfillMsg("Checking the knowledge base…");
+    try {
+      const result = await backfillCkoNotes(repo, (done, total) =>
+        setBackfillMsg(total ? `Importing ${done}/${total}…` : "Checking the knowledge base…"),
+      );
+      bump();
+      setBackfillStatus("done");
+      const parts = [
+        result.created ? `${result.created} imported` : "",
+        result.skipped ? `${result.skipped} already had notes` : "",
+        result.failed.length ? `${result.failed.length} failed` : "",
+      ].filter(Boolean);
+      setBackfillMsg(`${result.total} source${result.total === 1 ? "" : "s"} in the knowledge base (${parts.join(", ")}).`);
+    } catch (e) {
+      setBackfillStatus("error");
+      setBackfillMsg(e instanceof CkoError ? e.message : "Could not import from the knowledge base.");
     }
   }
 
@@ -356,6 +381,31 @@ export default function Settings() {
             {ckoStatus === "error" && (
               <p className="mt-2 text-xs font-semibold text-danger-ink">{ckoMsg}</p>
             )}
+
+            <div className="mt-4 border-t border-edge pt-4">
+              <p className="text-sm font-semibold">Sources ingested before this connection existed</p>
+              <p className="mt-1 text-xs text-ink-faint">
+                Notes are only created going forward, at the moment you ingest something from
+                the Dashboard — anything already in the knowledge base (e.g. from goclaw's own
+                pipeline) has no note yet. This creates one, once, for each source that's missing
+                one; safe to run again later.
+              </p>
+              <div className="mt-3 flex items-center gap-3">
+                <button
+                  onClick={runBackfill}
+                  disabled={backfillStatus === "running"}
+                  className="rounded-xl border border-edge bg-panel px-4 py-2 text-sm font-semibold shadow-soft hover:bg-card-hover disabled:opacity-60"
+                >
+                  {backfillStatus === "running" ? "Importing…" : "Import existing sources into My Notes"}
+                </button>
+                {(backfillStatus === "done" || backfillStatus === "running") && (
+                  <span className="text-sm text-ink-faint">{backfillMsg}</span>
+                )}
+              </div>
+              {backfillStatus === "error" && (
+                <p className="mt-2 text-xs font-semibold text-danger-ink">{backfillMsg}</p>
+              )}
+            </div>
           </div>
 
           <div className="rounded-card border border-edge bg-card p-6 shadow-soft">
