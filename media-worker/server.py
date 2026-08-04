@@ -1549,27 +1549,48 @@ def ingest():
             shutil.rmtree(workdir, ignore_errors=True)
 
 
+# P1-7 (NITRO-CKO-BACKLOG.md, I-NC25, §6.2 clause 3): /index and /reindex_all
+# share this lock scope so they cannot interleave. Non-blocking (matches
+# /reinspect's existing convention below, and the same 423 status) --
+# rejected outright, never silently queued, so a caller always knows which of
+# two concurrent requests won rather than one hanging until the other
+# finishes. index_source's own delete-then-rebuild semantics are untouched;
+# this only wraps the two endpoints that call it.
+_indexing_lock = threading.Lock()
+
+
 @app.post("/index")
 def index_endpoint():
     sid = (request.get_json(force=True, silent=True) or {}).get("source_id")
     if not sid:
         return jsonify(error="missing source_id"), 400
-    db = get_db()
+    if not _indexing_lock.acquire(blocking=False):
+        return jsonify(error="indexing already in progress"), 423
     try:
-        n = index_source(sid, db)
-        db.commit()
-    except sqlite3.OperationalError as exc:
+        db = get_db()
+        try:
+            n = index_source(sid, db)
+            db.commit()
+        except sqlite3.OperationalError as exc:
+            db.close()
+            return jsonify(error=str(exc)), 503
         db.close()
-        return jsonify(error=str(exc)), 503
-    db.close()
-    return jsonify(indexed=n)
+        return jsonify(indexed=n)
+    finally:
+        _indexing_lock.release()
 
 @app.post("/reindex_all")
 def reindex_all_endpoint():
-    db = get_db()
-    sids = sorted({s for p in glob.glob(f"{ENTRIES}/*.md") if (s := source_id_of(p))})
-    total = sum(index_source(s, db) for s in sids)
-    db.commit(); db.close()
+    if not _indexing_lock.acquire(blocking=False):
+        return jsonify(error="indexing already in progress"), 423
+    try:
+        db = get_db()
+        sids = sorted({s for p in glob.glob(f"{ENTRIES}/*.md") if (s := source_id_of(p))})
+        total = sum(index_source(s, db) for s in sids)
+        db.commit(); db.close()
+        return jsonify(sources=len(sids), chunks=total)
+    finally:
+        _indexing_lock.release()
     return jsonify(sources=len(sids), chunks=total)
 
 

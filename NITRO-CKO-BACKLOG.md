@@ -327,6 +327,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-4 | `b13fb6e` | `visual_status_for` (SPEC §6.7 table) + `visual:false` rejection, gated on `CKO_WRITER=media-worker`; AC-4 verified against all 59 real manifests (0 unknown, 3 absent, 4 partial, 52 complete) |
 | P1-5 | `269cb4d` | `chunk_index` exposed on `/digest` + `/retrieve` (not flag-gated); AC-7 verified live (before/after diff, all 3 named consumers re-run) |
 | P1-6 | `907b238` | `GET /source/{sid}` + `GET /sources`, strong ETag over content digests + projection generation; AC-20 verified live against all 59 real sources |
+| P1-7 | *(pending commit)* | Serialized `/index`/`/reindex_all` via shared lock, `423` on collision; verified live with real concurrent requests |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -344,7 +345,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-4 | **Done** — `visual_status_for` + `visual:false` rejection, AC-4 verified against 59/59 real manifests | Same gating pattern; `GET /source/{sid}` (P1-6) will consume this later |
 | P1-5 | **Done** — `chunk_index` exposed on `/digest`/`/retrieve`, AC-7 verified live | Not flag-gated; pure read-path addition |
 | P1-6 | **Done** — `GET /source/{sid}` + `GET /sources`, AC-20 verified against 59/59 real sources | Not flag-gated; pure read-path addition |
-| P1-7–P1-14, P2–P9 | **Not started** | P1-7 (serialize indexing) is the natural next task |
+| P1-7 | **Done** — serialized `/index`/`/reindex_all`, verified live with real concurrency | **P1 (P1-0–P1-7) is fully complete** |
+| P2–P9 | **Not started** | P2-1 (port timeline windowing, with conservation) is the natural next task |
 
 ### Open spec questions
 
@@ -808,7 +810,7 @@ invariant against a scratch `ENTRIES` dir + in-memory db) — 73/73 total pass.
 
 ---
 
-### P1-7 — Serialize indexing
+### P1-7 — Serialize indexing **[DONE — `MW/server.py`]**
 
 | | |
 |---|---|
@@ -820,6 +822,24 @@ invariant against a scratch `ENTRIES` dir + in-memory db) — 73/73 total pass.
 | **Do-not-modify** | `index_source`'s delete-then-rebuild semantics, including the fact projection rebuild from the sidecar. The user-visible failure on projection error. |
 | **Acceptance test** | Concurrent `/index` on one source and `/reindex_all` produce a rejection for one of them, never an interleaved write. Post-run counts match the verified state. |
 | **Spec refs** | I-NC25, §6.2 |
+
+**Result (2026-08-04).** `_indexing_lock` (`threading.Lock`, same pattern as
+P1-2's `_jobs_lock`) shared by `/index` and `/reindex_all`; a non-blocking
+`acquire` that fails returns `423` (matching `/reinspect`'s existing
+"resource busy" convention, not a new arbitrary code) — rejected outright,
+never silently queued. `index_source` itself is untouched; only the two
+endpoints that call it gained a lock wrapper.
+
+**Verified live, real concurrency:** fired `POST /reindex_all` (all 59
+sources) and `POST /index` for one source at once — `/index` returned `423
+{"error":"indexing already in progress"}` while `/reindex_all` ran to
+completion (`200 {"sources":59,"chunks":2883}`), never interleaved. After
+`/reindex_all` finished, the lock was confirmed released: the same `/index`
+call immediately succeeded (`200 {"indexed":16}`). 73/73 unit tests still
+pass.
+
+**This closes out P1 (P1-0 through P1-7).** Next phase is P2 (deterministic
+notes).
 
 ---
 
