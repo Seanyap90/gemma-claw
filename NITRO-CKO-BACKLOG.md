@@ -326,7 +326,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-3 | `f87a1a8` | Idempotency + `source_id` charter, gated on `CKO_WRITER=media-worker`; AC-3 verified live (already_ingested short-circuit, force re-run, real prefix-collision rejection against corpus data) |
 | P1-4 | `b13fb6e` | `visual_status_for` (SPEC §6.7 table) + `visual:false` rejection, gated on `CKO_WRITER=media-worker`; AC-4 verified against all 59 real manifests (0 unknown, 3 absent, 4 partial, 52 complete) |
 | P1-5 | `269cb4d` | `chunk_index` exposed on `/digest` + `/retrieve` (not flag-gated); AC-7 verified live (before/after diff, all 3 named consumers re-run) |
-| P1-6 | *(pending commit)* | `GET /source/{sid}` + `GET /sources`, strong ETag over content digests + projection generation; AC-20 verified live against all 59 real sources |
+| P1-6 | `907b238` | `GET /source/{sid}` + `GET /sources`, strong ETag over content digests + projection generation; AC-20 verified live against all 59 real sources |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
