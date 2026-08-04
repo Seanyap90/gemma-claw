@@ -27,6 +27,14 @@ import {
 import { now } from "../lib/ids";
 import type { Block, Note } from "../lib/types";
 
+/* P1-4/AC-4: a CKO source that landed "absent" or "unknown" visual coverage
+   is accepted, not rejected — but must stay visibly flagged, not silently
+   treated as complete. */
+function isDegraded(note: Note): boolean {
+  const status = note.sourceMeta?.visualStatus;
+  return note.sourceId != null && (status === "absent" || status === "unknown");
+}
+
 const railViews = [
   { view: "editor", icon: FileText, label: "Editor" },
   { view: "chat", icon: MessageCircle, label: "Chat" },
@@ -173,6 +181,12 @@ function EditorView({
             )}
           </div>
         </div>
+        {isDegraded(note) && (
+          <div className="mx-6 mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-700">
+            Limited visual coverage for this source ({note.sourceMeta?.visualStatus}) — ingested
+            anyway rather than silently treated as complete.
+          </div>
+        )}
         <div className="mx-6 mb-6 flex-1 overflow-y-auto rounded-card border border-edge bg-card p-8 shadow-soft">
           <BlockEditor key={note.id} blocks={note.blocks} onChange={onBlocks} />
         </div>

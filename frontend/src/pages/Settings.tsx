@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Copy,
   Cpu,
+  Database,
   Download,
   KeyRound,
   Pencil,
@@ -18,6 +19,8 @@ import {
   saveApiKey,
 } from "../lib/engine/keys";
 import { createEngine } from "../lib/engine";
+import { ckoGetSources, CkoError } from "../lib/cko/client";
+import { clearCkoConfig, DEFAULT_CKO_BASE_URL, loadCkoConfig, saveCkoConfig } from "../lib/cko/config";
 import { exportMarkdown, downloadText } from "../lib/export";
 import { loadSort, sortLabel, sortNotes } from "../lib/noteOrder";
 import { importPlaylistBundle, isPlaylistBundle } from "../lib/import";
@@ -40,9 +43,32 @@ export default function Settings() {
   const [msg, setMsg] = useState("");
   const provider = detectProvider(key.trim());
 
+  const [ckoBaseUrl, setCkoBaseUrl] = useState(DEFAULT_CKO_BASE_URL);
+  const [ckoApiKey, setCkoApiKey] = useState("");
+  const [ckoStatus, setCkoStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [ckoMsg, setCkoMsg] = useState("");
+
   useEffect(() => {
     loadApiKey().then(setKey);
+    const cko = loadCkoConfig();
+    setCkoBaseUrl(cko.baseUrl);
+    setCkoApiKey(cko.apiKey);
   }, []);
+
+  async function saveCko() {
+    setCkoStatus("saving");
+    setCkoMsg("");
+    saveCkoConfig({ baseUrl: ckoBaseUrl, apiKey: ckoApiKey });
+    try {
+      const sources = await ckoGetSources();
+      setCkoStatus("saved");
+      setCkoMsg(`Connected — ${sources.length} source${sources.length === 1 ? "" : "s"} in the knowledge base.`);
+      setTimeout(() => setCkoStatus("idle"), 4000);
+    } catch (e) {
+      setCkoStatus("error");
+      setCkoMsg(e instanceof CkoError ? e.message : "Could not validate the connection.");
+    }
+  }
 
   function setMode(mode: EngineMode) {
     // Local mode expects an already-running local engine (ADR-13: NitroAI's
@@ -221,6 +247,70 @@ export default function Settings() {
                   Start Ollama, or switch to a cloud key.
                 </p>
               </div>
+            )}
+          </div>
+
+          <div className="rounded-card border border-edge bg-card p-6 shadow-soft">
+            <h2 className="flex items-center gap-2 font-display text-xl font-bold">
+              <Database className="size-5 text-accent" />
+              Knowledge source
+            </h2>
+            <p className="mt-1 text-sm text-ink-faint">
+              Connects video ingestion and notes to your media-worker instance. Until the
+              reverse proxy ships, this points at its dev debug port directly — the API key
+              is stored only in this browser, never bundled into the app.
+            </p>
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="text-sm font-semibold text-ink-dim">Server URL</label>
+                <input
+                  value={ckoBaseUrl}
+                  onChange={(e) => setCkoBaseUrl(e.target.value)}
+                  placeholder={DEFAULT_CKO_BASE_URL}
+                  className="mt-1.5 w-full rounded-xl border border-edge bg-panel px-3 py-2.5 text-sm outline-none placeholder:text-ink-faint focus:border-accent"
+                />
+              </div>
+              <div className="flex items-center gap-2 rounded-xl border border-edge bg-panel px-3 py-2.5">
+                <KeyRound className="size-4 text-ink-faint shrink-0" />
+                <input
+                  type="password"
+                  value={ckoApiKey}
+                  onChange={(e) => setCkoApiKey(e.target.value)}
+                  placeholder="Media-worker API key"
+                  className="w-full bg-transparent text-sm outline-none placeholder:text-ink-faint"
+                />
+              </div>
+            </div>
+            <div className="mt-3 flex items-center gap-3">
+              <button
+                onClick={saveCko}
+                disabled={ckoStatus === "saving"}
+                className="rounded-xl bg-accent px-4 py-2 text-sm font-bold text-white hover:bg-accent-hover disabled:opacity-60"
+              >
+                {ckoStatus === "saving" ? "Connecting…" : "Save & connect"}
+              </button>
+              {ckoStatus === "saved" && (
+                <span className="flex items-center gap-1 text-sm font-semibold text-green-600">
+                  <CheckCircle2 className="size-4" /> {ckoMsg}
+                </span>
+              )}
+              {ckoApiKey && ckoStatus !== "saved" && (
+                <button
+                  onClick={() => {
+                    clearCkoConfig();
+                    setCkoBaseUrl(DEFAULT_CKO_BASE_URL);
+                    setCkoApiKey("");
+                    setCkoStatus("idle");
+                    setCkoMsg("");
+                  }}
+                  className="text-sm font-semibold text-ink-faint hover:text-danger-ink"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            {ckoStatus === "error" && (
+              <p className="mt-2 text-xs font-semibold text-danger-ink">{ckoMsg}</p>
             )}
           </div>
 

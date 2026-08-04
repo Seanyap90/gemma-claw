@@ -1,0 +1,143 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ckoDigest, ckoGetJob, ckoGetSource, ckoGetSources, ckoIngest, CkoError } from "./client";
+import { clearCkoConfig, saveCkoConfig } from "./config";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/* Tests run in the node environment, which has no localStorage — stub the
+   methods config.ts uses (same pattern as lib/noteOrder.test.ts). */
+const store = new Map<string, string>();
+const localStorageStub = {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => void store.set(k, v),
+  removeItem: (k: string) => void store.delete(k),
+};
+
+beforeEach(() => {
+  store.clear();
+  vi.stubGlobal("localStorage", localStorageStub);
+});
+
+afterEach(() => {
+  clearCkoConfig();
+  vi.unstubAllGlobals();
+});
+
+describe("ckoFetch (via the exported client functions)", () => {
+  it("throws an unconfigured CkoError when no API key is saved", async () => {
+    await expect(ckoGetSources()).rejects.toMatchObject({
+      name: "CkoError",
+      unconfigured: true,
+    });
+  });
+
+  it("sends X-API-Key and the configured base URL on every call", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "secret-key" });
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ sources: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ckoGetSources();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://localhost:9000/sources");
+    expect((init.headers as Record<string, string>)["X-API-Key"]).toBe("secret-key");
+  });
+
+  it("strips a trailing slash from a saved base URL", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000/", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ sources: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    await ckoGetSources();
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:9000/sources");
+  });
+
+  it("surfaces the server's error message on a non-2xx response", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "bad-key" });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ error: "unauthorized" }, 401)));
+    await expect(ckoGetSources()).rejects.toMatchObject({
+      name: "CkoError",
+      status: 401,
+      message: "unauthorized",
+    });
+  });
+
+  it("wraps a network failure in a CkoError naming the base URL", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "k" });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network down")));
+    await expect(ckoGetSources()).rejects.toThrow(/localhost:9000/);
+  });
+
+  it("ckoIngest posts url/visual/force and returns the job", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ job_id: "j1", source_id: "abc123XYZ_-", state: "queued" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const job = await ckoIngest("https://youtu.be/abc123XYZ_-");
+
+    expect(job).toEqual({ job_id: "j1", source_id: "abc123XYZ_-", state: "queued" });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://localhost:9000/ingest");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({
+      url: "https://youtu.be/abc123XYZ_-",
+      visual: true,
+      force: false,
+    });
+  });
+
+  it("ckoGetJob hits /jobs/{id}", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ job_id: "j1", state: "running" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await ckoGetJob("j1");
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:9000/jobs/j1");
+  });
+
+  it("ckoGetSource hits /source/{sid}", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        source_id: "abc123XYZ_-",
+        manifest: { source_id: "abc123XYZ_-", source_type: "youtube_video", title: "A video" },
+        corrections: { count: 0, active: 0, proposed: 0 },
+        visual_status: "complete",
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const source = await ckoGetSource("abc123XYZ_-");
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:9000/source/abc123XYZ_-");
+    expect(source.visual_status).toBe("complete");
+    expect(source.manifest.title).toBe("A video");
+  });
+
+  it("ckoDigest posts source_id and returns chunks", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ source_id: "abc123XYZ_-", chunks: [], n_chunks: 0 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await ckoDigest("abc123XYZ_-");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://localhost:9000/digest");
+    expect(JSON.parse(init.body as string)).toEqual({ source_id: "abc123XYZ_-" });
+  });
+
+  it("CkoError is distinguishable from a generic Error", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "k" });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ error: "boom" }, 500)));
+    try {
+      await ckoGetSources();
+      expect.unreachable();
+    } catch (e) {
+      expect(e).toBeInstanceOf(CkoError);
+    }
+  });
+});

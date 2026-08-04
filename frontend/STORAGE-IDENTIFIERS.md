@@ -25,6 +25,8 @@ Electron/Tauri and no longer apply.
 | localStorage: theme | `"nitroai.theme"` | `src/lib/theme.ts` | Resets to system theme preference. Cosmetic, but still silent data loss. |
 | localStorage: dashboard sort | `"nitroai.dashboardSort"` | `src/lib/noteOrder.ts` | Resets sort order to default. Cosmetic. |
 | Playlist-bundle magic string | `"nitroai-playlist-notes"` | `src/lib/import.ts`'s `BUNDLE_KIND` | An already-exported bundle JSON file (e.g. via `scripts/playlist-ingest.ts`) has this string embedded in it. `isPlaylistBundle()` would reject a file that used to be valid. Never shown to a user, so there is zero upside to renaming it. |
+| localStorage: CKO base URL | `"knowledgeos.ckoBaseUrl"` | `src/lib/cko/config.ts` | New in P2-2 (NITRO-CKO-BACKLOG.md) — no old data to orphan, so this one got the new prefix directly rather than `nitroai.*`. Resets to the dev-debug-port default. |
+| localStorage: CKO API key | `"knowledgeos.ckoApiKey"` | `src/lib/cko/config.ts` | Same as above. Orphans a saved media-worker API key; the operator re-enters it in Settings. |
 
 ## Removed with the desktop app (Q-2, no longer applicable)
 

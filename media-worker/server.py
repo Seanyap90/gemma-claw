@@ -60,15 +60,43 @@ app = Flask(__name__)
 # CSRF requirement, and no separate CSRF token is used.
 API_KEY = os.environ.get("MEDIA_WORKER_API_KEY", "")
 
+# P2-2 (NITRO-CKO-BACKLOG.md): dev-only CORS bridge. Empty by default -- the
+# route stays byte-identical to P0-6's no-CORS design (I-NC34) unless a
+# developer opts in, because the reverse proxy (P0-5) isn't built yet and the
+# frontend dev server currently has no other same-origin path to media-worker.
+# X-API-Key is still required on every non-/health request either way; this
+# only widens WHICH origins are allowed to complete the browser's CORS
+# preflight for a request that still has to carry a correct key.
+DEV_CORS_ORIGIN = os.environ.get("MEDIA_WORKER_DEV_CORS_ORIGIN", "")
+
 
 @app.before_request
 def _require_api_key():
     if request.path == "/health":
         return None
+    if request.method == "OPTIONS":
+        # CORS preflight: browsers never attach custom headers (X-API-Key) or
+        # credentials to this request, so it can't carry the key -- handled
+        # entirely by _apply_dev_cors below, never authenticated.
+        return None
     if not API_KEY or not hmac.compare_digest(
             request.headers.get("X-API-Key", ""), API_KEY):
         return jsonify(error="unauthorized"), 401
     return None
+
+
+@app.after_request
+def _apply_dev_cors(response):
+    if not DEV_CORS_ORIGIN:
+        return response
+    origin = request.headers.get("Origin", "")
+    if origin != DEV_CORS_ORIGIN:
+        return response
+    response.headers["Access-Control-Allow-Origin"] = DEV_CORS_ORIGIN
+    response.headers["Access-Control-Allow-Headers"] = "X-API-Key, Content-Type"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Vary"] = "Origin"
+    return response
 
 
 TS_RE = re.compile(r"(\d{2}):(\d{2}):(\d{2})[.,]\d{3}\s*-->")

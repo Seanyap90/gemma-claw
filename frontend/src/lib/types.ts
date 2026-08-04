@@ -24,10 +24,17 @@ export interface Note {
   title: string;
   sourceKind: SourceKind;
   /* Raw normalized source text (transcript / extracted document text). Used as
-     grounding context for chat and flashcards generation. */
+     grounding context for chat and flashcards generation. Empty for a
+     CKO-backed note (sourceId set) — I-NC7: no cached source text, generation
+     reads the CKO on demand. */
   sourceText: string;
   /* Optional origin metadata (url, filename, duration). */
   sourceMeta?: Record<string, string | number | undefined>;
+  /* CKO source_id (P2-2, NITRO-CKO-BACKLOG.md). Presence marks this note as
+     CKO-backed: its body is grounded live from /digest, never cached, and it
+     can go stale when the CKO changes underneath it. Absent for every other
+     source kind (ADR-8's non-CKO uploads, blank/text notes). */
+  sourceId?: string;
   blocks: Block[];
   folderId?: ID;
   createdAt: number;
@@ -110,6 +117,10 @@ export interface JobFile {
   name: string;
   status: JobStatus;
   error?: string;
+  /* CKO ingest only (P2-2): the source landed visual_status "absent" or
+     "unknown" — accepted, not silently treated as a clean ingest. */
+  degraded?: boolean;
+  degradedReason?: string;
 }
 
 export interface Job {

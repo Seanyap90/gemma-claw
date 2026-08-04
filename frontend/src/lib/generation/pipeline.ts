@@ -10,6 +10,8 @@ import type { Job, JobFile, Note, SourceKind } from "../types";
 import { uuid, now } from "../ids";
 import { ingest, type IngestInput } from "../ingest";
 import { generateNoteBody, generateTitle } from "./index";
+import { ingestCkoSource } from "../cko/ingest";
+import { ckoStageToJobStage, ckoStateToJobStatus } from "../cko/job";
 
 export type ProgressCb = (job: Job) => void;
 
@@ -58,11 +60,25 @@ export async function createNoteFromSources(
   };
   await emit({});
 
-  // 1. Ingest + transcribe each source, tracking per-file status.
+  // A "youtube" input is a CKO source (P2-2, NITRO-CKO-BACKLOG.md): it goes
+  // through media-worker's real ingest job, not the client-side scrape
+  // ingest/ paths use. Every other kind is a non-CKO upload path (ADR-8) and
+  // keeps its exact existing behavior below, untouched.
+  const ckoIndices = inputs.reduce<number[]>((acc, inp, i) => {
+    if (inp.kind === "youtube") acc.push(i);
+    return acc;
+  }, []);
+  const otherIndices = inputs
+    .map((_, i) => i)
+    .filter((i) => !ckoIndices.includes(i));
+
   const texts: string[] = [];
   const metas: Record<string, string | number | undefined>[] = [];
   let anyOk = false;
-  for (let i = 0; i < inputs.length; i++) {
+  const ckoNotes: Note[] = [];
+
+  // 1a. Non-CKO sources: ingest + transcribe, tracking per-file status.
+  for (const i of otherIndices) {
     const file = job.files![i];
     file.status = "running";
     await emit({
@@ -102,6 +118,66 @@ export async function createNoteFromSources(
     await emit({ progress: (i + 1) / (inputs.length + 1) });
   }
 
+  // 1b. CKO sources: submitted concurrently (AC-28) — these are real async
+  // jobs on the server (ADR-2), so submitting them one at a time would
+  // misrepresent the concurrency the server already provides. Each source
+  // becomes its own note (I-NC6/I-NC7 assume exactly one source_id per
+  // artifact — merging distinct videos into one note doesn't fit that
+  // model), created directly here rather than folded into `texts`.
+  if (ckoIndices.length > 0) {
+    await emit({ stage: "ingest", message: "Ingesting from the knowledge source…" });
+    await Promise.all(
+      ckoIndices.map(async (i) => {
+        const file = job.files![i];
+        file.status = "running";
+        await emit({});
+        try {
+          const result = await ingestCkoSource(
+            inputs[i].url ?? "",
+            (ckoJob) => {
+              // Only reflect in-flight states here — the terminal state is
+              // set below, after the Note this job produced actually exists.
+              const st = ckoStateToJobStatus(ckoJob.state);
+              if (st === "queued" || st === "running") {
+                file.status = st;
+                void emit({ stage: ckoStageToJobStage(ckoJob.stage) });
+              }
+            },
+            opts.signal,
+          );
+          const note: Note = {
+            id: uuid(),
+            title: result.title,
+            sourceKind: "youtube",
+            sourceText: "", // I-NC7: no cached source text for a CKO-backed note
+            sourceId: result.sourceId,
+            sourceMeta: { url: inputs[i].url, visualStatus: result.visualStatus },
+            blocks: [],
+            createdAt: now(),
+            updatedAt: now(),
+            lastOpenedAt: now(),
+          };
+          await repo.putNote(note);
+          ckoNotes.push(note);
+          file.status = "done";
+          // P1-4/AC-4: accepted, but not silently treated as a clean ingest.
+          if (result.degraded) {
+            file.degraded = true;
+            file.degradedReason =
+              result.visualStatus === "unknown"
+                ? "Visual coverage unknown for this source."
+                : "No usable visual coverage was found for this source.";
+          }
+          anyOk = true;
+        } catch (err) {
+          file.status = "error";
+          file.error = err instanceof Error ? err.message : "Ingestion failed.";
+        }
+        await emit({});
+      }),
+    );
+  }
+
   if (!anyOk) {
     await emit({
       status: "error",
@@ -111,48 +187,53 @@ export async function createNoteFromSources(
     throw new EngineError(job.error || "Ingestion failed.", "unknown");
   }
 
-  const combined = texts.join("\n\n---\n\n");
-
-  // 2. Generate the note body (streaming) unless this is a blank note.
-  const isBlank = primaryKind(inputs) === "blank" && !combined.trim();
-  let blocks: Note["blocks"] = [];
-  if (!isBlank) {
-    await emit({ stage: "notes", message: "Writing your notes…", progress: 0.75 });
-    blocks = await generateNoteBody(engine, combined, language);
-  }
-
-  // 3. Title.
-  await emit({ stage: "title", message: "Naming the note…", progress: 0.92 });
-  let title = "Untitled Document";
-  if (!isBlank) {
-    try {
-      title = await generateTitle(engine, combined);
-    } catch {
-      /* keep default title */
+  // 2/3/4. Non-CKO sources merge into one generated note, exactly as before
+  // (ADR-8) — only entered when at least one non-CKO source produced text.
+  let mergedNote: Note | undefined;
+  if (texts.length > 0) {
+    const combined = texts.join("\n\n---\n\n");
+    const otherKind = primaryKind(otherIndices.map((i) => inputs[i]));
+    const isBlank = otherKind === "blank" && !combined.trim();
+    let blocks: Note["blocks"] = [];
+    if (!isBlank) {
+      await emit({ stage: "notes", message: "Writing your notes…", progress: 0.75 });
+      blocks = await generateNoteBody(engine, combined, language);
     }
+
+    await emit({ stage: "title", message: "Naming the note…", progress: 0.92 });
+    let title = "Untitled Document";
+    if (!isBlank) {
+      try {
+        title = await generateTitle(engine, combined);
+      } catch {
+        /* keep default title */
+      }
+    }
+
+    mergedNote = {
+      id: uuid(),
+      title,
+      sourceKind: otherKind,
+      sourceText: combined,
+      sourceMeta: metas[0],
+      blocks,
+      createdAt: now(),
+      updatedAt: now(),
+      lastOpenedAt: now(),
+    };
+    await repo.putNote(mergedNote);
   }
 
-  // 4. Persist.
-  const note: Note = {
-    id: uuid(),
-    title,
-    sourceKind: primaryKind(inputs),
-    sourceText: combined,
-    sourceMeta: metas[0],
-    blocks,
-    createdAt: now(),
-    updatedAt: now(),
-    lastOpenedAt: now(),
-  };
-  await repo.putNote(note);
+  // anyOk guarantees at least one of ckoNotes/mergedNote exists.
+  const primaryNoteId = (ckoNotes[0] ?? mergedNote)!.id;
   await emit({
-    noteId: note.id,
+    noteId: primaryNoteId,
     stage: "notes",
     status: "done",
     progress: 1,
     message: "Done",
   });
-  return note.id;
+  return primaryNoteId;
 }
 
 /* On relaunch, mark any jobs left "running" as errored so the UI doesn't show a

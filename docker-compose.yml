@@ -51,8 +51,20 @@ services:
     container_name: media-worker
     networks: [agentnet]
     gpus: all
+    # P2-2 (NITRO-CKO-BACKLOG.md): host-side, dev bridge only. P0-5's reverse
+    # proxy (/api/cko/* -> media-worker:9000) is still deferred, and the
+    # frontend dev server needs SOME way to reach this container until it
+    # ships. Mirrors llama-server's own "host-side, for curl debugging only"
+    # port below. X-API-Key auth (P0-6) still gates every non-/health route
+    # regardless of this port being reachable.
+    ports:
+      - "${MEDIA_WORKER_DEBUG_PORT:-9000}:9000"
     environment:
       - MEDIA_WORKER_API_KEY=${MEDIA_WORKER_API_KEY}
+      # P2-2: dev-only CORS bridge, empty (=off, today's no-CORS behavior)
+      # unless a developer opts in -- see server.py's _apply_dev_cors. Set to
+      # the frontend dev server's exact origin, e.g. http://localhost:5173.
+      - MEDIA_WORKER_DEV_CORS_ORIGIN=${MEDIA_WORKER_DEV_CORS_ORIGIN:-}
       - WHISPER_MODEL=${WHISPER_MODEL}
       - INGEST_VISUAL=1
       - SMOLVLM_MODEL_DIR=/models/smolvlm2

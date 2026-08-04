@@ -334,6 +334,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-6 | `907b238` | `GET /source/{sid}` + `GET /sources`, strong ETag over content digests + projection generation; AC-20 verified live against all 59 real sources |
 | P1-7 | `e0d3b63` | Serialized `/index`/`/reindex_all` via shared lock, `423` on collision; verified live with real concurrent requests |
 | P2-1 + P3-1b | `048c511` | Windowing ported into media-worker (Q-6 resolved), additive `windowed` field on `/digest` behind `DIGEST_WINDOWED`; AC-39 verified 59/59 real sources byte-identical, both rendering modes |
+| P2-2 | *pending commit* | Product-surface ingest: `frontend/src/lib/cko/**` client + job mapping, Settings UI, `createNoteFromSources` CKO branch; dev CORS bridge (`MW/server.py`) + debug port (`docker-compose.yml`); AC-28-style concurrency by test, full flow verified live in a real browser against the real stack |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -353,7 +354,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-6 | **Done** — `GET /source/{sid}` + `GET /sources`, AC-20 verified against 59/59 real sources | Not flag-gated; pure read-path addition |
 | P1-7 | **Done** — serialized `/index`/`/reindex_all`, verified live with real concurrency | **P1 (P1-0–P1-7) is fully complete** |
 | P2-1 + P3-1b | **Done** — windowing ported (Q-6: media-worker), AC-39 verified 59/59 real sources, both modes | `digest.sh` untouched; additive `windowed` field, default off |
-| P2-2–P2-5, P3–P9 | **Not started** | P2-2 (ingest from the product surface) is next — first task touching `frontend/` |
+| P2-2 | **Done** — CKO ingest from the product surface, verified live in a real browser | Transport gap (P0-5 deferred) resolved with a dev-only debug port + flag-gated CORS bridge, both off by default |
+| P2-3–P2-5, P3–P9 | **Not started** | P2-3 (ground the note body on the digest) is next |
 
 ### Open spec questions
 
@@ -928,6 +930,92 @@ and the degenerate-visual source.
 | **Do-not-modify** | The existing `Job` model's stage vocabulary — it is retained and CKO ingestion maps onto it. Non-CKO upload paths (ADR-8). |
 | **Acceptance test** | Ingesting a URL from the UI produces a CKO source and a note carrying its `source_id`. A source landing `absent` or `unknown` is shown as degraded, not silently accepted. Submitting three at once behaves per AC-28. |
 | **Spec refs** | I-NC1, I-NC2, I-NC3, §6.1, AC-4 |
+
+**Transport gap found and resolved before implementation.** **[V]** media-worker
+publishes no host port (§2.3) and P0-5's reverse proxy (`/api/cko/*`) is still
+deferred — there was no network path at all from `frontend/` to media-worker.
+Escalated to the user rather than invented: chose a dev-only debug port
+(mirrors llama-server's own `"8080:8080" # host-side, for curl debugging
+only`), published unconditionally in `docker-compose.yml`. A second gap
+surfaced testing it: media-worker sets no CORS headers by design (P0-6's
+comment: the *absence* of CORS is itself part of the CSRF story), so a
+same-key-carrying browser request from a different origin (the vite dev
+server) would fail its own preflight. Fixed with a narrowly-scoped,
+flag-gated addition — `MEDIA_WORKER_DEV_CORS_ORIGIN`, default empty (=
+today's no-CORS behavior, byte-unchanged), and when set, `Access-Control-
+Allow-Origin` is echoed back **only** for that exact configured origin,
+never `*`. X-API-Key is still required on every non-`/health` request
+either way — this widens *which origins may complete a preflight*, not who
+can authenticate. `MW/server.py`'s `_apply_dev_cors`.
+
+**Q-5 resolved 2026-08-04 (asked ahead of schedule): companion JSON keyed
+by `stableKey`**, per the SPEC's own recommendation — needed by P2-4/P2-5,
+not this task, but resolved here since it was blocking those two next.
+
+**Result (2026-08-04).** New `KO/src/lib/cko/` module: `config.ts`
+(base URL + API key, both operator-entered via Settings and stored in
+`localStorage` under new `knowledgeos.*` keys — **never** a `VITE_`-prefixed
+build-time env var, so neither is ever baked into the static bundle;
+confirmed by grepping the production build output for the key's value after
+saving one), `client.ts` (`ckoIngest`/`ckoGetJob`/`ckoGetSource`/
+`ckoGetSources`/`ckoDigest`/`ckoFrameObjectUrl`, `CkoError`), `job.ts`
+(`pollCkoJob` + `ckoStageToJobStage`/`ckoStateToJobStatus` — maps
+media-worker's job states/stages onto the **existing** `Job`/`JobStage`/
+`JobStatus` vocabulary per the do-not-modify boundary, never inventing new
+stage strings), `ingest.ts` (`ingestCkoSource`, composing the above +
+`GET /source/{sid}` for `visual_status`).
+
+`KO/src/lib/types.ts`: `Note` gains `sourceId?` (marks a note CKO-backed;
+absent for every non-CKO kind, ADR-8); `JobFile` gains `degraded?`/
+`degradedReason?`.
+
+`KO/src/lib/generation/pipeline.ts`: `createNoteFromSources` now partitions
+inputs into CKO (`kind: "youtube"`) and non-CKO. Non-CKO inputs keep the
+exact prior sequential code path, untouched (ADR-8 do-not-modify — diffed by
+hand against the pre-change version). CKO inputs are submitted **concurrently**
+(`Promise.all`, not a sequential loop) since these are real async server jobs
+(ADR-2), each becoming its own `Note` (one `source_id` per artifact —
+merging distinct videos into one note doesn't fit I-NC6/I-NC7's model) with
+`sourceText: ""` and `blocks: []` (I-NC7: no cached source text; body
+generation is P2-3's job, not this one). A source landing `absent`/`unknown`
+sets `JobFile.degraded` (surfaced live in the job overlay) and is also
+carried onto the persisted note (`sourceMeta.visualStatus`), rendered as a
+persistent banner in `NoteView` — not just a toast that disappears on
+navigation, since the overlay itself unmounts the instant the job
+completes.
+
+**Verified live against the real stack**, `CKO_WRITER=media-worker` +
+`MEDIA_WORKER_DEV_CORS_ORIGIN=http://localhost:5173` set transiently: `docker
+compose up -d --build media-worker`, confirmed the debug port reachable and
+CORS behaving exactly as designed (preflight carries
+`Access-Control-Allow-Origin` **only** for the configured origin, a
+different `Origin` header gets no CORS headers at all, `/sources`
+unauthenticated still `401`s). Drove the actual browser (Playwright,
+headless Chromium, `frontend/` on `vite dev`) through onboarding → Settings
+(entered the real API key, "Save & connect" round-tripped `GET /sources`
+live and reported "59 sources") → Dashboard → "Website link" → a real,
+already-ingested source (`Q9fHJLSyd7Q`, the known degenerate-visual/`absent`
+source) → job overlay showed "Ingesting from the knowledge source…" → landed
+on a real note titled from the CKO manifest ("Day 19/40 — kubernetes
+configmap and secret…") carrying the degraded banner ("Limited visual
+coverage for this source (absent) — ingested anyway rather than silently
+treated as complete."), zero browser console errors. Reverted afterward:
+`docker compose up -d media-worker` back to defaults, reconfirmed
+`CKO_WRITER=goclaw`, no `MEDIA_WORKER_DEV_CORS_ORIGIN`, unauthenticated
+`/sources` `401`s, 59/59 sources intact.
+
+**AC-28 (concurrent submission), verified by test, not by this UI.**
+`CreateNoteModal`'s "link" field is single-URL — extending it to multi-URL
+paste wasn't asked for and would reopen the "one merged note vs. N notes"
+question ADR-8/I-NC6 already answer for the video case, so it was left
+alone. `createNoteFromSources` itself is generic over `IngestInput[]`
+regardless of caller, so AC-28-style concurrency (3 CKO ingests submitted
+before any resolves, 3 distinct notes with distinct `source_id`s) is
+exercised directly at that level — 18 new unit tests total across
+`lib/cko/client.test.ts`, `lib/cko/job.test.ts`, and a new describe block in
+`lib/generation/generation.test.ts`. 168/168 tests pass, typecheck and
+`npm run build` clean (confirmed the built bundle contains the storage
+**key name** but never a saved key **value**).
 
 ---
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   Engine,
   EngineCapabilities,
@@ -17,6 +17,11 @@ import {
   generateTitle,
 } from "./index";
 import { createNoteFromSources } from "./pipeline";
+import type { CkoIngestResult } from "../cko/ingest";
+import { ingestCkoSource } from "../cko/ingest";
+
+vi.mock("../cko/ingest", () => ({ ingestCkoSource: vi.fn() }));
+const mockIngestCkoSource = vi.mocked(ingestCkoSource);
 
 /* A deterministic in-memory engine: no network. Returns canned output keyed by
    the structured schemaName, and a fixed markdown doc for completions. */
@@ -171,5 +176,118 @@ describe("createNoteFromSources pipeline", () => {
     const note = await repo.getNote(id);
     expect(note!.title).toBe("Untitled Document");
     expect(note!.blocks).toHaveLength(0);
+  });
+});
+
+describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
+  const okResult = (over: Partial<CkoIngestResult> = {}): CkoIngestResult => ({
+    sourceId: "abc123XYZ_-",
+    title: "A CKO video",
+    visualStatus: "complete",
+    degraded: false,
+    ...over,
+  });
+
+  it("creates a note carrying source_id, with no cached source text (I-NC7)", async () => {
+    mockIngestCkoSource.mockResolvedValueOnce(okResult());
+    const repo = new Repo(memoryStore());
+    const engine = new FakeEngine();
+    const id = await createNoteFromSources({
+      repo,
+      engine,
+      inputs: [{ kind: "youtube", url: "https://youtu.be/abc123XYZ_-" }],
+    });
+    const note = await repo.getNote(id);
+    expect(note!.sourceId).toBe("abc123XYZ_-");
+    expect(note!.title).toBe("A CKO video");
+    expect(note!.sourceText).toBe("");
+    // No LLM call for a CKO note at this stage — body/title come from the CKO, not the engine.
+    expect(engine.completeCalls).toBe(0);
+  });
+
+  it("flags a degraded (absent/unknown visual) source instead of accepting it silently", async () => {
+    mockIngestCkoSource.mockResolvedValueOnce(
+      okResult({ visualStatus: "absent", degraded: true }),
+    );
+    const repo = new Repo(memoryStore());
+    const engine = new FakeEngine();
+    const jobs: boolean[] = [];
+    const id = await createNoteFromSources({
+      repo,
+      engine,
+      inputs: [{ kind: "youtube", url: "https://youtu.be/abc123XYZ_-" }],
+      onProgress: (j) => jobs.push(!!j.files?.[0]?.degraded),
+    });
+    const note = await repo.getNote(id);
+    expect(note!.sourceMeta?.visualStatus).toBe("absent");
+    expect(jobs.some(Boolean)).toBe(true);
+  });
+
+  it("surfaces a failed CKO ingest as a per-file error, not a thrown crash, when another source succeeds", async () => {
+    mockIngestCkoSource.mockRejectedValueOnce(new Error("ingest job failed"));
+    const repo = new Repo(memoryStore());
+    const engine = new FakeEngine();
+    const id = await createNoteFromSources({
+      repo,
+      engine,
+      inputs: [
+        { kind: "youtube", url: "https://youtu.be/bad" },
+        { kind: "text", text: "still works" },
+      ],
+    });
+    const note = await repo.getNote(id);
+    expect(note).toBeTruthy(); // the text source still produced a note
+  });
+
+  it("throws when every source (CKO and non-CKO) fails", async () => {
+    mockIngestCkoSource.mockRejectedValueOnce(new Error("ingest job failed"));
+    const repo = new Repo(memoryStore());
+    const engine = new FakeEngine();
+    await expect(
+      createNoteFromSources({
+        repo,
+        engine,
+        inputs: [{ kind: "youtube", url: "https://youtu.be/bad" }],
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("submits multiple CKO ingests concurrently, not sequentially (AC-28)", async () => {
+    mockIngestCkoSource.mockReset();
+    // No real timers: each mock call returns a promise this test resolves by
+    // hand, only after confirming ALL THREE were already called — proof this
+    // is a Promise.all-style submission, not a sequential await-then-next
+    // loop (which would only ever show one call at that checkpoint).
+    const resolvers: Array<() => void> = [];
+    mockIngestCkoSource.mockImplementation(
+      (url) =>
+        new Promise<CkoIngestResult>((resolve) => {
+          resolvers.push(() => resolve(okResult({ sourceId: url, title: url })));
+        }),
+    );
+    const repo = new Repo(memoryStore());
+    const engine = new FakeEngine();
+
+    const promise = createNoteFromSources({
+      repo,
+      engine,
+      inputs: [
+        { kind: "youtube", url: "https://youtu.be/aaaaaaaaaaa" },
+        { kind: "youtube", url: "https://youtu.be/bbbbbbbbbbb" },
+        { kind: "youtube", url: "https://youtu.be/ccccccccccc" },
+      ],
+    });
+
+    // Drain pending microtasks so every concurrent branch reaches its
+    // ingestCkoSource() call, without letting any real timer fire.
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+
+    expect(mockIngestCkoSource).toHaveBeenCalledTimes(3);
+    resolvers.forEach((r) => r());
+
+    await promise;
+    const notes = await repo.listNotes();
+    expect(notes).toHaveLength(3);
+    expect(new Set(notes.map((n) => n.sourceId)).size).toBe(3);
   });
 });

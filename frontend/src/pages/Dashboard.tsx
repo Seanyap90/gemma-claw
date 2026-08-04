@@ -456,16 +456,21 @@ function JobOverlay({ job }: { job: Job }) {
               <li key={i} className="flex items-center justify-between text-sm">
                 <span className="truncate text-ink-dim">{f.name}</span>
                 <span
+                  title={f.degraded ? f.degradedReason : undefined}
                   className={
                     f.status === "done"
-                      ? "text-green-600"
+                      ? f.degraded
+                        ? "text-amber-600"
+                        : "text-green-600"
                       : f.status === "error"
                         ? "text-danger-ink"
                         : "text-ink-faint"
                   }
                 >
                   {f.status === "done"
-                    ? "✓"
+                    ? f.degraded
+                      ? "⚠ limited"
+                      : "✓"
                     : f.status === "error"
                       ? f.error || "failed"
                       : f.status === "running"
