@@ -615,6 +615,17 @@ CKO_LEVEL1B = os.environ.get("CKO_LEVEL1B", "0") not in ("0", "", None)
 # retrieve/digest are byte-identical to pre-Phase-E (AC-6-equivalent for E).
 CKO_CORRECTIONS = os.environ.get("CKO_CORRECTIONS", "0") not in ("0", "", None)
 
+# P2-1/P3-1b (I-NC45, Q-6 resolved: media-worker). digest.sh does its OWN
+# windowing client-side in jq and is untouched -- these flags gate an
+# ADDITIVE field on /digest's response ("windowed"), never a change to the
+# existing `chunks`/`n_chunks` shape digest.sh (and any other consumer) reads
+# today. DIGEST_WINDOW_SEC and DIGEST_COLLAPSE_VISUAL are the SAME env var
+# names digest.sh already reads, reused rather than reinvented, so a
+# deployment tuning one tunes both renderers identically.
+DIGEST_WINDOWED = os.environ.get("DIGEST_WINDOWED", "0") not in ("0", "", None)
+DIGEST_WINDOW_SEC = int(os.environ.get("DIGEST_WINDOW_SEC", "180"))
+DIGEST_COLLAPSE_VISUAL = os.environ.get("DIGEST_COLLAPSE_VISUAL", "0") not in ("0", "", None)
+
 # P1-0b/ADR-1/I-NC47: which writer owns the CKO write path. "goclaw" (default)
 # is today's behavior, byte-unchanged -- /ingest performs no write and the
 # bash path (_write_memory_entries.sh, invoked from goclaw) is still the sole
@@ -1784,6 +1795,207 @@ def _ts_seconds(ts):
     return int(m.group(1)) * 60 + int(m.group(2)) if m else 1 << 30
 
 
+# P2-1 (NITRO-CKO-BACKLOG.md, I-NC4, I-NC5, I-NC30): port of
+# GC/tools/digest.sh's windowing (155 lines of jq), byte-for-byte for the
+# "placed" case -- Q-6 resolved this to media-worker (NITRO-CKO-SPEC.md),
+# so the ported windowing has exactly one home. digest.sh itself is
+# UNTOUCHED and stays the reference until the fallback is frozen (P2-1's own
+# do-not-modify boundary); it keeps computing its own rendering in bash and
+# never reads the "windowed" field this adds to /digest's response.
+#
+# ONE deliberate departure from digest.sh (I-NC30/F-16): digest.sh's window
+# filter requires a parseable timestamp, so a chunk whose locator doesn't
+# parse appears in NO window and is silently dropped -- the exact failure
+# class windowing was built to prevent. This port instead renders every such
+# chunk in an explicit terminal "unplaced" section, so
+# placed + unplaced == n_chunks always (AC-22). For every source in the
+# current corpus every chunk has a parseable timestamp, so this section is
+# always empty today and never perturbs byte parity with digest.sh (AC-39).
+_DIGITS_RE = re.compile(r"^[0-9]+$")
+_CAPTION_HEADING_RE = re.compile(r"^#[^\n]*\n\n")
+_CAPTION_TS_RE = re.compile(r"^\[[0-9]+:[0-9]{2}\][ ]*")
+
+
+def _digest_secs(ts):
+    """Port of digest.sh's `secs`: strips at most one leading '[' and one
+    trailing ']', splits on ':', and requires exactly two all-digit parts of
+    ANY length (not capped at 2, unlike _ts_seconds/TS_RETRIEVAL_RE
+    elsewhere in this file -- a different, more lenient rule specific to
+    this renderer, ported as-is)."""
+    if ts is None:
+        return None
+    s = ts
+    if s.startswith("["):
+        s = s[1:]
+    if s.endswith("]"):
+        s = s[:-1]
+    parts = s.split(":")
+    if len(parts) != 2 or not _DIGITS_RE.match(parts[0]) or not _DIGITS_RE.match(parts[1]):
+        return None
+    return int(parts[0]) * 60 + int(parts[1])
+
+
+def _digest_fmt(total_seconds):
+    """Port of digest.sh's `fmt`: seconds -> '[mm:ss]', mm never truncated."""
+    t = total_seconds or 0
+    return f"[{str(t // 60).zfill(2)}:{str(t % 60).zfill(2)}]"
+
+
+def _digest_tshow(ts):
+    """Port of digest.sh's `tshow`: normalize a chunk timestamp for display,
+    '[--:--]' when absent."""
+    s = ts if ts is not None else "--:--"
+    if s.startswith("["):
+        s = s[1:]
+    if s.endswith("]"):
+        s = s[:-1]
+    return f"[{s}]"
+
+
+def _strip_one_leading_slash(s):
+    """Port of jq's ltrimstr('/'): strips at most ONE leading slash, unlike
+    Python's str.lstrip which would strip every leading slash."""
+    return s[1:] if s.startswith("/") else s
+
+
+def _caption_body(text):
+    """Port of digest.sh's `caption_body`: strips the entry heading line and
+    a leading '[mm:ss] ' timestamp, so the Jaccard similarity measure runs on
+    caption text only (matching VR-B1's measurement basis)."""
+    text = text or ""
+    text = _CAPTION_HEADING_RE.sub("", text, count=1)
+    text = _CAPTION_TS_RE.sub("", text, count=1)
+    return text
+
+
+def _jaccard_similarity(a: set, b: set) -> float:
+    union = a | b
+    if not union:
+        return 1.0
+    return len(a & b) / len(union)
+
+
+def _digest_tokens(text):
+    return set(_VISUAL_TOKEN_RE.findall(_caption_body(text).lower()))
+
+
+def _group_visual(window_chunks, threshold=0.55):
+    """Port of digest.sh's `group_visual`: groups consecutive VISUAL chunks
+    within one window into runs by caption-token Jaccard similarity >=
+    threshold; a transcript chunk is always its own singleton group. Never
+    reorders, never looks outside the given window."""
+    groups = []
+    cur = None
+    curtok = None
+    for item in window_chunks:
+        if item.get("content_type") != "visual":
+            if cur is not None:
+                groups.append(cur)
+            groups.append([item])
+            cur = None
+            curtok = None
+        elif cur is None:
+            cur = [item]
+            curtok = _digest_tokens(item.get("text"))
+        else:
+            tk = _digest_tokens(item.get("text"))
+            if _jaccard_similarity(curtok, tk) >= threshold:
+                cur.append(item)
+            else:
+                groups.append(cur)
+                cur = [item]
+                curtok = tk
+    if cur is not None:
+        groups.append(cur)
+    return groups
+
+
+def _digest_corrected_line(chunk):
+    """Port of digest.sh's `corrected_line`."""
+    if not chunk.get("corrected"):
+        return ""
+    parts = [f"\"{c.get('original_text')}\" -> \"{c.get('corrected_text')}\" "
+            f"(reason: {c.get('reason')})" for c in chunk.get("corrections") or []]
+    return "\ncorrected: " + "; ".join(parts)
+
+
+def _render_digest_item(item):
+    """Port of digest.sh's `render_flat` (single item) / the singleton branch
+    of `render_group`."""
+    line = (f"{_digest_tshow(item.get('timestamp'))} ({item.get('content_type')}) "
+            f"{item.get('text')}")
+    fp = item.get("frame_path")
+    if fp:
+        line += f"\nframe: /{_strip_one_leading_slash(fp)}"
+    line += _digest_corrected_line(item)
+    line += "\n---"
+    return line
+
+
+def _render_digest_group(group):
+    """Port of digest.sh's `render_group`."""
+    if len(group) <= 1:
+        return _render_digest_item(group[0])
+    ts0, ts1, n = group[0].get("timestamp"), group[-1].get("timestamp"), len(group)
+    rep = group[0].get("text")
+    fp = next((g.get("frame_path") for g in group if g.get("frame_path")), None)
+    line = (f"{_digest_tshow(ts0)}–{_digest_tshow(ts1)} "
+            f"(visual, collapsed {n} frames) {rep}")
+    if fp:
+        line += f"\nframe: /{_strip_one_leading_slash(fp)}"
+    line += _digest_corrected_line(group[0])
+    line += "\n---"
+    return line
+
+
+def render_windowed_digest(chunks, window_sec=180, collapse=False):
+    """Port of digest.sh's main jq program. `chunks` is /digest's own chunk
+    list (same dicts, unmodified). Returns the full rendered text,
+    byte-identical to digest.sh's output for a source where every chunk has
+    a parseable timestamp (true of the whole corpus today) -- plus an
+    explicit unplaced section digest.sh does not have (I-NC30)."""
+    placed, unplaced = [], []
+    for c in chunks:
+        (placed if _digest_secs(c.get("timestamp")) is not None else unplaced).append(c)
+
+    parsed_secs = [_digest_secs(c.get("timestamp")) for c in placed]
+    maxsec = max(parsed_secs) if parsed_secs else 0
+    nwin = (maxsec // window_sec) + 1
+    ntot = len(chunks)
+
+    values = [
+        f"=== WHOLE-VIDEO DIGEST — {ntot} chunks, span {_digest_fmt(0)}–"
+        f"{_digest_fmt(maxsec)}, {nwin} window(s) of {window_sec}s ===",
+        "Write ONE section per window below, in timeline order. Every window "
+        "must appear in your answer; do not skip or merge the middle windows.",
+        "",
+    ]
+    for w in range(nwin):
+        lo, hi = w * window_sec, (w + 1) * window_sec
+        win = [c for c in placed if lo <= _digest_secs(c.get("timestamp")) < hi]
+        values.append(f"=== WINDOW {w + 1}/{nwin} — {_digest_fmt(lo)}–"
+                      f"{_digest_fmt(hi)} ===")
+        if not win:
+            values.append("(no indexed content in this window — say so "
+                          "briefly; do not invent content for it)")
+        elif collapse:
+            for group in _group_visual(win, 0.55):
+                values.append(_render_digest_group(group))
+        else:
+            for item in win:
+                values.append(_render_digest_item(item))
+        values.append("")
+
+    if unplaced:
+        values.append(f"=== UNPLACED — {len(unplaced)} chunk(s) with no "
+                      f"parseable timestamp (I-NC30: never dropped) ===")
+        for item in unplaced:
+            values.append(_render_digest_item(item))
+        values.append("")
+
+    return "\n".join(values) + "\n"
+
+
 @app.post("/digest")
 def digest_endpoint():
     """Whole-video read path (Option 1). Unlike /retrieve's top-k relevance slice,
@@ -1829,7 +2041,11 @@ def digest_endpoint():
                 chunk["corrected"] = True
                 chunk["corrections"] = applied
         chunks.append(chunk)
-    return jsonify(source_id=sid, chunks=chunks, n_chunks=len(chunks))
+    resp = {"source_id": sid, "chunks": chunks, "n_chunks": len(chunks)}
+    if DIGEST_WINDOWED:
+        resp["windowed"] = render_windowed_digest(
+            chunks, window_sec=DIGEST_WINDOW_SEC, collapse=DIGEST_COLLAPSE_VISUAL)
+    return jsonify(**resp)
 
 
 REQ_TS_RE = re.compile(r"^\[?(\d+):(\d{2})\]?$")

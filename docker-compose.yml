@@ -119,6 +119,14 @@ services:
       # only exercised when CKO_WRITER=media-worker. Same defaults as goclaw's.
       - LLAMA_URL=http://llama-server:8080
       - LLAMA_MODEL_NAME=local-model
+      # P2-1/P3-1b/I-NC45/Q-6: additive "windowed" field on /digest's
+      # response (media-worker owns the ported windowing). Default 0 = no
+      # such field, byte-identical to today; digest.sh never reads it
+      # either way. Same var names digest.sh already reads for its own
+      # (untouched) client-side rendering.
+      - DIGEST_WINDOWED=${DIGEST_WINDOWED:-0}
+      - DIGEST_WINDOW_SEC=${DIGEST_WINDOW_SEC:-180}
+      - DIGEST_COLLAPSE_VISUAL=${DIGEST_COLLAPSE_VISUAL:-0}
     volumes:
       - whisper-models:/models
       - media-spool:/spool

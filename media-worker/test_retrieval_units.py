@@ -550,5 +550,155 @@ class SourceEtagTests(unittest.TestCase):
         self.assertEqual(e1, e2)
 
 
+class DigestSecsTests(unittest.TestCase):
+    """P2-1: _digest_secs must match digest.sh's `secs` exactly -- any digit
+    length for both parts, NOT capped at 2 like _ts_seconds elsewhere."""
+
+    def test_bracketed(self):
+        self.assertEqual(server._digest_secs("[12:34]"), 12 * 60 + 34)
+
+    def test_unbracketed(self):
+        self.assertEqual(server._digest_secs("12:34"), 12 * 60 + 34)
+
+    def test_single_digit_seconds_is_valid(self):
+        # digest.sh's secs() does NOT require 2-digit seconds, unlike some
+        # other timestamp regexes in this file.
+        self.assertEqual(server._digest_secs("[12:3]"), 12 * 60 + 3)
+
+    def test_large_minutes(self):
+        self.assertEqual(server._digest_secs("[123:45]"), 123 * 60 + 45)
+
+    def test_none_is_none(self):
+        self.assertIsNone(server._digest_secs(None))
+
+    def test_malformed_is_none(self):
+        self.assertIsNone(server._digest_secs("not-a-timestamp"))
+        self.assertIsNone(server._digest_secs("[12]"))
+        self.assertIsNone(server._digest_secs(""))
+
+
+class DigestFmtTests(unittest.TestCase):
+    def test_zero(self):
+        self.assertEqual(server._digest_fmt(0), "[00:00]")
+
+    def test_small(self):
+        self.assertEqual(server._digest_fmt(754), "[12:34]")
+
+    def test_large_minutes_not_truncated(self):
+        self.assertEqual(server._digest_fmt(123 * 60 + 45), "[123:45]")
+
+    def test_none_defaults_to_zero(self):
+        self.assertEqual(server._digest_fmt(None), "[00:00]")
+
+
+class DigestTshowTests(unittest.TestCase):
+    def test_none_is_placeholder(self):
+        self.assertEqual(server._digest_tshow(None), "[--:--]")
+
+    def test_bracketed_passthrough(self):
+        self.assertEqual(server._digest_tshow("[12:34]"), "[12:34]")
+
+    def test_unbracketed_gets_wrapped(self):
+        self.assertEqual(server._digest_tshow("12:34"), "[12:34]")
+
+
+class CaptionBodyTests(unittest.TestCase):
+    def test_strips_heading_and_timestamp(self):
+        text = "# My Video — visual part 3\n\n[05:30] some caption text"
+        self.assertEqual(server._caption_body(text), "some caption text")
+
+    def test_no_heading_still_strips_timestamp(self):
+        text = "[05:30] some caption text"
+        self.assertEqual(server._caption_body(text), "some caption text")
+
+    def test_none_is_empty(self):
+        self.assertEqual(server._caption_body(None), "")
+
+
+class GroupVisualTests(unittest.TestCase):
+    def test_transcript_chunks_always_singleton(self):
+        chunks = [{"content_type": "transcript", "text": "a"},
+                 {"content_type": "transcript", "text": "a"}]
+        groups = server._group_visual(chunks)
+        self.assertEqual(len(groups), 2)
+        self.assertEqual([len(g) for g in groups], [1, 1])
+
+    def test_similar_visuals_merge(self):
+        chunks = [{"content_type": "visual", "text": "[00:01] kubectl get pods"},
+                 {"content_type": "visual", "text": "[00:05] kubectl get pods"}]
+        groups = server._group_visual(chunks, threshold=0.55)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]), 2)
+
+    def test_dissimilar_visuals_separate(self):
+        chunks = [{"content_type": "visual", "text": "[00:01] kubectl get pods"},
+                 {"content_type": "visual", "text": "[00:05] totally different content here"}]
+        groups = server._group_visual(chunks, threshold=0.55)
+        self.assertEqual(len(groups), 2)
+
+    def test_transcript_breaks_a_visual_run(self):
+        chunks = [{"content_type": "visual", "text": "[00:01] kubectl get pods"},
+                 {"content_type": "transcript", "text": "narration"},
+                 {"content_type": "visual", "text": "[00:05] kubectl get pods"}]
+        groups = server._group_visual(chunks, threshold=0.55)
+        self.assertEqual(len(groups), 3)
+
+
+class RenderWindowedDigestTests(unittest.TestCase):
+    """P2-1 / AC-5, AC-22: window coverage including empty windows, and
+    chunk conservation via the explicit unplaced section."""
+
+    def test_empty_window_says_so_explicitly(self):
+        chunks = [{"timestamp": "[00:01]", "content_type": "transcript",
+                  "text": "hello", "frame_path": None}]
+        text = server.render_windowed_digest(chunks, window_sec=180)
+        self.assertIn("=== WINDOW 1/1 —", text)
+        self.assertIn("hello", text)
+
+    def test_middle_window_not_dropped(self):
+        # One chunk at the start, one far past several window boundaries --
+        # every window in between must still get a header, even if empty.
+        chunks = [
+            {"timestamp": "[00:01]", "content_type": "transcript", "text": "start", "frame_path": None},
+            {"timestamp": "[10:01]", "content_type": "transcript", "text": "end", "frame_path": None},
+        ]
+        text = server.render_windowed_digest(chunks, window_sec=180)
+        for w in range(1, 5):
+            self.assertIn(f"=== WINDOW {w}/", text)
+        self.assertIn("(no indexed content in this window", text)
+
+    def test_conservation_placed_plus_unplaced_equals_total(self):
+        chunks = [
+            {"timestamp": "[00:01]", "content_type": "transcript", "text": "a", "frame_path": None},
+            {"timestamp": None, "content_type": "transcript", "text": "b", "frame_path": None},
+            {"timestamp": "not-a-timestamp", "content_type": "transcript", "text": "c", "frame_path": None},
+        ]
+        text = server.render_windowed_digest(chunks, window_sec=180)
+        self.assertIn("=== UNPLACED —", text)
+        self.assertIn("a", text)
+        self.assertIn("b", text)
+        self.assertIn("c", text)
+
+    def test_all_unplaced_never_renders_as_empty_document(self):
+        # I-NC30/F-21: a source whose chunks all lack parseable locators must
+        # still render every chunk (in the unplaced section), never as an
+        # empty document.
+        chunks = [
+            {"timestamp": None, "content_type": "transcript", "text": "only content here", "frame_path": None},
+        ]
+        text = server.render_windowed_digest(chunks, window_sec=180)
+        self.assertIn("only content here", text)
+        self.assertIn("=== UNPLACED —", text)
+
+    def test_frame_line_and_correction_line_rendered(self):
+        chunks = [{"timestamp": "[00:01]", "content_type": "visual",
+                  "text": "a caption", "frame_path": "frames/abc/abc-visual-001.jpg",
+                  "corrected": True, "corrections": [
+                      {"original_text": "x", "corrected_text": "y", "reason": "typo"}]}]
+        text = server.render_windowed_digest(chunks, window_sec=180)
+        self.assertIn("frame: /frames/abc/abc-visual-001.jpg", text)
+        self.assertIn('corrected: "x" -> "y" (reason: typo)', text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -201,7 +201,8 @@ contract: behind `MW_TOKENIZE_AT_INGEST`, default `0`, and a missing
 *Acceptance:* **AC-40** — ingest completes with llama-server stopped.
 *Spec:* I-NC44.
 
-**P3-1b — `/digest` stays byte-identical; windowing is additive.** **[V]**
+**P3-1b — `/digest` stays byte-identical; windowing is additive. [DONE —
+implemented together with P2-1, see §"P2-1" above.]** **[V]**
 `digest.sh:34` fetches `/digest` and windows **client-side in jq**; its header
 says it *"only reshapes /digest's rendering."* Changing `/digest`'s default
 response breaks goclaw's chat, which has no fallback inside its allowlist.
@@ -209,6 +210,10 @@ New rendering ships behind `DIGEST_WINDOWED`, default `0`.
 *Acceptance:* **AC-39** — at default, `/digest` and `digest.sh`'s rendered
 output are both byte-identical for all 59 sources, exercised through goclaw's
 deep-dive path end to end. *Spec:* I-NC45.
+**Result:** `DIGEST_WINDOWED=0` reverified byte-identical (no `windowed` key
+in the response); with the flag on, the new field matched `digest.sh`'s
+actual output for all 59 real sources in both rendering modes (flat and
+VR-C1 collapse) — see P2-1's result for the full methodology.
 
 **P0-10 — Freeze `IDENTITY.md` with the baseline.** The moment the P0 goclaw
 baseline is recorded, `IDENTITY.md` is frozen until AC-35 has been evaluated.
@@ -328,6 +333,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-5 | `269cb4d` | `chunk_index` exposed on `/digest` + `/retrieve` (not flag-gated); AC-7 verified live (before/after diff, all 3 named consumers re-run) |
 | P1-6 | `907b238` | `GET /source/{sid}` + `GET /sources`, strong ETag over content digests + projection generation; AC-20 verified live against all 59 real sources |
 | P1-7 | `e0d3b63` | Serialized `/index`/`/reindex_all` via shared lock, `423` on collision; verified live with real concurrent requests |
+| P2-1 + P3-1b | *(pending commit)* | Windowing ported into media-worker (Q-6 resolved), additive `windowed` field on `/digest` behind `DIGEST_WINDOWED`; AC-39 verified 59/59 real sources byte-identical, both rendering modes |
 
 **P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
 
@@ -346,7 +352,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-5 | **Done** — `chunk_index` exposed on `/digest`/`/retrieve`, AC-7 verified live | Not flag-gated; pure read-path addition |
 | P1-6 | **Done** — `GET /source/{sid}` + `GET /sources`, AC-20 verified against 59/59 real sources | Not flag-gated; pure read-path addition |
 | P1-7 | **Done** — serialized `/index`/`/reindex_all`, verified live with real concurrency | **P1 (P1-0–P1-7) is fully complete** |
-| P2–P9 | **Not started** | P2-1 (port timeline windowing, with conservation) is the natural next task |
+| P2-1 + P3-1b | **Done** — windowing ported (Q-6: media-worker), AC-39 verified 59/59 real sources, both modes | `digest.sh` untouched; additive `windowed` field, default off |
+| P2-2–P2-5, P3–P9 | **Not started** | P2-2 (ingest from the product surface) is next — first task touching `frontend/` |
 
 ### Open spec questions
 
@@ -850,7 +857,7 @@ CKO underneath, before any new abstraction exists.
 
 ---
 
-### P2-1 — Port the timeline windowing, with conservation
+### P2-1 — Port the timeline windowing, with conservation **[DONE — `MW/server.py`]**
 
 | | |
 |---|---|
@@ -862,6 +869,50 @@ CKO underneath, before any new abstraction exists.
 | **Do-not-modify** | The window width default (180 s). The empty-window wording, which instructs the model not to invent content. The collapse threshold and its token definition, which are a measured value and not independently configurable. The interleaving order of transcript and visual chunks. `GC/tools/digest.sh` itself — it stays as the reference until the fallback is frozen. |
 | **Acceptance test** | AC-22: for every source in the hand set, placed + unplaced chunk counts equal the digest's chunk count. AC-5: for a video ≥20 min, one section per window including empty ones, verified against the recorded middle-drop case. A synthetic source whose chunks all lack parseable locators renders every chunk in the unplaced section and never as an empty document. Section coverage matches the reference implementation on all hand-set sources. |
 | **Spec refs** | I-NC4, I-NC5, I-NC30, AC-5, AC-22, §9 |
+
+**Q-6 resolved before implementation: media-worker, not the frontend.** The
+`NA/src/lib/**` "Files touched" cell above is stale v1.0/v2.0 wording — the
+spec's own open-question ledger (Q-6, `NITRO-CKO-SPEC.md`) flags "who
+renders the windows" as undecided and recommends media-worker "so the
+ported windowing has exactly one home and the differential test in AC-23
+covers it." Confirmed with the user before writing code; this is the same
+call already implicit in P3-1b's `DIGEST_WINDOWED` flag (which names
+media-worker as the owner) — P2-1 and P3-1b are the same deliverable from
+two drafts of the backlog and are implemented together here.
+
+**Result (2026-08-04).** Byte-for-byte port of digest.sh's 155-line jq
+program into `MW/server.py`: `_digest_secs`/`_digest_fmt`/`_digest_tshow`
+(timestamp parse/format, including digest.sh's own more-lenient `secs` —
+any digit length, not capped at 2 like other timestamp regexes in this
+file), `_caption_body`/`_digest_tokens`/`_jaccard_similarity`/
+`_group_visual` (the VR-C1 collapse logic, 0.55 threshold), `_render_digest_item`/`_render_digest_group`/`render_windowed_digest` (the
+main window-and-render pass). Ships as an **additive** `"windowed"` field on
+`/digest`'s response, behind `DIGEST_WINDOWED` (default `0`) — the same
+`DIGEST_WINDOW_SEC`/`DIGEST_COLLAPSE_VISUAL` env var names digest.sh already
+reads, reused rather than reinvented. `digest.sh` itself is untouched and
+never reads the new field. 15 new unit tests (timestamp parsing, caption
+tokenization, grouping, and window-coverage/conservation/unplaced-section
+cases) — 98/98 total pass.
+
+**I-NC30 fix included, not just the port.** digest.sh's window filter drops
+any chunk whose timestamp doesn't parse — this port instead renders every
+such chunk in an explicit terminal `=== UNPLACED ===` section, so
+placed + unplaced == n_chunks always (AC-22). **Verified against the real
+corpus: 0/59 sources have any unparseable-timestamp chunk today**, so this
+section is exercised only by synthetic unit tests, same honesty as the
+P1-1 (>99-min) and P1-4 (unknown visual_status) gaps — not fabricated
+against real data that doesn't exist.
+
+**AC-39/AC-5, verified live against the full real corpus, not a sample.**
+At the production default (`DIGEST_WINDOWED=0`) `/digest`'s response is
+unchanged (no `windowed` key) — reverified before and after. With the flag
+on, compared this port's `"windowed"` field against `digest.sh`'s actual
+bash/jq output (`docker exec goclaw /tools/digest.sh <sid>`) for **all 59
+real sources, in both rendering modes**: **59/59 byte-identical** at
+`DIGEST_COLLAPSE_VISUAL=0` (production default) and **59/59
+byte-identical** at `DIGEST_COLLAPSE_VISUAL=1` (the VR-C1 collapse path),
+including the largest source (86 chunks, heavy visual collapsing exercised)
+and the degenerate-visual source.
 
 ---
 
