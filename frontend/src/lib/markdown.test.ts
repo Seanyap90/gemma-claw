@@ -158,6 +158,47 @@ describe("blocksToMarkdown", () => {
   });
 });
 
+describe("frame blocks (P2-5, AC-8)", () => {
+  it("parses a whole-line image as a frame block, distinct from a paragraph", () => {
+    const blocks = markdownToBlocks("![03:45](abc123/frame_0007.jpg)");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({
+      type: "frame",
+      text: "03:45",
+      framePath: "abc123/frame_0007.jpg",
+    });
+  });
+
+  it("does not treat an inline image within running prose as a frame block", () => {
+    const blocks = markdownToBlocks("See the diagram ![x](y.jpg) above for context.");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].type).toBe("paragraph");
+  });
+
+  it("serializes a frame block back to whole-line image markdown", () => {
+    const md = blocksToMarkdown([
+      { id: "1", type: "frame", text: "12:00", framePath: "src/frame_0003.jpg" },
+    ]);
+    expect(md.trim()).toBe("![12:00](src/frame_0003.jpg)");
+  });
+
+  it("survives a full blocks -> markdown -> blocks round trip, intact and in position (AC-8)", () => {
+    const original: Block[] = [
+      { id: "1", type: "heading1", text: "Overview" },
+      { id: "2", type: "paragraph", text: "Some verbatim content here." },
+      { id: "3", type: "frame", text: "[02:00]", framePath: "abc/frame_0002.jpg" },
+      { id: "4", type: "paragraph", text: "More content after the frame." },
+    ];
+    const md = blocksToMarkdown(original);
+    const reparsed = markdownToBlocks(md);
+    const strip = (bs: Block[]) => bs.map(({ id: _id, ...rest }) => rest);
+    expect(strip(reparsed)).toEqual(strip(original));
+    // "in position": the frame is still the 3rd block, between its neighbors.
+    expect(reparsed[2].type).toBe("frame");
+    expect(reparsed[2].framePath).toBe("abc/frame_0002.jpg");
+  });
+});
+
 describe("plainText", () => {
   it("concatenates block text, including table cells, and drops empties", () => {
     const blocks: Block[] = [

@@ -36,3 +36,13 @@ export function clearCkoConfig(): void {
 export function hasCkoConfig(): boolean {
   return loadCkoConfig().apiKey.length > 0;
 }
+
+/* P2-5 follow-up: distinct from hasCkoConfig -- true once Settings has been
+   saved at least once, even with a blank API key. Lets a deployment running
+   with MEDIA_WORKER_REQUIRE_AUTH=0 skip pasting a key entirely after one
+   "Save & connect" click, while a browser that's never touched Settings at
+   all still gets the friendly "add it in Settings" error rather than a raw
+   401 from the server. */
+export function isCkoConfigured(): boolean {
+  return localStorage.getItem(LS_BASE_URL) !== null || localStorage.getItem(LS_API_KEY) !== null;
+}

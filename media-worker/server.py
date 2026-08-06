@@ -60,6 +60,16 @@ app = Flask(__name__)
 # CSRF requirement, and no separate CSRF token is used.
 API_KEY = os.environ.get("MEDIA_WORKER_API_KEY", "")
 
+# Dev-only auth bypass, requested during P2-5 follow-up work (NITRO-CKO-
+# BACKLOG.md): default "1" = P0-6's behavior unchanged (every non-/health,
+# non-OPTIONS request needs a matching X-API-Key). "0" disables the check
+# entirely, for every route -- there is exactly one enforcement point
+# (_require_api_key below), so this is a single, uniform toggle, not a
+# per-route patchwork. Never flip this in a deployment reachable by anyone
+# but the operator; it removes P0-6's entire trust boundary, not just the
+# frontend's need to paste a key.
+REQUIRE_AUTH = os.environ.get("MEDIA_WORKER_REQUIRE_AUTH", "1") not in ("0", "", None)
+
 # P2-2 (NITRO-CKO-BACKLOG.md): dev-only CORS bridge. Empty by default -- the
 # route stays byte-identical to P0-6's no-CORS design (I-NC34) unless a
 # developer opts in, because the reverse proxy (P0-5) isn't built yet and the
@@ -67,11 +77,21 @@ API_KEY = os.environ.get("MEDIA_WORKER_API_KEY", "")
 # X-API-Key is still required on every non-/health request either way; this
 # only widens WHICH origins are allowed to complete the browser's CORS
 # preflight for a request that still has to carry a correct key.
-DEV_CORS_ORIGIN = os.environ.get("MEDIA_WORKER_DEV_CORS_ORIGIN", "")
+#
+# Accepts a comma-separated list: the dev server is reachable both as
+# http://localhost:5173 and over Tailscale as http://<ts-ip>:5173, and browser
+# storage is origin-scoped, so the same work has to be done from each one.
+# Each entry is still matched EXACTLY and echoed back individually -- never a
+# wildcard, and never the request's own Origin unless it is on this list.
+DEV_CORS_ORIGINS = tuple(
+    o.strip() for o in os.environ.get("MEDIA_WORKER_DEV_CORS_ORIGIN", "").split(",") if o.strip()
+)
 
 
 @app.before_request
 def _require_api_key():
+    if not REQUIRE_AUTH:
+        return None
     if request.path == "/health":
         return None
     if request.method == "OPTIONS":
@@ -87,12 +107,12 @@ def _require_api_key():
 
 @app.after_request
 def _apply_dev_cors(response):
-    if not DEV_CORS_ORIGIN:
+    if not DEV_CORS_ORIGINS:
         return response
     origin = request.headers.get("Origin", "")
-    if origin != DEV_CORS_ORIGIN:
+    if origin not in DEV_CORS_ORIGINS:
         return response
-    response.headers["Access-Control-Allow-Origin"] = DEV_CORS_ORIGIN
+    response.headers["Access-Control-Allow-Origin"] = origin
     response.headers["Access-Control-Allow-Headers"] = "X-API-Key, Content-Type"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     response.headers["Vary"] = "Origin"

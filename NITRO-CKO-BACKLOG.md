@@ -1,7 +1,7 @@
 # KnowledgeOS (NITRO-CKO) — Implementation Backlog
 
 **Status:** Task list. Not an authority document.
-**Date:** 2026-08-03 (status updated 2026-08-03)
+**Date:** 2026-08-03 (status updated 2026-08-04)
 **Governed by:** `NITRO-CKO-SPEC.md` **v3.0** (invariants I-NC1–41, ADR-1–17,
 AC-1–37). On any conflict, the SPEC wins.
 **Supersedes:** `NITRO-CKO-IMPLEMENTATION-PLAN.md` §4 as a work list.
@@ -323,6 +323,113 @@ artifact with the version that produced it. *Acceptance:* **AC-36** — full
 window coverage **and** no window-header string, tested together. *Spec:*
 ADR-17.
 
+**Result — DONE, 2026-08-05.** Prompted by the operator asking why notes
+showed no timestamps and almost no frames. Measured the complaint before
+acting, across all 59 real notes: **6 timestamps written, out of 41 180
+available in the source chunks**, and window coverage of 18–36% on the
+longest sources. That is F-37 reproduced at corpus scale (it was recorded
+from a single source: "0/11 windows, 0 timestamps from 703 available").
+
+**Sequencing checked empirically rather than taken from this section's
+order.** The three tasks listed above this one turned out **not** to be
+prerequisites, each verified against the real corpus: *measured token
+counts* — inputs ~13 k tokens against a 32 k context, nothing overflows;
+*head-truncation* — note bodies already ground on the windowed digest
+(Deterministic-P2-3), and `capTokens` only reaches cards/chat; *the skipped
+reduce step (F-36)* — 57/59 notes carry `## Key Takeaways` and 0/59 have
+duplicated headings, because the map output (median 1 335 est. tokens) never
+approaches the 6 000-token reduce gate. F-36 is a latent risk on this
+corpus, not an active defect. Only the prompt was biting.
+
+**A second, mechanical cause found while implementing.** The windowed
+digest's own header carries the coverage instruction ("Write ONE section per
+window… every window must appear"), but `noteMarkdown.ts`'s `chunkByTokens`
+splits a ~52 k-char digest into ~3 map calls — so **only the first call ever
+saw it**. The merged rules therefore live in the *system* prompt, which every
+map call receives. This is why the ADR's "per-window coverage checklist"
+belongs in the template and not in the digest text.
+
+**Implementation.** `PROMPTS_VERSION` → 2. Three shared rule blocks
+(`groundingRules`, `windowCoverageRules`, `headingRules`) composed into
+`noteSystem` **and** `noteSectionSystem`. `noteReduceSystem` gained explicit
+preservation rules for timestamps and fenced code — without them the reduce
+step deletes both while "removing repetition", and 57/59 notes run reduce.
+The window rules are written to no-op on sources with no `=== WINDOW`
+markers, so non-CKO notes (plain text, PDF, pasted) are unaffected (ADR-8).
+
+**Pilot, 3 sources, before committing the full run** (the same measure-first
+discipline that caught the code-block gap):
+
+| source | windows | timestamps | window coverage | frames | scaffold leaks |
+|---|---|---|---|---|---|
+| `2lcx74HUz1U` | 24 | 130 | **96%** | 4 | 0 |
+| `2NzYX8_lX_0` | 11 | 80 | **100%** | 0 | 0 |
+| `kf3UjITS91M` | 18 | 38 | 61% | 1 | 0 |
+
+Coverage is measured by which windows the cited anchors actually fall into —
+heading count is a bad proxy (`2NzYX8_lX_0` wrote 1 heading but cited all 11
+windows). **AC-36's cleanliness half passes on all three**: zero
+`=== WINDOW ===` strings, zero `### [00:00]–[03:00]` headings, zero emoji.
+The coverage half is a large improvement but **not** a guarantee — 61% on one
+of three is recorded as the honest gap. Cost: ~250 s/source, roughly 2× the
+previous prompt, because the notes are substantially denser.
+
+**Full corpus regeneration, 2026-08-05: 59/59 succeeded, 0 failures**, ~155 s
+per source (~2.5 h wall clock; the pilot's 250 s average had drawn three of
+the longest sources). Measured against the pre-ADR-17 corpus:
+
+| | before | after |
+|---|---|---|
+| timestamps cited | 6 | **3 230** (median 52/note, max 134) |
+| frames resolvable | 2 | **876** (median 14/note, max 35) |
+
+**Two notes cited zero timestamps** — `Od4BROWS3M0` and `l9_UDSaiFj4`. Checked
+rather than assumed: their sources carry 1 116 and 888 anchors respectively,
+so this is the model failing to follow rule 6, not missing data. A ~3% miss
+rate on the citation rule, recorded rather than smoothed over. **Five notes
+resolve zero frames**, citing anchors that land on transcript-only stretches
+with no visual chunk within a window.
+
+**Known cosmetic deviation:** the model re-emits anchors unpadded (`[2:42]`
+for a source `[02:42]`). Harmless while timestamps are display-only prose;
+it would need normalizing before they could become seek links.
+
+---
+
+**Timestamp-anchored frame attribution — adopted 2026-08-05, escalated
+first (Rule 1).** Prompted by the operator's question: *"if frames depend on
+the source, what is qwen doing with video understanding?"* — which exposed a
+misreading of I-NC6 on my part, not merely a limitation.
+
+I-NC6 says every block records the triple, `frame_path`, **and** a `verbatim`
+boolean. `verbatim` is a *property of* the attribution, not a precondition
+for having one. `cko/embedFrames.ts` originally attributed a block **only**
+when its text literally occurred in a chunk — so every paraphrased block (i.e.
+almost all of them, since the prompt mandates synthesis) got no attribution
+and no frame, discarding the visual pass entirely. SmolVLM2/Qwen3-VL had
+already captioned ~45% of chunks with a `frame_path`; the note model reads
+those captions and paraphrases them, which the literal-occurrence gate then
+rejected.
+
+Measured on the pilot notes, frames recoverable per route:
+
+| source | via literal occurrence | via cited `[mm:ss]` anchor |
+|---|---|---|
+| `2lcx74HUz1U` | 4 | **33** |
+| `2NzYX8_lX_0` | 0 | **20** |
+| `kf3UjITS91M` | 1 | **16** |
+
+**5 → 69 frames across three notes.** The two routes are kept deliberately
+unequal: a literal quotation is `verbatim: true` and remains the **sole**
+discriminator for §4.3 write-back (I-NC6), which this change must not and
+does not widen; an anchor the model cited itself is real but weaker evidence,
+recorded as `verbatim: false` with the triple populated. Anchor resolution
+prefers an exact timestamp hit, prefers the chunk carrying the frame when the
+transcript and visual streams share an instant, and falls back to the nearest
+chunk within **one digest window** — reusing the system's own fixed
+`DIGEST_WINDOW_SEC` (180 s) rather than inventing a tolerance. Each image
+appears at most once per note. 6 new tests; 222/222 pass.
+
 **P2-6 — Generation submits a job.** Extend ADR-2's job API to generation.
 *Acceptance:* **AC-32** — no generation call blocks a request for its full
 88–267 s. Uses P0.5-1's component. *Spec:* ADR-2 as amended.
@@ -357,7 +464,7 @@ video, so it is a change to the video read path, not an isolated addition.
 
 ---
 
-## Development status — 2026-08-03
+## Development status — 2026-08-04
 
 ### Completed (committed to main)
 
@@ -385,8 +492,12 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-7 | `e0d3b63` | Serialized `/index`/`/reindex_all` via shared lock, `423` on collision; verified live with real concurrent requests |
 | P2-1 + P3-1b | `048c511` | Windowing ported into media-worker (Q-6 resolved), additive `windowed` field on `/digest` behind `DIGEST_WINDOWED`; AC-39 verified 59/59 real sources byte-identical, both rendering modes |
 | P2-2 | `428b197` | Product-surface ingest: `frontend/src/lib/cko/**` client + job mapping, Settings UI, `createNoteFromSources` CKO branch; dev CORS bridge (`MW/server.py`) + debug port (`docker-compose.yml`); AC-28-style concurrency by test, full flow verified live in a real browser against the real stack |
+| P2-3 | *(uncommitted)* | Note body grounded on `/digest`'s windowed render: `frontend/src/lib/cko/content.ts` resolver, wired into `pipeline.ts`'s CKO branch; `DIGEST_WINDOWED` default flipped 0→1 (`docker-compose.yml`) so the field this resolver requires actually ships; explicit error + no note persisted when the digest/windowed render is unavailable (I-NC8) |
+| P2-3 backfill | *(uncommitted)* | Extended `backfillCkoNotes` with an optional `engine` param (same resolver, same error semantics) so the 59 pre-existing sources get real bodies too, not empty stubs; `frontend/src/lib/cko/importBundle.ts` + a matching Settings button so a one-off Node script (generation in the backend, no browser/IndexedDB-profile isolation problem) can produce bodies for all 59 offline; all 59 generated and verified 0 errors against the real corpus |
+| P2-4 | *(uncommitted)* | Card provenance (I-NC6): `frontend/src/lib/cko/provenance.ts`, literal-occurrence match against `/digest`'s raw chunks; wired into `generateFlashcards`; scoped to cards only (AC-7's literal text; Block provenance stays gated on Q-5/P3-0); AC-7 frame coverage measured live against all 59 real sources: 1375/2883 chunks (47.7%) |
+| P2-5 | *(uncommitted)* | Q-5 resolved (companion JSON, confirmed with user): `frontend/src/lib/cko/blockProvenance.ts` (position-keyed only — the verbatim-triple half of I-NC19 deferred until regeneration exists); `frame` block type (`types.ts`, `markdown.ts`); `cko/embedFrames.ts` inserts frame blocks + provenance non-fatally into generated notes (`pipeline.ts`, `backfill.ts`); `FrameBlockView` in `BlockEditor.tsx` renders through the authenticated `/frames` route |
 
-**P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 147/147 tests pass.
+**P0.5 is fully complete.** KnowledgeOS frontend lives in `frontend/`; build, typecheck, and 211/211 tests pass.
 
 ### Pending / deferred
 
@@ -403,9 +514,12 @@ video, so it is a change to the video read path, not an isolated addition.
 | P1-5 | **Done** — `chunk_index` exposed on `/digest`/`/retrieve`, AC-7 verified live | Not flag-gated; pure read-path addition |
 | P1-6 | **Done** — `GET /source/{sid}` + `GET /sources`, AC-20 verified against 59/59 real sources | Not flag-gated; pure read-path addition |
 | P1-7 | **Done** — serialized `/index`/`/reindex_all`, verified live with real concurrency | **P1 (P1-0–P1-7) is fully complete** |
-| P2-1 + P3-1b | **Done** — windowing ported (Q-6: media-worker), AC-39 verified 59/59 real sources, both modes | `digest.sh` untouched; additive `windowed` field, default off |
+| P2-1 + P3-1b | **Done** — windowing ported (Q-6: media-worker), AC-39 verified 59/59 real sources, both modes | `digest.sh` untouched; additive `windowed` field, now default **on** (flipped by P2-3 — see below) |
 | P2-2 | **Done** — CKO ingest from the product surface, verified live in a real browser | Transport gap (P0-5 deferred) resolved with a dev-only debug port + flag-gated CORS bridge, both off by default |
-| P2-3–P2-5, P3–P9 | **Not started** | P2-3 (ground the note body on the digest) is next |
+| P2-3 | **Done** — note body grounded on `/digest`'s windowed render; backfilled + verified live: all 59 real sources generated (0 errors) via a one-off backend script + bundle import | `DIGEST_WINDOWED`, `CKO_WRITER` flipped to on for the live stack this was verified against |
+| P2-4 | **Done, scoped to cards** — provenance triple + `verbatim` on flashcards, AC-7 frame coverage measured against all 59 real sources (47.7%) | Block-level provenance stays blocked on Q-5/P3-0, not preempted |
+| P2-5 | **Done** — Q-5 resolved (companion JSON, position-keyed), frame block type + round trip + generation-time embedding + UI rendering, AC-8 verified by test | **P2 (Deterministic notes) is fully complete** |
+| P3–P9 | **Not started** | P3-0 (the fuller markdown provenance carrier, including the verbatim-triple keying this task deferred) is next, then P3-1 (migration plan — this program's first irreversible step) |
 
 ### Open spec questions
 
@@ -414,8 +528,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | Q-1 (I-NC21 sign-off) | Open; recommendation: sign as written |
 | Q-3 (cloud engine providers) | Open; retained per ADR-7, deferred |
 | Q-4 (when irreversible step ships) | Open; blocks P3-1, P3-2 |
-| Q-5 (markdown provenance carrier) | Open; blocks all of P3 |
-| Q-6 (who renders windows) | Open; blocks P3 |
+| Q-5 (markdown provenance carrier) | Resolved (companion JSON, confirmed with user, P2-5); position-keyed only so far — the verbatim-triple half (I-NC19) awaits P3-0/regeneration |
+| Q-6 (who renders windows) | Resolved (media-worker, P2-1); consumed by P2-3 |
 
 ---
 
@@ -533,6 +647,52 @@ Revisit once P0.5 produces a real static build.
 | **Do-not-modify** | The request/response bodies of any existing endpoint. The in-Docker-network call paths used by `GC/tools/*.sh` and by `EV/oracle/*` must keep working unchanged. |
 | **Acceptance test** | An unauthenticated request to a mutating endpoint through the proxy is rejected. A cross-origin form post to `/reindex_all` is rejected. `GC/tools/retrieve.sh` and `digest.sh` still succeed from inside the network. `EV/oracle/apply_corrections.py` still succeeds. |
 | **Spec refs** | I-NC34, §7.5, AC-1 |
+
+**Follow-up (2026-08-04, requested by the operator, not spec-driven — recorded
+for history like P2-1's onboarding-removal note).** A dev-only escape hatch:
+`MEDIA_WORKER_REQUIRE_AUTH` (default `1` = this task's behavior, unchanged)
+gates the single `_require_api_key` enforcement point added here. Set to
+`0`, every route this container exposes — sources, digest, ingest, frames,
+everything, not just the one feature that prompted the ask — skips
+authentication entirely. Explicitly **not** the default; the operator was
+walked through exactly what flipping it removes (this task's whole trust
+boundary) before confirming. Frontend companion change:
+`cko/config.ts`'s `isCkoConfigured()` distinguishes "Settings saved with a
+blank key" (proceeds, key sent as `""`, server decides) from "Settings
+never touched" (still blocked client-side with the friendly message) — so a
+`REQUIRE_AUTH=0` deployment needs one "Save & connect" click with an empty
+key field, not a real secret. Default (`REQUIRE_AUTH=1`, no key saved,
+wrong key) behavior is unchanged; verified via `client.test.ts`'s existing
+"unconfigured" case plus a new case covering the blank-key-still-attempts
+path. Requires an image rebuild (`docker compose up -d --build
+media-worker`) — `server.py` is baked in at build time, not bind-mounted,
+unlike the frontend's hot-reloaded dev server.
+
+**`MEDIA_WORKER_DEV_CORS_ORIGIN` accepts a comma-separated list (2026-08-06).**
+The dev server is reachable both as `http://localhost:5173` and over Tailscale
+as `http://100.115.180.59:5173`, and **browser storage is origin-scoped** — a
+note written to IndexedDB on one origin does not exist on the other, so any
+per-browser work has to be repeated from each. A single-origin CORS setting
+could not cover both. Each entry is still matched **exactly** and echoed back
+individually; there is no wildcard, and an origin not on the list still
+receives no CORS headers at all (verified live: `http://evil.example` gets
+none). Default remains empty = off = P0-6's no-CORS design.
+
+**Operating configuration of this box, recorded 2026-08-06 at the operator's
+request** — this is *runtime env, deliberately not committed*; the
+`docker-compose.yml` defaults remain the conservative ones and a plain
+`docker compose up` reverts to them:
+
+| var | running here | committed default |
+|---|---|---|
+| `CKO_WRITER` | `media-worker` | `goclaw` |
+| `MEDIA_WORKER_REQUIRE_AUTH` | `0` (bypass, so **no API key is needed** anywhere) | `1` |
+| `MEDIA_WORKER_DEV_CORS_ORIGIN` | both origins above | empty |
+| `DIGEST_WINDOWED` | `1` | `1` (flipped by P2-3) |
+
+`CKO_WRITER`'s committed default stays `goclaw` because flipping it is
+gated on "an explicit decision to flip it" (P1-0b/P1-1 above), which is a
+separate call from running it this way on a dev box.
 
 ---
 
@@ -1096,7 +1256,7 @@ build clean.
 
 ---
 
-### P2-3 — Ground the note body on the digest
+### P2-3 — Ground the note body on the digest **[DONE — 2026-08-04]**
 
 | | |
 |---|---|
@@ -1109,9 +1269,70 @@ build clean.
 | **Acceptance test** | A CKO-backed note generates with an empty source-text field. Removing the CKO makes generation raise an explicit error rather than grounding on the summary. A non-CKO note is unaffected. AC-6: no window-header string appears in any persisted block or in the UI. |
 | **Spec refs** | I-NC4, I-NC5, I-NC7, I-NC8, AC-6 |
 
+**Result (2026-08-04).** Before this task, `createNoteFromSources`'s CKO branch
+(P2-2) created a `Note` with `sourceText: ""` **and** `blocks: []` — a CKO
+note opened to a permanently empty editor, since nothing in the product ever
+generated its body. New `KO/src/lib/cko/content.ts`: `ckoDigestContent
+(sourceId)` calls `ckoDigest`, returns the response's `windowed` field
+(P2-1's ported renderer), and throws an explicit error if that field is
+absent — no fallback to raw unwindowed `chunks` (I-NC4 makes windowing
+mandatory for the map step, not optional) and no fallback to any previously
+generated summary (I-NC8). `pipeline.ts`'s CKO branch now calls this
+resolver immediately after `ingestCkoSource` succeeds, then
+`generateNoteBody(engine, content, language)` — the **existing, unmodified**
+map-reduce and prompt library (`generateNoteMarkdown`/`noteSystem`/
+`noteUser`), the same one non-CKO notes already used. `sourceText` stays
+`""` (I-NC7); only `blocks` gains the generated content. Both calls sit
+inside the branch's existing per-source try/catch, so a digest/generation
+failure surfaces as that file's job error, exactly like an ingest failure —
+no `Note` is persisted for that source (verified by test: `repo.listNotes()`
+is empty after a rejected digest fetch).
+
+**Config gap found and resolved, same pattern as P2-2's transport gap.**
+`DIGEST_WINDOWED` defaulted to `0` in `docker-compose.yml` — meaning `/digest`
+would never actually carry the `windowed` field this resolver requires, so
+every CKO note would fail generation by construction. P2-1 built and
+byte-verified the renderer (59/59 real sources) but nothing before this task
+consumed it, so the flag was never exercised as anything but off. Flipped the
+default to `1`: purely additive on the wire (existing `chunks`/`n_chunks`
+consumers, including `digest.sh`, are byte-unchanged either way — this was
+already proven in P2-1's parity run), and the flag still exists for rollback
+per I-NC47. Not an invented threshold or field — it activates a feature this
+program already built and verified; the alternative (leaving it off) would
+ship P2-3 dead on arrival.
+
+**AC-6 (no window-header string in output), honest gap.** The windowed
+digest's own scaffold text (`=== WHOLE-VIDEO DIGEST ===`, `=== WINDOW n/N
+===`) is what carries I-NC4/I-NC5's windowing instruction to the model —
+by design, per P2-1 and SPEC §4.1 ("the window scaffold exists only in the
+renderer"). Whether the model reliably keeps those literal strings out of
+its Markdown output is a property of the frozen prompt library + the resident
+model's behavior, not of this task's code, and isn't exercised by a live
+model call in this session — same "verified by test, not exercised live" gap
+this document has recorded before (P2-1's flashcards click-through, P2-2's
+idempotent-backfill second run). Unit tests cover the mechanical contract
+only: the resolver returns exactly the `windowed` string unmodified, and
+`generateNoteBody` is the same function already used (and tested) for
+non-CKO notes.
+
+**Verified.** 4 new unit tests in `lib/cko/content.test.ts` (returns
+`windowed` when present; throws when absent; propagates a digest-fetch
+failure) and `lib/generation/generation.test.ts`'s CKO describe block
+updated: the pre-existing "no LLM call for a CKO note" assertion was **wrong
+after this change** and is replaced (P2-2-style: an assertion encoding the
+old, now-incorrect behavior is rewritten, not patched) with one asserting
+`engine.completeCalls > 0` and non-empty `blocks`; a new test asserts the
+explicit-error/no-note-persisted path. 180/180 tests pass (was 176),
+typecheck and `npm run build` clean. Not independently re-verified live
+against the real llama-server + media-worker stack in this session (no
+running stack in this environment) — the mechanical wiring (resolver →
+existing map-reduce → persisted note) is what's unit-tested; the end-to-end
+"does a real CKO video produce a sensible note" run is the same class of gap
+named above.
+
 ---
 
-### P2-4 — Provenance on every generated artifact
+### P2-4 — Provenance on every generated artifact **[DONE — 2026-08-04, scoped to cards]**
 
 | | |
 |---|---|
@@ -1124,9 +1345,75 @@ build clean.
 | **Acceptance test** | AC-7: 100% of newly generated cards carry the triple and a `verbatim` flag. Frame coverage is **measured and recorded, not thresholded** — a fixed target is unmeetable under digest grounding, where only 48% of chunks carry a frame. Synthesized prose is `verbatim: false`; a quoted block is `verbatim: true`. |
 | **Spec refs** | I-NC6, AC-7 |
 
+**Scope resolution, found before implementation.** This task's own Objective
+line says "block **and card**," but the acceptance test that actually gates
+it (AC-7) reads only *"100% of generated **cards** carry the triple."* Full
+Block-level provenance is a separate, larger undertaking — the SPEC's own
+Q-5 ("the markdown provenance carrier... **[V]** `Block` today has none of
+these fields... **decide before any block work begins**") and this
+document's own P3-0 ("blocked on Q-5... nothing else in P3 may start until
+this lands") both gate it, unresolved. Rule 1 forbids inventing the carrier
+design Q-5 is explicitly still open on. Resolved by scoping this task to
+**cards only**, which is what AC-7 literally tests and requires no
+undecided design — the same kind of resequencing artifact this document
+already flagged once (§ "generation stack" numbering collision). Block
+provenance stays exactly where P3-0 already puts it, un-preempted.
+
+**Result (2026-08-04).** New `KO/src/lib/cko/provenance.ts`:
+`provenanceFor(sourceId, texts, chunks)` — normalizes whitespace/case and
+does a literal substring match against each raw digest chunk's `text`
+(checked in caller-given priority order; `provenanceForCards` checks each
+card's `back` before its `front`, since an answer is more often a directly
+quotable phrase than the question). A match returns the triple
+(`source_id`, `content_type`, `chunk_index`) + `frame_path` and
+`verbatim: true`; no match returns `verbatim: false` with no chunk key —
+exactly I-NC6's wording. `provenanceForCards` fetches `/digest`'s raw
+`chunks` (not the P2-1 windowed rendering — the literal-occurrence check
+needs per-chunk text, not the window-scaffolded document).
+
+`Flashcard` (`types.ts`) gains `sourceId?`, `contentType?`, `chunkIndex?`,
+`framePath?`, `verbatim?` — all optional, so every pre-existing card
+(no provenance) round-trips unchanged (do-not-modify: absence is valid).
+`generateFlashcards` (`generation/index.ts`) calls `provenanceForCards`
+**only when `note.sourceId` is set** (non-CKO cards get no provenance,
+matching I-NC6: there is no CKO chunk to attribute to). A digest-fetch
+failure at this step doesn't fail flashcard generation — cards are grounded
+on the note body (`studyContent`), independent of the digest, so provenance
+is a post-hoc annotation whose failure degrades to "not yet computed," the
+same absence semantics as a pre-existing card.
+
+**Known, honest limitation — no minimum match length.** "Occurs literally"
+is implemented as an unbounded substring match, per I-NC6's plain wording;
+the SPEC does not fix a minimum length, and inventing one would be exactly
+the kind of threshold Rule 1 forbids picking unilaterally. Consequence: a
+short, generic `back` (e.g. a one-word answer) can match almost any chunk
+containing that word, producing a `verbatim: true` that's a coincidence, not
+a real quotation. Recorded here rather than silently patched over — same
+disclosure style as this document's other measured-not-invented gaps.
+
+**AC-7 frame coverage, measured against the real corpus, not asserted.**
+`1375/2883` chunks across all 59 real sources carry a `frame_path`
+(**47.7%**) — consistent with the SPEC's own cited figure (1400/2908, 48%,
+measured earlier in the program); the corpus has drifted slightly (chunk
+counts differ) but the number is in the same place. Confirms AC-7's framing
+that a fixed frame-coverage target is unmeetable by construction under
+digest grounding; nothing in this implementation thresholds on it.
+
+**Verified.** 10 new unit tests: `lib/cko/provenance.test.ts` (matching,
+case/whitespace normalization, no-match, priority order, batch fetch,
+fetch-failure propagation) and 4 new cases in
+`lib/generation/generation.test.ts` (non-CKO note never calls `ckoDigest`;
+a CKO note with a matching chunk gets the full triple; a CKO note with no
+match gets `verbatim: false` and no chunk key; a digest-fetch failure
+degrades to no provenance without throwing). 198/198 tests pass (was 188),
+typecheck and `npm run build` clean. Not exercised against a live
+flashcards click-through in this session (no UI surfaces these fields yet —
+none was required by AC-7, which is a data-level test) — same "verified by
+test, not exercised live" gap this document has recorded before.
+
 ---
 
-### P2-5 — Frames and locators in output, with round trip
+### P2-5 — Frames and locators in output, with round trip **[DONE — 2026-08-04]**
 
 | | |
 |---|---|
@@ -1138,6 +1425,95 @@ build clean.
 | **Do-not-modify** | Existing block types' markdown representation. `frame_path` values, which are relative and owned by media-worker. |
 | **Acceptance test** | AC-8: a note containing frames survives blocks → markdown → blocks with every frame intact and in position. Frames render in the UI through the shared origin. |
 | **Spec refs** | §4.4, I-NC23, AC-8 |
+
+**Q-5 resolved before implementation, confirmed with the user (same pattern
+as P2-1's Q-6).** This task's own "Files touched" (`types.ts`, block-level
+fields) is exactly the Block-model migration the SPEC's Q-5 gates ("decide
+before any block work begins... every note written before the choice needs
+migrating after it") and that this document's own P3-0 blocks all of P3 on.
+Presented the SPEC's three named options (HTML comments / fenced sidecar /
+companion JSON) plus its own recommendation; the user confirmed **companion
+JSON keyed by a positional stable key**. `Block` gains `sourceId`,
+`contentType`, `chunkIndex`, `verbatim` (I-NC6) and `framePath` (frame only)
+as optional fields — additive, so every pre-existing block (no provenance)
+is unaffected (do-not-modify: absence is valid).
+
+**Scope narrowing, found during design.** I-NC19 specifies a *dual* merge-key
+scheme — the provenance triple when `verbatim: true`, else heading-path +
+ordinal — so a future regeneration pass (I-NC9/I-NC10) can re-match a
+verbatim block to its source chunk even after reordering. Implementing the
+triple-keyed half hits a chicken-and-egg problem here: at import time the
+key would need to be derived from fields (`verbatim`, the triple) that only
+exist *after* the companion map is looked up by that same key. Since no
+regeneration feature exists yet to exploit the triple-keyed half, and AC-8
+(this task's actual gate) only requires the round trip — `frontend/src/lib/
+cko/blockProvenance.ts` implements **position-based keying only**
+(heading-path + ordinal, for every block). Documented as a deferred half,
+not a silently dropped one — revisit when I-NC9/I-NC10 land.
+
+**"Cite locator anchors," scoped to the frame's own caption.** The Objective
+line doesn't specify a citation mechanism, and the SPEC names no inline
+syntax for one. Rather than inventing new markdown syntax for citing a
+timestamp inline within arbitrary prose (a real design decision, and a
+bigger one than this task's gate requires), a frame block's caption *is*
+the matched chunk's timestamp — the locator anchor is cited exactly where
+the frame it corresponds to appears, nowhere else. Existing block types'
+own markdown representation is untouched either way (do-not-modify).
+
+**Result (2026-08-04).**
+- `types.ts`: `BlockType` gains `"frame"`; `Block` gains the fields above.
+- `markdown.ts`: a whole-line `![caption](framePath)` parses to a frame
+  block; an inline image within running prose stays literal paragraph text,
+  untouched. `FRAME_RE`'s alt-text capture is greedy (`.*`, not `[^\]]*`) so
+  a caption containing `]` (a `"[mm:ss]"` timestamp) still round-trips —
+  found by the round-trip test itself, not assumed.
+- `cko/blockProvenance.ts`: `stableKeyFor`/`extractProvenance`/
+  `applyProvenance` — the companion-JSON mechanism (Q-5).
+- `cko/embedFrames.ts`: `embedFramesAndProvenance(sourceId, blocks)` reuses
+  P2-4's `provenanceFor` verbatim — literal-occurrence match against the raw
+  digest chunks annotates every text block (heading/paragraph/bullet/
+  numbered/todo/quote/callout; code/math/table/divider/frame excluded), and
+  inserts a frame block immediately after a verbatim match whose chunk
+  carries a `frame_path`. Wired into `pipeline.ts` (live ingest) and
+  `backfill.ts` (engine-driven backfill), both **non-fatally** — unlike
+  P2-3's grounding step, a failure here degrades to "no frames" rather than
+  failing the note, since frames are enrichment on top of an already-valid
+  body, not the core content.
+- `components/BlockEditor.tsx`: a frame block bypasses the edit-as-markdown
+  flow (like `divider`) and renders via a new `FrameBlockView`, fetching the
+  image through media-worker's authenticated `/frames` route
+  (`ckoFrameObjectUrl`, already built ahead of schedule during P2-2) and
+  managing the object-URL lifecycle; degrades to a captioned placeholder,
+  not a broken-image icon, if the fetch fails.
+- `export.ts` needed **no changes** — `exportMarkdown` already calls the
+  shared `blocksToMarkdown`, so frame export works for free once
+  `markdown.ts` supported the type.
+
+**Verified.** 15 new unit tests: `markdown.test.ts` (whole-line vs. inline
+image distinction, serialization, full round trip incl. the bracket-caption
+regex case), `cko/blockProvenance.test.ts` (positional keying, extract/apply
+round trip, stability across regenerated ids), `cko/embedFrames.test.ts`
+(annotate+insert on match, no frame without a `frame_path`, `verbatim:false`
++ no chunk key on no match, non-text types skipped). 211/211 tests pass (was
+198), typecheck and `npm run build` clean. Not exercised live in a real
+browser against the real `/frames` route in this session — same "verified
+by test, not exercised live" gap this document has recorded before; the
+mechanical contract (`ckoFrameObjectUrl`'s own request shape) was already
+covered by P2-2's live verification of the debug port + CORS bridge.
+
+**Bug found live, 2026-08-06 — exactly the gap named above.** First real
+browser exercise of `/frames` surfaced a 404 on every frame. Root cause:
+`frame_path` as media-worker actually returns it is relative to the memory
+volume root and already carries its own leading `frames/` segment (real
+example: `"frames/nfRsPiRGx74/nfRsPiRGx74-visual-001.jpg"`) — but
+`ckoFrameObjectUrl` unconditionally prepended a second `/frames/`, built
+during P2-2 off a docstring example (`"abc123/frame_0007.jpg"`) that never
+matched the server's real shape. `client.ts` now strips a leading `frames/`
+before prefixing, verified against the live route (`curl` 404 with the old
+double-prefixed URL, 200 with the fix) before touching code. `frame_path`'s
+*value* is still never rewritten (I-NC23's do-not-modify) — only how the
+client turns it into a route path. 2 new tests (`client.test.ts`, previously
+zero coverage on this function); 224/224 pass.
 
 ---
 

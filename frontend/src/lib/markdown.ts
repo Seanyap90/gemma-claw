@@ -33,6 +33,13 @@ const HEADING_TYPES: readonly BlockType[] = ["heading1", "heading2", "heading3"]
 const FENCE_RE = /^\s*```\s*([\w+-]*)\s*$/;
 const CLOSE_FENCE_RE = /^\s*```\s*$/;
 const DIVIDER_RE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/;
+// Whole-line image syntax only -- an image inline within running prose stays
+// literal text inside a paragraph, untouched (P2-5, NITRO-CKO-BACKLOG.md).
+// Alt text is greedy (not `[^\]]*`) so a caption that itself contains `]`
+// (e.g. a "[mm:ss]"-style locator) still round-trips: greedy backtracking
+// finds the LAST `](` in the line, which is always the real image boundary
+// since frame_path never contains a literal `)`.
+const FRAME_RE = /^\s*!\[(.*)\]\(([^)]+)\)\s*$/;
 const MATH_FENCE_RE = /^\s*\$\$\s*$/;
 const MATH_INLINE_RE = /^\s*\$\$(.+)\$\$\s*$/;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
@@ -92,6 +99,14 @@ export function markdownToBlocks(md: string): Block[] {
     // divider (checked before table-row heuristics, no pipes involved)
     if (DIVIDER_RE.test(line)) {
       blocks.push(newBlock("divider", ""));
+      i++;
+      continue;
+    }
+
+    // frame (a whole line that is only an image reference)
+    const frameMatch = FRAME_RE.exec(line);
+    if (frameMatch) {
+      blocks.push(newBlock("frame", frameMatch[1], { framePath: frameMatch[2] }));
       i++;
       continue;
     }
@@ -193,6 +208,7 @@ export function markdownToBlocks(md: string): Block[] {
       lines[i].trim() !== "" &&
       !FENCE_RE.test(lines[i]) &&
       !DIVIDER_RE.test(lines[i]) &&
+      !FRAME_RE.test(lines[i]) &&
       !MATH_FENCE_RE.test(lines[i]) &&
       !MATH_INLINE_RE.test(lines[i]) &&
       !HEADING_RE.test(lines[i]) &&
@@ -247,6 +263,8 @@ function blockToMarkdown(block: Block, numberedIndex: number): string {
       return `$$\n${block.text}\n$$`;
     case "divider":
       return "---";
+    case "frame":
+      return `![${block.text}](${block.framePath ?? ""})`;
     case "table": {
       const rows = block.rows ?? [];
       if (rows.length === 0) return "";

@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ckoDigest, ckoGetJob, ckoGetSource, ckoGetSources, ckoIngest, CkoError } from "./client";
+import {
+  ckoDigest,
+  ckoFrameObjectUrl,
+  ckoGetJob,
+  ckoGetSource,
+  ckoGetSources,
+  ckoIngest,
+  CkoError,
+} from "./client";
 import { clearCkoConfig, saveCkoConfig } from "./config";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -34,6 +42,18 @@ describe("ckoFetch (via the exported client functions)", () => {
       name: "CkoError",
       unconfigured: true,
     });
+  });
+
+  it("still attempts the request with a blank saved key (P2-5 follow-up: MEDIA_WORKER_REQUIRE_AUTH=0 support) once Settings has been saved once", async () => {
+    saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "" });
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ sources: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ckoGetSources();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0];
+    expect((init.headers as Record<string, string>)["X-API-Key"]).toBe("");
   });
 
   it("sends X-API-Key and the configured base URL on every call", async () => {
@@ -139,5 +159,33 @@ describe("ckoFetch (via the exported client functions)", () => {
     } catch (e) {
       expect(e).toBeInstanceOf(CkoError);
     }
+  });
+
+  describe("ckoFrameObjectUrl", () => {
+    beforeEach(() => {
+      vi.stubGlobal("URL", { ...URL, createObjectURL: vi.fn(() => "blob:fake") });
+    });
+
+    it("strips frame_path's own leading 'frames/' rather than doubling it (real shape: media-worker returns paths relative to the memory volume root, e.g. 'frames/sid/sid-visual-001.jpg')", async () => {
+      saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "k" });
+      const fetchMock = vi.fn().mockResolvedValue(new Response(new Blob(["x"])));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await ckoFrameObjectUrl("frames/abc123XYZ_-/abc123XYZ_--visual-001.jpg");
+
+      const [url] = fetchMock.mock.calls[0];
+      expect(url).toBe("http://localhost:9000/frames/abc123XYZ_-/abc123XYZ_--visual-001.jpg");
+    });
+
+    it("still works for a path with no 'frames/' prefix", async () => {
+      saveCkoConfig({ baseUrl: "http://localhost:9000", apiKey: "k" });
+      const fetchMock = vi.fn().mockResolvedValue(new Response(new Blob(["x"])));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await ckoFrameObjectUrl("abc123/frame_0007.jpg");
+
+      const [url] = fetchMock.mock.calls[0];
+      expect(url).toBe("http://localhost:9000/frames/abc123/frame_0007.jpg");
+    });
   });
 });

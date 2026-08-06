@@ -2,10 +2,12 @@
    /api/cko/* behind the (still-deferred, P0-5) reverse proxy; until that
    ships this talks directly to the dev debug port (P2-2,
    NITRO-CKO-BACKLOG.md) via an operator-entered base URL + API key (see
-   ./config.ts). Every call carries X-API-Key, matching P0-6's trust
-   boundary -- there is no unauthenticated path here. */
+   ./config.ts). Every call carries whatever X-API-Key is configured (P0-6's
+   trust boundary) -- an empty key is sent as-is and it's the server's call
+   whether that's accepted (MEDIA_WORKER_REQUIRE_AUTH=0, P2-5 follow-up) or
+   401s, same as a wrong one would. */
 
-import { loadCkoConfig } from "./config";
+import { isCkoConfigured, loadCkoConfig } from "./config";
 
 export type CkoJobState = "queued" | "running" | "succeeded" | "failed" | "already_ingested";
 
@@ -78,8 +80,8 @@ export class CkoError extends Error {
 
 async function ckoFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const { baseUrl, apiKey } = loadCkoConfig();
-  if (!apiKey) {
-    throw new CkoError("No knowledge-source API key configured. Add it in Settings.", {
+  if (!isCkoConfigured()) {
+    throw new CkoError("No knowledge source configured yet. Add it in Settings.", {
       unconfigured: true,
     });
   }
@@ -161,9 +163,16 @@ export async function ckoDigest(sourceId: string): Promise<CkoDigest> {
 /* Authenticated frame fetch (P2-5): an <img src> can't carry X-API-Key, so
    frame images are fetched here and handed back as an object URL. Caller owns
    revoking it (URL.revokeObjectURL) once done. relPath is a manifest-relative
-   frame_path, e.g. "abc123/frame_0007.jpg". */
+   frame_path as media-worker actually returns it -- e.g.
+   "frames/abc123/abc123-visual-001.jpg" -- i.e. relative to the memory
+   volume root, not to the /frames route's own mount point. server.py's
+   `/frames/<rel>` route resolves <rel> under FRAMES_ROOT, which IS that
+   volume's frames/ subdirectory, so the leading "frames/" segment already
+   present in the stored value must be stripped here, not repeated -- found
+   404ing in the real UI (P2-5 was the first caller to ever exercise this
+   path; nothing here rewrites the frame_path value itself, I-NC23). */
 export async function ckoFrameObjectUrl(relPath: string): Promise<string> {
-  const res = await ckoFetch(`/frames/${relPath.replace(/^\/+/, "")}`);
+  const res = await ckoFetch(`/frames/${relPath.replace(/^\/+/, "").replace(/^frames\//, "")}`);
   const blob = await res.blob();
   return URL.createObjectURL(blob);
 }

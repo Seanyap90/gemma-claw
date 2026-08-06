@@ -55,17 +55,35 @@ export type BlockType =
   | "code"
   | "math"
   | "divider"
-  | "table";
+  | "table"
+  | "frame"; // P2-5, NITRO-CKO-BACKLOG.md: an embedded CKO frame image
 
 export interface Block {
   id: ID;
   type: BlockType;
-  /* Inline markdown text for text blocks; language for code; latex for math. */
+  /* Inline markdown text for text blocks; language for code; latex for math;
+     locator caption (e.g. "[03:45]") for frame. */
   text: string;
   checked?: boolean; // todo
   emoji?: string; // callout / heading marker
   language?: string; // code
   rows?: string[][]; // table
+  /* Manifest-relative path, e.g. "abc123/frame_0007.jpg" (frame only) --
+     owned by media-worker, never rewritten (P0-4/I-NC23). */
+  framePath?: string;
+  /* P2-4/P2-5 provenance (I-NC6): the (source_id, content_type, chunk_index)
+     triple + verbatim, computed by literal-occurrence check against the
+     CKO's raw digest chunks -- never asserted by the model. Only resolvable
+     for CKO-backed notes; absent otherwise, and absent on every block
+     generated before provenance existed (both valid absent states, never
+     retroactively fabricated). Carried across a markdown export/import
+     round trip via a companion map keyed by position, not embedded inline
+     in the markdown itself (Q-5, NITRO-CKO-BACKLOG.md: markdown has no
+     native carrier for these). */
+  sourceId?: string;
+  contentType?: string;
+  chunkIndex?: number;
+  verbatim?: boolean;
 }
 
 export interface Folder {
@@ -90,6 +108,18 @@ export interface Flashcard {
   lapses: number;
   lastReview?: number;
   state: "new" | "learning" | "review" | "relearning";
+  /* P2-4 provenance (I-NC6): the (source_id, content_type, chunk_index)
+     triple + frame_path, computed by literal-occurrence check against the
+     CKO's raw digest chunks -- never asserted by the model. Only resolvable
+     for CKO-backed notes; absent for non-CKO cards and for cards generated
+     before provenance existed (both are valid absent states, not fabricated
+     retroactively). Synthesized (non-matching) text is `verbatim: false`
+     and carries no chunk key. */
+  sourceId?: string;
+  contentType?: string;
+  chunkIndex?: number;
+  framePath?: string | null;
+  verbatim?: boolean;
 }
 
 /* ---- Chat --------------------------------------------------------------- */

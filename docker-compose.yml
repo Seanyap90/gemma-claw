@@ -65,6 +65,12 @@ services:
       # unless a developer opts in -- see server.py's _apply_dev_cors. Set to
       # the frontend dev server's exact origin, e.g. http://localhost:5173.
       - MEDIA_WORKER_DEV_CORS_ORIGIN=${MEDIA_WORKER_DEV_CORS_ORIGIN:-}
+      # P2-5 follow-up: default 1 = P0-6's trust boundary unchanged (every
+      # non-/health route needs a matching X-API-Key). Set to 0 ONLY on a
+      # machine you trust completely -- it removes auth from every route
+      # this container exposes (sources/digest/ingest/frames), not just the
+      # frontend's need to paste a key into Settings.
+      - MEDIA_WORKER_REQUIRE_AUTH=${MEDIA_WORKER_REQUIRE_AUTH:-1}
       - WHISPER_MODEL=${WHISPER_MODEL}
       - INGEST_VISUAL=1
       - SMOLVLM_MODEL_DIR=/models/smolvlm2
@@ -132,11 +138,15 @@ services:
       - LLAMA_URL=http://llama-server:8080
       - LLAMA_MODEL_NAME=local-model
       # P2-1/P3-1b/I-NC45/Q-6: additive "windowed" field on /digest's
-      # response (media-worker owns the ported windowing). Default 0 = no
-      # such field, byte-identical to today; digest.sh never reads it
-      # either way. Same var names digest.sh already reads for its own
-      # (untouched) client-side rendering.
-      - DIGEST_WINDOWED=${DIGEST_WINDOWED:-0}
+      # response (media-worker owns the ported windowing). digest.sh never
+      # reads it either way -- purely additive, byte-identical existing
+      # `chunks`/`n_chunks` shape. Default 1 (flipped by P2-3, Deterministic
+      # notes numbering): the frontend's CKO note-body generation (I-NC4)
+      # requires this field and has no unwindowed fallback (I-NC8) -- the
+      # flag exists for rollback, not as an unexercised default. Same var
+      # names digest.sh already reads for its own (untouched) client-side
+      # rendering.
+      - DIGEST_WINDOWED=${DIGEST_WINDOWED:-1}
       - DIGEST_WINDOW_SEC=${DIGEST_WINDOW_SEC:-180}
       - DIGEST_COLLAPSE_VISUAL=${DIGEST_COLLAPSE_VISUAL:-0}
     volumes:

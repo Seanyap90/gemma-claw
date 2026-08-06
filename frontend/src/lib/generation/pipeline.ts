@@ -11,6 +11,8 @@ import { uuid, now } from "../ids";
 import { ingest, type IngestInput } from "../ingest";
 import { generateNoteBody, generateTitle } from "./index";
 import { ingestCkoSource } from "../cko/ingest";
+import { ckoDigestContent } from "../cko/content";
+import { embedFramesAndProvenance } from "../cko/embedFrames";
 import { ckoStageToJobStage, ckoStateToJobStatus } from "../cko/job";
 
 export type ProgressCb = (job: Job) => void;
@@ -145,6 +147,24 @@ export async function createNoteFromSources(
             },
             opts.signal,
           );
+
+          // P2-3: the note body is grounded fresh on the digest, not on any
+          // cached text (I-NC7). A failure here (source gone, no windowed
+          // digest) is an explicit error, same as an ingest failure — no
+          // Note is persisted, no silent fallback (I-NC8).
+          await emit({ stage: "notes", message: "Writing your notes…" });
+          const content = await ckoDigestContent(result.sourceId);
+          let blocks = await generateNoteBody(engine, content, language);
+          // P2-5: frames + provenance are enrichment layered on top of an
+          // already-valid note body -- unlike the grounding step above, a
+          // failure here (e.g. the digest becomes unavailable between the
+          // two calls) degrades to "no frames" rather than failing the note.
+          try {
+            blocks = await embedFramesAndProvenance(result.sourceId, blocks);
+          } catch {
+            /* keep the plain generated blocks */
+          }
+
           const note: Note = {
             id: uuid(),
             title: result.title,
@@ -152,7 +172,7 @@ export async function createNoteFromSources(
             sourceText: "", // I-NC7: no cached source text for a CKO-backed note
             sourceId: result.sourceId,
             sourceMeta: { url: inputs[i].url, visualStatus: result.visualStatus },
-            blocks: [],
+            blocks,
             createdAt: now(),
             updatedAt: now(),
             lastOpenedAt: now(),

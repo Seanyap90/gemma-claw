@@ -23,9 +23,11 @@ import { EngineError } from "../lib/engine/types";
 import { ckoGetSources, CkoError } from "../lib/cko/client";
 import { clearCkoConfig, DEFAULT_CKO_BASE_URL, loadCkoConfig, saveCkoConfig } from "../lib/cko/config";
 import { backfillCkoNotes } from "../lib/cko/backfill";
+import { enrichCkoNotesWithFrames, resetCkoFrameEnrichment } from "../lib/cko/enrichFrames";
 import { exportMarkdown, downloadText } from "../lib/export";
 import { loadSort, sortLabel, sortNotes } from "../lib/noteOrder";
 import { importPlaylistBundle, isPlaylistBundle } from "../lib/import";
+import { importCkoBundle, isCkoBundle } from "../lib/cko/importBundle";
 import type { EngineMode } from "../lib/types";
 
 const DATA_FOLDER =
@@ -34,11 +36,13 @@ const DATA_FOLDER =
     : "~/Library/Application Support/KnowledgeOS";
 
 export default function Settings() {
-  const { prefs, savePrefs, repo, bump } = useApp();
+  const { prefs, savePrefs, repo, engine, bump } = useApp();
   const [key, setKey] = useState("");
   const [exportMsg, setExportMsg] = useState("");
   const [importMsg, setImportMsg] = useState("");
   const importInputRef = useRef<HTMLInputElement>(null);
+  const [ckoImportMsg, setCkoImportMsg] = useState("");
+  const ckoImportInputRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">(
     "idle",
   );
@@ -51,6 +55,10 @@ export default function Settings() {
   const [ckoMsg, setCkoMsg] = useState("");
   const [backfillStatus, setBackfillStatus] = useState<"idle" | "running" | "done" | "error">("idle");
   const [backfillMsg, setBackfillMsg] = useState("");
+  const [enrichStatus, setEnrichStatus] = useState<"idle" | "running" | "done" | "error">("idle");
+  const [enrichMsg, setEnrichMsg] = useState("");
+  const [resetStatus, setResetStatus] = useState<"idle" | "running" | "done" | "error">("idle");
+  const [resetMsg, setResetMsg] = useState("");
 
   const [localBaseUrl, setLocalBaseUrl] = useState(prefs.localBaseUrl ?? "");
   const [localStatus, setLocalStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -99,8 +107,11 @@ export default function Settings() {
     setBackfillStatus("running");
     setBackfillMsg("Checking the knowledge base…");
     try {
-      const result = await backfillCkoNotes(repo, (done, total) =>
-        setBackfillMsg(total ? `Importing ${done}/${total}…` : "Checking the knowledge base…"),
+      const result = await backfillCkoNotes(
+        repo,
+        (done, total) =>
+          setBackfillMsg(total ? `Importing ${done}/${total}…` : "Checking the knowledge base…"),
+        engine ?? undefined,
       );
       bump();
       setBackfillStatus("done");
@@ -113,6 +124,59 @@ export default function Settings() {
     } catch (e) {
       setBackfillStatus("error");
       setBackfillMsg(e instanceof CkoError ? e.message : "Could not import from the knowledge base.");
+    }
+  }
+
+  async function runEnrichFrames() {
+    if (!repo) return;
+    setEnrichStatus("running");
+    setEnrichMsg("Checking your notes…");
+    try {
+      const result = await enrichCkoNotesWithFrames(repo, (done, total) =>
+        setEnrichMsg(total ? `Checking ${done}/${total}…` : "Checking your notes…"),
+      );
+      bump();
+      setEnrichStatus("done");
+      const parts = [
+        result.enriched ? `${result.enriched} updated` : "",
+        result.skipped ? `${result.skipped} already had them` : "",
+        result.failed.length ? `${result.failed.length} failed` : "",
+      ].filter(Boolean);
+      if (result.failed.length) {
+        // eslint-disable-next-line no-console -- deliberate diagnostic surface
+        console.error("enrichCkoNotesWithFrames failures:", result.failed);
+      }
+      setEnrichMsg(
+        result.total === 0
+          ? "No CKO-backed notes with a body found."
+          : `${result.total} note${result.total === 1 ? "" : "s"} checked (${parts.join(", ")})` +
+              (result.failed.length ? ` — first error: ${result.failed[0].error}` : "."),
+      );
+    } catch (e) {
+      setEnrichStatus("error");
+      setEnrichMsg(e instanceof Error ? e.message : "Could not check your notes.");
+    }
+  }
+
+  async function runResetFrames() {
+    if (!repo) return;
+    if (!window.confirm("Remove frames and provenance from all notes, so the next check re-evaluates every one? This doesn't touch note text.")) {
+      return;
+    }
+    setResetStatus("running");
+    setResetMsg("Resetting…");
+    try {
+      const result = await resetCkoFrameEnrichment(repo);
+      bump();
+      setResetStatus("done");
+      setResetMsg(
+        result.total === 0
+          ? "No CKO-backed notes with a body found."
+          : `${result.reset} note${result.reset === 1 ? "" : "s"} reset (${result.unchanged} had nothing to reset). Run the check above again.`,
+      );
+    } catch (e) {
+      setResetStatus("error");
+      setResetMsg(e instanceof Error ? e.message : "Could not reset your notes.");
     }
   }
 
@@ -159,6 +223,33 @@ export default function Settings() {
       setImportMsg(`Imported ${r.noteIds.length} note${r.noteIds.length === 1 ? "" : "s"} (${parts.join(", ")}).`);
     } catch (err) {
       setImportMsg(err instanceof Error ? err.message : "Import failed.");
+    }
+  }
+
+  /* P2-3 backfill: import a bundle of CKO note bodies produced by a one-off
+     backend script (generation happens in Node against media-worker + the
+     local model directly; this just applies the resulting Markdown, same
+     browser-owns-storage split as handleImportFile above). */
+  async function handleCkoImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !repo) return;
+    setCkoImportMsg("Importing…");
+    try {
+      const bundle = JSON.parse(await file.text());
+      if (!isCkoBundle(bundle)) {
+        throw new Error("That file isn't a valid CKO notes bundle.");
+      }
+      const r = await importCkoBundle(repo, bundle);
+      bump();
+      const parts = [
+        r.imported ? `${r.imported} new` : "",
+        r.replaced ? `${r.replaced} replaced` : "",
+        r.skipped ? `${r.skipped} skipped` : "",
+      ].filter(Boolean);
+      setCkoImportMsg(`Imported ${r.noteIds.length} note${r.noteIds.length === 1 ? "" : "s"} (${parts.join(", ")}).`);
+    } catch (err) {
+      setCkoImportMsg(err instanceof Error ? err.message : "Import failed.");
     }
   }
 
@@ -406,6 +497,46 @@ export default function Settings() {
                 <p className="mt-2 text-xs font-semibold text-danger-ink">{backfillMsg}</p>
               )}
             </div>
+
+            <div className="mt-4 border-t border-edge pt-4">
+              <p className="text-sm font-semibold">Frames &amp; locators (P2-5)</p>
+              <p className="mt-1 text-xs text-ink-faint">
+                Notes imported before frame embedding existed have plain text only. This
+                re-checks each existing note's body against its source's frames — no
+                regeneration, just matching — and adds any it finds. Safe to run again;
+                already-enriched notes are skipped.
+              </p>
+              <div className="mt-3 flex items-center gap-3">
+                <button
+                  onClick={runEnrichFrames}
+                  disabled={enrichStatus === "running"}
+                  className="rounded-xl border border-edge bg-panel px-4 py-2 text-sm font-semibold shadow-soft hover:bg-card-hover disabled:opacity-60"
+                >
+                  {enrichStatus === "running" ? "Checking…" : "Add frames & locators to existing notes"}
+                </button>
+                {(enrichStatus === "done" || enrichStatus === "running") && (
+                  <span className="text-sm text-ink-faint">{enrichMsg}</span>
+                )}
+              </div>
+              {enrichStatus === "error" && (
+                <p className="mt-2 text-xs font-semibold text-danger-ink">{enrichMsg}</p>
+              )}
+              <div className="mt-3 flex items-center gap-3">
+                <button
+                  onClick={runResetFrames}
+                  disabled={resetStatus === "running"}
+                  className="text-xs font-semibold text-ink-faint hover:text-danger-ink disabled:opacity-60"
+                >
+                  {resetStatus === "running" ? "Resetting…" : "Reset frames & provenance (re-check everything)"}
+                </button>
+                {(resetStatus === "done" || resetStatus === "running") && (
+                  <span className="text-xs text-ink-faint">{resetMsg}</span>
+                )}
+              </div>
+              {resetStatus === "error" && (
+                <p className="mt-2 text-xs font-semibold text-danger-ink">{resetMsg}</p>
+              )}
+            </div>
           </div>
 
           <div className="rounded-card border border-edge bg-card p-6 shadow-soft">
@@ -464,6 +595,27 @@ export default function Settings() {
                 Import playlist notes (JSON)
               </button>
               {importMsg && <span className="text-sm text-ink-faint">{importMsg}</span>}
+            </div>
+            <p className="mt-5 text-sm text-ink-faint">
+              Generated note bodies for CKO sources with a backend script? Import the
+              resulting bundle here — notes are matched to any existing ones by
+              source, so re-imports replace rather than duplicate.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <input
+                ref={ckoImportInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleCkoImportFile}
+                className="hidden"
+              />
+              <button
+                onClick={() => ckoImportInputRef.current?.click()}
+                className="rounded-xl border border-edge bg-panel px-4 py-2 text-sm font-semibold shadow-soft hover:bg-card-hover"
+              >
+                Import CKO note bodies (JSON)
+              </button>
+              {ckoImportMsg && <span className="text-sm text-ink-faint">{ckoImportMsg}</span>}
             </div>
           </div>
         </div>

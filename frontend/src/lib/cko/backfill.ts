@@ -3,12 +3,25 @@
    playlist-ingest CLI) -- P2-2's live ingest path only creates a Note at the
    moment of a NEW /ingest call, so anything ingested earlier is invisible in
    the Dashboard until backfilled here. Idempotent: a source_id that already
-   has a Note is left alone. */
+   has a Note is left alone.
+
+   P2-3 note bodies (optional `engine`): when an engine is passed, each
+   backfilled note is grounded on the digest exactly like a live CKO ingest
+   (ckoDigestContent + generateNoteBody) instead of shipping with empty
+   blocks. A digest/generation failure is treated the same as any other
+   per-source failure here -- recorded in `failed`, no Note written (I-NC8:
+   no note with unexplained empty content masquerading as complete). Callers
+   that don't pass an engine keep the original stub-note behavior
+   unchanged. */
 
 import type { Repo } from "../db";
 import type { Note } from "../types";
+import type { Engine } from "../engine/types";
 import { uuid } from "../ids";
 import { ckoGetSource, ckoGetSources } from "./client";
+import { ckoDigestContent } from "./content";
+import { embedFramesAndProvenance } from "./embedFrames";
+import { generateNoteBody } from "../generation";
 
 export interface BackfillResult {
   total: number;
@@ -26,6 +39,8 @@ function epochMs(iso: string | null | undefined, fallback: number): number {
 export async function backfillCkoNotes(
   repo: Repo,
   onProgress?: (done: number, total: number) => void,
+  engine?: Engine,
+  language = "English",
 ): Promise<BackfillResult> {
   const [existing, sources] = await Promise.all([repo.listNotes(), ckoGetSources()]);
   const known = new Set(existing.map((n) => n.sourceId).filter(Boolean));
@@ -39,6 +54,19 @@ export async function backfillCkoNotes(
       try {
         const source = await ckoGetSource(summary.source_id);
         const createdAt = epochMs(source.manifest.ingest_timestamp as string | undefined, Date.now());
+        let blocks = engine
+          ? await generateNoteBody(engine, await ckoDigestContent(summary.source_id), language)
+          : [];
+        // P2-5: frames + provenance are enrichment on top of an already-
+        // valid body; a failure here degrades to "no frames," same as the
+        // live-ingest path in pipeline.ts.
+        if (engine) {
+          try {
+            blocks = await embedFramesAndProvenance(summary.source_id, blocks);
+          } catch {
+            /* keep the plain generated blocks */
+          }
+        }
         const note: Note = {
           id: uuid(),
           title: source.manifest.title || summary.source_id,
@@ -46,7 +74,7 @@ export async function backfillCkoNotes(
           sourceText: "",
           sourceId: summary.source_id,
           sourceMeta: { visualStatus: source.visual_status },
-          blocks: [],
+          blocks,
           createdAt,
           updatedAt: createdAt,
           lastOpenedAt: createdAt,

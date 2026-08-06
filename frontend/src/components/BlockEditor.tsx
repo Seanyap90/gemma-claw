@@ -16,6 +16,7 @@ import {
 import { renderMath, renderRichInline } from "../lib/markdown";
 import { uuid } from "../lib/ids";
 import type { Block, BlockType } from "../lib/types";
+import { ckoFrameObjectUrl } from "../lib/cko/client";
 
 /* Custom block editor: click a block to edit its Markdown source; blur to render.
    Typing "/" at the start of a block opens the slash command menu — Turbo's
@@ -206,6 +207,13 @@ function Row({
     return <hr className="my-3 border-edge" />;
   }
 
+  // P2-5: a frame never enters the edit-as-markdown-text flow below (like
+  // divider) -- it's rendered by fetching the CKO's authenticated /frames
+  // route (X-API-Key can't ride an <img src>, so this can't be a plain URL).
+  if (block.type === "frame") {
+    return <FrameBlockView framePath={block.framePath} caption={block.text} />;
+  }
+
   if (editing) {
     return (
       <div className="relative">
@@ -367,6 +375,61 @@ function Row({
     default:
       return <p {...clickToEdit} className="cursor-text">{inner}</p>;
   }
+}
+
+/* P2-5: fetches a CKO frame image through the authenticated /frames route
+ * and displays it as an object URL (revoked on unmount/path change) --
+ * plain <img src={framePath}> can't carry X-API-Key. Degrades to a
+ * caption-only placeholder if the fetch fails (source unreachable, frame
+ * missing) rather than a broken image icon. */
+function FrameBlockView({
+  framePath,
+  caption,
+}: {
+  framePath?: string;
+  caption: string;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setUrl(null);
+    setFailed(false);
+    if (!framePath) {
+      setFailed(true);
+      return;
+    }
+    let alive = true;
+    let objectUrl: string | null = null;
+    ckoFrameObjectUrl(framePath)
+      .then((u) => {
+        if (!alive) return;
+        objectUrl = u;
+        setUrl(u);
+      })
+      .catch(() => {
+        if (alive) setFailed(true);
+      });
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [framePath]);
+
+  return (
+    <figure className="my-2">
+      {url ? (
+        <img src={url} alt={caption || "Frame"} className="rounded-xl border border-edge" />
+      ) : (
+        <div className="flex h-32 items-center justify-center rounded-xl border border-edge bg-panel text-sm text-ink-faint">
+          {failed ? "Frame unavailable" : "Loading frame…"}
+        </div>
+      )}
+      {caption && (
+        <figcaption className="mt-1 text-xs text-ink-faint">{caption}</figcaption>
+      )}
+    </figure>
+  );
 }
 
 function editClass(type: BlockType): string {

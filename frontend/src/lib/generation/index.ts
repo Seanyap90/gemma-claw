@@ -8,6 +8,7 @@ import { markdownToBlocks, plainText } from "../markdown";
 import { newCardState } from "../study/fsrs";
 import { capTokens } from "./chunk";
 import { generateNoteMarkdown } from "./noteMarkdown";
+import { provenanceForCards } from "../cko/provenance";
 import {
   chatSystem,
   flashcardsSchema,
@@ -91,7 +92,7 @@ export async function generateFlashcards(
     schemaName: "flashcards",
     tier: "strong",
   });
-  return cards.map((c) => ({
+  const base = cards.map((c) => ({
     id: uuid(),
     noteId: note.id,
     front: c.front,
@@ -99,6 +100,20 @@ export async function generateFlashcards(
     topic: c.topic || "General",
     ...newCardState(),
   }));
+
+  // P2-4/I-NC6: provenance is computed post-hoc by literal-occurrence check
+  // against the CKO's raw chunks, never asserted by the model -- resolvable
+  // only for CKO-backed notes (absence is a valid state otherwise, I-NC6).
+  if (!note.sourceId) return base;
+  try {
+    const provenance = await provenanceForCards(note.sourceId, base);
+    return base.map((card, i) => ({ ...card, ...provenance[i] }));
+  } catch {
+    // Digest unavailable: cards are grounded on the note body, independent
+    // of the digest, so a provenance-lookup failure degrades to "not yet
+    // computed" (fields stay absent) rather than failing generation itself.
+    return base;
+  }
 }
 
 /* ---- Chat --------------------------------------------------------------- */
