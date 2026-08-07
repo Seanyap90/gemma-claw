@@ -434,6 +434,53 @@ appears at most once per note. 6 new tests; 222/222 pass.
 *Acceptance:* **AC-32** — no generation call blocks a request for its full
 88–267 s. Uses P0.5-1's component. *Spec:* ADR-2 as amended.
 
+**Result — DONE, 2026-08-06.** Only flashcards needed this: note creation
+already goes through `createNoteFromSources`'s Job (pre-existing), and the
+`"flashcards"` `JobStage` was already reserved in `types.ts` but unused until
+now. `generateFlashcards()` (`lib/generation/index.ts`) gains an optional
+`signal`, threaded to both `engine.structured()` calls — already propagated
+to `fetch` by every engine (local/openai/anthropic/openrouter) and by
+`resilient.ts`'s backoff wrapper, none of which needed touching. New
+`generateFlashcardsJob()` (`lib/generation/pipeline.ts`) wraps it in the same
+`Job`/`Repo.putJob` model `createNoteFromSources` already uses, so
+`reconcileJobs` (crash recovery) covers it for free. No percent: the two
+round trips inside `generateFlashcards` aren't independently observable,
+matching `JobOverlay`'s own stated reasoning against a fabricated bar.
+`FlashcardsView.tsx` replaced its boolean+string state with the `Job`, added
+an `AbortController` wired to a Cancel action, and renders via `JobProgress`
+(P0.5-1's component, extended here with a Cancel button on the non-error
+branch too — previously only the error branch had one).
+
+**A real bug found and fixed while verifying live, not by inspection.**
+`emit()`'s existing pattern — `Object.assign(job, patch)` then
+`onProgress?.(job)` — passes the *same* object reference every call. Since
+`onProgress` is commonly a React `setState`, and `setState` bails out on
+`Object.is(prev, next)`, every intermediate progress update was silently
+dropped after the first render; only a `setJob(null)`/`setJob(id)` call from
+*outside* (Dashboard's own wrapper, a genuinely different reference) ever
+forced a repaint. Invisible in Dashboard's note-creation flow, which never
+depends on an intermediate render being seen — but it fully broke
+cancellation's terminal state ("Cancelled") from ever reaching the screen on
+the new flashcards job. Caught only by driving the real UI in a browser
+(Playwright, headless Chromium, against the live llama-server/media-worker
+stack), not by type/build/unit checks — none of which exercise a `setState`
+bail-out. Fixed in both `createNoteFromSources` and `generateFlashcardsJob`:
+`emit` now builds a fresh object each call instead of mutating in place.
+
+**Verified live** against the real stack (llama-server resident,
+media-worker healthy): blank note with pasted text → Flashcards tab →
+Generate → `JobProgress` panel with spinner + Cancel appears (no percent
+bar, as designed) → Cancel mid-flight, confirmed via network trace (the
+in-flight `/v1/chat/completions` POST shows `net::ERR_ABORTED`) → panel
+shows "Flashcard generation failed" / "Cancelled" / Try again, zero cards
+persisted → Try again → real completion, 7 cards grounded on the pasted
+text, flip + rate works → Regenerate → Cancel mid-flight a second time →
+error banner shown, all 7 original cards and the earlier rating untouched.
+Zero browser console errors throughout. 5 new unit tests
+(`generation.test.ts`): done/progress/persistence, cancellation (a hanging
+engine + a real `AbortController`, network-level), and a non-cancellation
+failure path. 227/227 total tests pass, typecheck and build clean.
+
 ### Added — P3 and beyond
 
 **P3-0 — Decide and implement the markdown provenance carrier.** **Blocked on
@@ -443,6 +490,57 @@ type. Ripples into `BlockEditor.tsx` (387 L), `markdown.ts`, `export.ts`,
 `import.ts`, and both round-trip test files. *Acceptance:* AC-7, AC-8. **Nothing
 else in P3 may start until this lands** — every note written before it needs
 migrating after it.
+
+**Result — substantially done already, gap closed 2026-08-06.** Found while
+starting this task fresh: most of it had already landed under the
+Deterministic-notes P2-4/P2-5 numbering (§0.5's numbering-collision note),
+never reconciled back onto this entry. `Block` already carries `sourceId`,
+`contentType`, `chunkIndex`, `verbatim` and the `frame` type (P2-4/P2-5); a
+companion-JSON carrier keyed by heading-path + ordinal
+(`lib/cko/blockProvenance.ts`, Q-5's resolution) already round-trips them
+(`extractProvenance`/`applyProvenance`); AC-7 and AC-8 were both already
+verified (P2-4: 47.7% frame coverage measured against all 59 real sources;
+P2-5: round trip verified by test).
+
+**What was genuinely still missing, found by checking rather than assuming
+"done":** `extractProvenance`/`applyProvenance` were called only from their
+own unit test — nothing in `BlockEditor.tsx`, `markdown.ts`, `export.ts` or
+`import.ts` actually invoked them, so AC-8's round trip was proven in the
+abstract, never against a feature a user could reach. Closed the `export.ts`
+half (escalated the choice first — Rule 1 — since the SPEC fixes neither a
+sidecar filename nor its shape): new `downloadMarkdownWithProvenance()`
+downloads the markdown, then a `<title>.provenance.json` sidecar **only**
+when the note has any CKO-backed block (silent no-op otherwise — nothing new
+to download for a hand-written note). Wired into both single-note export
+call sites (`NoteView.tsx`'s Export Markdown menu item, `Dashboard.tsx`'s
+per-note row export). Frame images aren't part of the sidecar — they already
+round-trip through the markdown's own image syntax (`blockProvenance.ts`'s
+own comment on that split, unchanged).
+
+**Deliberately left open, not silently dropped:**
+- `import.ts` — the only importer in this codebase is the playlist-bundle
+  CLI path (`scripts/playlist-ingest.ts`), a different, non-CKO pipeline;
+  there is no "re-import a previously exported note" feature to wire the
+  sidecar into, so none was invented.
+- Settings' "export all notes" bulk action concatenates every note into one
+  combined markdown file; a shared per-note sidecar naming scheme for that
+  combined file is a separate design question, left untouched.
+- `genHash` and a *stored* `stableKey` (P3-0's original field list) turn out
+  to belong to §6.6 of the SPEC — the server-side `artifacts.db` schema
+  (ADR-4/P4) — not this client-side round trip, and exist only to serve
+  regeneration (I-NC9/I-NC10), which doesn't exist yet. P2-5 already deferred
+  them for the same reason; still deferred.
+- P3-1 (the migration plan, "this program's first irreversible step") is
+  gated on **Q-4, still Open** — not started.
+
+**Verified live** against the real stack: a plain (non-CKO) note's Export
+Markdown menu item still downloads exactly one file, byte-correct, zero
+console errors — confirming the wiring didn't regress the existing path.
+The CKO-provenance branch (sidecar emitted, correct JSON content, positional
+keying) is covered by 2 new unit tests in `lib/export.test.ts`
+(`downloadMarkdownWithProvenance`, mocking the browser download plumbing
+directly rather than the app's own functions). 229/229 total tests pass,
+typecheck and build clean.
 
 **P7-1 — Freeze, do not delete, the goclaw page.** Stop developing it; remove it
 from user-facing navigation; retain as an operator console. Patches 0004/0005
@@ -503,8 +601,8 @@ video, so it is a change to the video read path, not an isolated addition.
 
 | Task | Status | Blocking reason |
 |---|---|---|
-| P0-1 | **Deferred** — user decision | Costs Gemini credits (10 calls × 5 videos × K=2). User chose "not yet." |
-| P0-2 | **Blocked on P0-1** | K-default fix must not change the value before baseline is captured |
+| P0-1 | **Done, 2026-08-06, zero new spend** — `eval/runs/oracle/p0-1-baseline-index.json`, 19 videos (K=2), reused pre-windowing data from 2026-07-30 rather than capturing fresh (today's stack already has `DIGEST_WINDOWED=1` live, which a fresh capture would have baked in) | Originally deferred for Gemini cost; resolved by finding a cleaner, already-existing baseline instead of spending credits |
+| P0-2 | **Unblocked, not yet done** | K-default fix (2 vs documented 3) may now proceed — P0-1's baseline is recorded and won't be affected by the value changing |
 | P0-5 | **Deferred, now unblocked** | P0.5 has landed; product surface exists. Ready to revisit when user decides. |
 | P1-0 | **Done — `eval/oracle/spike_serialization_parity.py`** | 5/5 parity, 2026-08-04 |
 | P1-0b + P1-1 | **Done** — `CKO_WRITER` flag + write-path port, AC-23 3/3 PASS | `CKO_WRITER` stays at default `goclaw` pending an explicit decision to flip it |
@@ -519,7 +617,11 @@ video, so it is a change to the video read path, not an isolated addition.
 | P2-3 | **Done** — note body grounded on `/digest`'s windowed render; backfilled + verified live: all 59 real sources generated (0 errors) via a one-off backend script + bundle import | `DIGEST_WINDOWED`, `CKO_WRITER` flipped to on for the live stack this was verified against |
 | P2-4 | **Done, scoped to cards** — provenance triple + `verbatim` on flashcards, AC-7 frame coverage measured against all 59 real sources (47.7%) | Block-level provenance stays blocked on Q-5/P3-0, not preempted |
 | P2-5 | **Done** — Q-5 resolved (companion JSON, position-keyed), frame block type + round trip + generation-time embedding + UI rendering, AC-8 verified by test | **P2 (Deterministic notes) is fully complete** |
-| P3–P9 | **Not started** | P3-0 (the fuller markdown provenance carrier, including the verbatim-triple keying this task deferred) is next, then P3-1 (migration plan — this program's first irreversible step) |
+| P2-6 (Generation stack) | **Done** — flashcards generation is a cancellable `Job`, AC-32 verified live | Also fixed a pre-existing bug: `emit()` mutated its `Job` in place, so a React `onProgress` consumer never saw an intermediate render — see P2-6's own Result note |
+| P3-0 | **Substantially done already** (via P2-4/P2-5, undocumented until now); export-wiring gap closed 2026-08-06 | `genHash`/stored `stableKey` deferred to P4 (`artifacts.db`)/regeneration (I-NC9/I-NC10), same as P2-5 already deferred them |
+| P3-1 | **Done** — migration + rollback path built and exercised; acceptance test passed live (5 cards @ 6 reps, restored == original, key-sets identical); I-NC29 verified against a real 59-source reindex | Pulled a minimal slice of P3-2 forward (schema + the two directions only) because the acceptance test is unsatisfiable without a store. **No cutover: IndexedDB is still authoritative.** Q-4 remains Open and is not resolved by this |
+| P3-2 | **Done, found already satisfied by P3-1's slice** — schema (`folders`/`notes`/`blocks`/`cards`/`chat_turns` + I-NC6/`genHash`/`stableKey`/`sourceStamp` columns), export/import/stats routes, `/reindex_all` isolation, byte-identical + restore-into-empty acceptance test all re-verified live this session (12/12 Python, 7/7 frontend) | `capability_runs` correctly absent — §6.9 doesn't fix its columns and nothing produces a run until P5 exists |
+| P3-3 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4) |
 
 ### Open spec questions
 
@@ -527,7 +629,7 @@ video, so it is a change to the video read path, not an isolated addition.
 |---|---|
 | Q-1 (I-NC21 sign-off) | Open; recommendation: sign as written |
 | Q-3 (cloud engine providers) | Open; retained per ADR-7, deferred |
-| Q-4 (when irreversible step ships) | Open; blocks P3-1, P3-2 |
+| Q-4 (when irreversible step ships) | **Open, 2026-08-06.** SPEC's own recommendation ("ship after P3 has demonstrated note quality") cashes out to AC-35, the Gemini-judge comparative gate that replaced AC-9 under ADR-14. AC-35 needs P0-1's goclaw baseline (now **done**, zero-cost, see P0-1's Result) **and** P6-4's NitroAI answer-fetch arm, which needs all of P6 (chat integration) — **not built yet**. So the remaining blocker on Q-4 is implementation effort (P6), not Gemini budget or a pending user decision. Put to the user with four resolving options 2026-08-06; **user chose to leave it open** at the time. Blocks P3-3 only (not P3-1 or P3-2 — see P3-1's Result note: neither crosses the point of no return) |
 | Q-5 (markdown provenance carrier) | Resolved (companion JSON, confirmed with user, P2-5); position-keyed only so far — the verbatim-triple half (I-NC19) awaits P3-0/regeneration |
 | Q-6 (who renders windows) | Resolved (media-worker, P2-1); consumed by P2-3 |
 
@@ -564,6 +666,57 @@ Gate: AC-1, AC-16, AC-21; I-NC23, I-NC34 landed.
 | **Do-not-modify** | `EV/oracle/compare_answer.py`, `EV/oracle/gemini_oracle.py`, all of `MW/`, all of `GC/`. **No source file changes in this task at all.** |
 | **Acceptance test** | The index file exists, names ≥5 videos, and each named run directory contains a recorded goclaw answer and a judgment. Re-running the index check passes with the stack untouched. |
 | **Spec refs** | AC-21, I-NC16, §9 P0 |
+
+**Result — DONE, 2026-08-06. Reused existing data rather than spending fresh
+credits, after checking whether "fresh" would even be more correct.**
+
+**The literal "before any code changes" premise was already unrecoverable by
+the time this ran — checked rather than assumed away.** `DIGEST_WINDOWED=1` is
+live in the running media-worker container today (confirmed via `docker exec
+media-worker printenv`), landed via P2-1/P2-3 (commits `048c511`, `b551470`,
+2026-08-04/06). A baseline captured *today* would measure goclaw against an
+already-windowed `/digest` — later and different from what P0-1 is meant to
+anchor against, not a neutral do-over.
+
+**Found a cleaner baseline already sitting in `eval/runs/oracle/`, from prior
+`compare_answer.py` runs (watch-youtube-playlist skill usage), dated
+2026-07-30 — before P1's write-path port (`7d92899`, 2026-08-04) and P2-1's
+windowing (`048c511`, 2026-08-04) ever touched media-worker.** `git show` at
+the commit active that day (`0d0a8cb`) confirms neither `CKO_WRITER` nor
+`DIGEST_WINDOWED` existed in `docker-compose.yml` yet. The only diff in the
+instrument's own files since then is `_gemini_client.py` (retry/backoff on
+429/5xx, commit `e3c730b`) — transport only, no change to the judge prompt,
+K-way anchoring, `gate_exact`/`gate_clustered`/`aggregate`, or scoring. This is
+the closest available approximation to a true pre-program baseline; spending
+new Gemini credits today would have bought a *worse* one.
+
+**Output:** `eval/runs/oracle/p0-1-baseline-index.json` — 19 videos (well past
+the ≥5 bar), each with `k=2`, a recorded goclaw answer (`goclaw-answer.md`)
+and judgment (`compare-result.json`), the instrument's git state at capture
+time, and both the capture-time and current stack profiles side by side so a
+future reader doesn't have to re-derive this. Acceptance test re-run and
+verified programmatically: index exists, 19 ≥ 5, every named path resolves. No
+source file touched — `compare_answer.py`, `gemini_oracle.py`, `MW/`, `GC/` all
+untouched, per this task's do-not-modify. **Zero new Gemini spend.**
+
+**K used is 2, not the documented 3 — recorded, not resolved.** Exactly per
+this task's contract with P0-2 ("the baseline is captured with whatever the
+value is today; \[P0-2\] must not change the value before the baseline is
+recorded"). The index records the mismatch explicitly rather than picking a
+side.
+
+**Defect in `index_version` 1, self-caught and fixed same day (now
+`index_version` 2).** The first index omitted the `IDENTITY.md` revision,
+which **P0-10's acceptance test explicitly requires** ("the recorded baseline
+names the `IDENTITY.md` revision that produced it") and which I-NC46 makes
+load-bearing ("a baseline is void when its prompt changes"). Added:
+`sha256 acccc76a…`, commit `6c57d79`. **Attribution verified rather than
+assumed** — the file was last written 2026-07-30 09:31 local, the earliest
+baseline run is 2026-07-30 14:10 local, so the file predates all 19 runs; the
+live goclaw container was checked and carries the identical hash. **P0-10 is
+therefore now satisfied and `IDENTITY.md` is FROZEN until AC-35 is
+evaluated** — which forecloses editing goclaw's system prompt as a quality
+lever without first re-recording this baseline.
 
 ---
 
@@ -1538,6 +1691,184 @@ anything writes to the new store.**
 | **Acceptance test** | A library migrated to the server store can be exported back and restored into the local store with scheduling state, attempts, chat turns and user-edited blocks intact. Exercised on a library containing ≥1 card with ≥5 reviews. |
 | **Spec refs** | ADR-4, §7.6, §10 Q-4 |
 
+**Result — DONE, 2026-08-06.**
+
+**Sequencing finding, escalated before starting.** This task's acceptance test
+is unsatisfiable in isolation: it requires migrating *into the server store*
+and exporting *back out of it*, but the store itself is P3-2, which lists P3-1
+as its dependency. A minimal slice of P3-2 was therefore pulled forward —
+schema + the two migration directions — and nothing more. **No cutover
+happened: the app still reads and writes IndexedDB exclusively.** That is P3-3,
+and ADR-4's whole point is that the way back exists and is exercised first.
+
+**Q-4 is NOT resolved by this task, and did not need to be.** Q-4 asks *when*
+the irreversible step ships. P3-1 builds the safety net; it does not cross the
+point of no return. Nothing in this change moves a user's authoritative data.
+
+**Storage location — escalated (Rule 1), operator chose a dedicated volume.**
+ADR-4 fixes that `artifacts.db` is a separate file with a separate lifecycle
+but never fixes *where*. Options put to the operator were a new volume vs.
+sitting beside `retrieval.db` in the corpus volume. Chosen: **new
+`knowledgeos-artifacts` volume mounted at `/artifacts`**. Reasons, all
+structural rather than stylistic: `CKO-SPEC.md` §4.5 forbids per-user state in
+the CKO or its sidecars, and FSRS history is exactly that; the corpus volume
+can now be wiped and restored from the P0-7 backup without touching a single
+card's scheduling state; and the goclaw container mounts the corpus volume but
+gets no path to user study data.
+
+**Implementation.** `media-worker/artifacts.py` (new module, own connection,
+own volume) + three routes on `server.py`: `POST /artifacts/import` (migrate
+up, replace-all in one transaction), `GET /artifacts/export` (roll back down),
+`GET /artifacts/stats`. Deliberately **no per-row CRUD** — that is P3-3's job.
+Auth is inherited, not re-implemented: P0-6's `_require_api_key` is a single
+`before_request` hook, so the new routes get the same X-API-Key gate for free.
+Frontend: `lib/artifacts/snapshot.ts` (build/restore) + `lib/artifacts/
+client.ts`, and a "Library storage" section in Settings with four explicit
+operator actions — copy up, save a snapshot file, restore from server, restore
+from file. `cko/client.ts`'s `ckoFetch` was exported rather than duplicated:
+it is really the *media-worker* transport, and the trust boundary should have
+one client-side expression.
+
+**Schema: typed columns AND `raw_json`, both deliberately.** SPEC §6.6 requires
+the I-NC6 triple, `genHash` (I-NC18), `stableKey` (I-NC19/I-NC9) and
+`sourceStamp` (I-NC20) to be *stored, not recomputed*, and queryable — P3-4's
+staleness sweep and P3-5's merge need them as columns. `raw_json` alongside
+holds the exact object the browser sent, so a field this schema does not model
+yet still survives a rollback instead of being silently dropped. Export reads
+`raw_json`. **Obligation this creates for P3-3:** once the server accepts
+individual writes, every write must update `raw_json` too, or export starts
+handing back stale objects. Today `import_snapshot()` is the only writer, so
+they cannot diverge.
+
+**Scoped out rather than invented** (Rule 1): `capability_runs`. §6.6 names the
+table, but nothing produces a run record until P5 and no document fixes its
+columns. Absent, not guessed at. `Job` is absent too, but for a different
+reason — §2.4 assigns it to the media-worker job table as ephemeral state, so
+it neither migrates nor rolls back.
+
+**Acceptance test, run live against the real stack** (real model, real
+flashcards, real FSRS reviews through the app's own review path, real HTTP,
+real `artifacts.db`), with IndexedDB read directly via the raw browser API as
+an independent observation rather than through the app's own code:
+
+| check | result |
+|---|---|
+| library had ≥1 card with ≥5 reviews (the stated bar) | **5 cards at 6 reps** |
+| migrate up, counts read back *out of* `artifacts.db` | 1 note / 1 block / 5 cards / 2 chat turns |
+| local store untouched by migrating (dual-read window) | **unchanged** |
+| after wiping cards+chat locally and adding a junk note, restore | **restored == original, canonical deep equality** |
+| key-set differences (a dropped field is the real failure mode) | **none** |
+| FSRS on the ≥5-review card, field by field | reps/lapses/due/lastReview/state/**stability**/**difficulty** all exact, incl. `4.400000000000002` |
+| block order across normalization into rows | preserved |
+| hand-edited block text | preserved |
+| `genHash`/`stableKey` fabricated where absent (I-NC18) | **none — absence survived as absence** |
+| junk note after rollback (replace, not merge) | gone |
+| offline route: snapshot file → wipe everything → restore | **restored == original** |
+| browser console errors | none |
+
+**One real finding, from the first run.** The comparison initially failed. The
+cause was **Flask's `jsonify` sorting JSON keys**, so the round trip returned
+identical data in a different key order. That is cosmetic — key order is not
+semantic in JSON — but the test was comparing serialized order rather than
+fidelity. Fixed in the test (canonical deep equality; object keys sorted,
+**array order preserved**, since block order *is* semantic) rather than by
+changing Flask's global `sort_keys`, which would alter the response bytes of
+every existing endpoint. A separate explicit key-set check now runs alongside,
+because "a field silently vanished" is the failure a rollback path must rule
+out and deep equality alone can hide it behind a count match.
+
+**I-NC29 verified live, not argued structurally.** Ran `POST /reindex_all`
+against the real corpus — 59 sources, 2 883 chunks, ~85 s — and compared a
+hash of `/artifacts/export` before and after: **identical**. The documented CKO
+recovery procedure does not touch the artifact store.
+
+**Operator tooling (SPEC §7.3 item 2), exercised end to end:**
+`tools/export_artifacts.sh` and `tools/restore_artifacts.sh`, both WAL-safe
+(SQLite's online backup API, not a file copy — a copy would strand the `-wal`
+and produce a torn or corrupt result). Verified: export of live data; restore
+refuses without `--yes` (exit 3); a non-SQLite file is rejected **before** the
+live database is touched (exit 1); a real restore returned an emptied store to
+1 note / 1 block / 5 cards / 2 chat turns. Restore takes a safety export of the
+*current* database first, so a mistaken restore is itself undoable.
+
+**Tests:** 12 new Python (`media-worker/test_artifacts_units.py` — runs on the
+host *and* in the container, since `artifacts.py` imports nothing heavier than
+`sqlite3`; covers exact round trip, the falsy/absent traps `chunkIndex: 0`,
+`verbatim: false`, `checked: false`, `framePath: null`-vs-absent, block order,
+replace-all, idempotent re-import, and **whole-transaction rollback on a
+mid-import failure**), 7 new frontend (`lib/artifacts/snapshot.test.ts`).
+**236/236 frontend tests pass** (and 12/12 Python, host and container), typecheck
+and build clean.
+
+**Side effect I caused and repaired, recorded because it is invisible in a
+diff.** Recreating the media-worker container to pick up the new module
+reverted this box's *uncommitted* runtime env to the committed compose
+defaults — `CKO_WRITER` to `goclaw`, `MEDIA_WORKER_REQUIRE_AUTH` to `1`,
+`MEDIA_WORKER_DEV_CORS_ORIGIN` to empty. Restored to the operating
+configuration recorded under P0-6 and re-verified. Anyone recreating this
+container must pass those vars or the frontend silently loses its route in.
+
+---
+
+### P3-1 — The migration procedure and the point of no return
+
+**Required output of P3-1, kept here rather than in a new file** because
+`.gitignore` tracks only this document and the SPEC (P0-9), and a
+point-of-no-return statement that can be rewritten with no diff is exactly the
+F-22 problem P0-9 fixed. The operator-facing runbook lives in the two tools'
+header comments, matching `export_corpus.sh`'s existing precedent.
+
+**Where the data is today.** IndexedDB in one browser profile, on one device.
+`artifacts.db` exists and is reachable, but **nothing reads from it** — the app
+has no code path that prefers the server copy. Migrating today is a *copy*,
+fully reversible, and that is the whole state P3-1 delivers.
+
+**The procedure.**
+
+1. `tools/export_corpus.sh` — back up the CKO (not strictly required for a
+   library migration, but the two stores are now restored separately and the
+   habit is the point).
+2. `tools/export_artifacts.sh` — back up the current `artifacts.db`.
+3. In the app: **Settings → Library storage → "Save a snapshot file"**. This is
+   the copy that does not depend on media-worker being reachable, and it is the
+   one that matters if the server is the thing that breaks.
+4. **"Copy my library to the server."** Verify the reported counts against
+   `GET /artifacts/stats` — the UI already reads them back out of the store
+   rather than echoing the request.
+5. Confirm the local library is untouched. It should be: the migration only
+   reads.
+
+**Rolling back**, in increasing order of desperation: **"Restore from the
+server"** (server reachable, local copy damaged) → **"Restore from a snapshot
+file"** (server unreachable or wrong; works fully offline) →
+`tools/restore_artifacts.sh <backup.db> --yes` (operator-level, replaces the
+whole server store, takes its own safety export first).
+
+**The point of no return — stated precisely, because "when we ship P3-2" is
+not precise enough.**
+
+> The program crosses it at **P3-3**, when the app's store implementation is
+> switched from IndexedDB to HTTP and the server copy becomes the one the user
+> is actually reading and writing. Not at P3-1, and not when `artifacts.db`
+> first holds rows — a copy is not a move.
+>
+> **Before P3-3 lands:** every write goes to IndexedDB. `artifacts.db` is a
+> copy. Rollback is deleting a copy; there is nothing to lose.
+>
+> **After P3-3 lands:** every write goes to the server. Rollback means the
+> restore path above, and anything written after the last snapshot and before
+> the rollback **is lost**. No flag reverses this (I-CKO5 does not apply, which
+> is precisely why ADR-4 singles it out).
+>
+> **Therefore P3-3 must not land** until: (a) the dual-read window is
+> implemented — server authoritative, IndexedDB retained read-only, not
+> deleted; (b) §7.4's degradation contract is honoured in the UI, so a
+> media-worker outage reads as an outage and **never as an empty library**
+> (this is the failure mode that turns a bad afternoon into lost trust); and
+> (c) Q-4 is resolved. The SPEC's own recommendation on Q-4 is to ship after
+> note quality is proven, so a rollback is "a rollback of an unproven feature
+> rather than of the user's whole library."
+
 ---
 
 ### P3-2 — `artifacts.db`
@@ -1552,6 +1883,37 @@ anything writes to the new store.**
 | **Do-not-modify** | `retrieval.db`'s schema — **artifacts must not be added to it**; the documented recovery procedure rebuilds it from entries and would destroy them. `entries/`. `index_source`. `/reindex_all`. |
 | **Acceptance test** | Running the full projection rebuild leaves `artifacts.db` byte-identical. No CKO code path opens it. Its export restores into an empty instance with all state intact. |
 | **Spec refs** | I-NC29, ADR-4, §6.6, §7.3 |
+
+**Result — DONE, 2026-08-06. Found already satisfied, not built fresh.**
+Starting this task turned up the same situation as P3-0: P3-1's "minimal slice
+of P3-2, pulled forward" was not minimal in practice. Checked rather than
+assumed — `media-worker/artifacts.py`'s schema already has every table this
+row's Outputs column asks for: `folders`, `notes`, `blocks`, `cards`,
+`chat_turns`, with the I-NC6 provenance triple, `genHash`, `stableKey` and
+`sourceStamp` all present as real columns (not just inside `raw_json`). Import,
+export and stats routes exist on `server.py`. Re-verified independently this
+session rather than trusting the P3-1 write-up: 12/12 Python
+(`test_artifacts_units.py`) and 7/7 frontend (`snapshot.test.ts`) pass; grepped
+`reindex_all_endpoint`/`index_source` for any `artifacts.` call — none — so
+the do-not-modify boundary (`retrieval.db`, `entries/`, `/reindex_all`) holds
+structurally, not by convention. The acceptance test's "byte-identical after a
+full projection rebuild" was already exercised live under P3-1 (I-NC29: hash
+of `/artifacts/export` before and after a real `/reindex_all` over 59
+sources/2,883 chunks — identical); "export restores into an empty instance"
+was exercised live via `tools/restore_artifacts.sh` in the same task.
+
+**Only gap: `capability_runs`, left absent, not invented.** §6.6 names the
+table; §6.9 item 5 requires run records; but no document fixes its columns,
+and nothing produces a run until the P5 capability layer exists. Same
+reasoning `artifacts.py`'s own header comment already gives — this task adds
+no new information that would change that call, so the table stays absent
+rather than guessed at. Re-opens automatically when P5 lands and fixes the
+shape.
+
+**No code changed by this task.** Everything it would have built already
+exists and is tested; the work here was verifying that claim independently
+(Rule 1: check, don't assume "done" from a prior write-up either) rather than
+producing a duplicate implementation.
 
 ---
 

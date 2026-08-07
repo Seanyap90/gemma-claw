@@ -28,6 +28,13 @@ import { exportMarkdown, downloadText } from "../lib/export";
 import { loadSort, sortLabel, sortNotes } from "../lib/noteOrder";
 import { importPlaylistBundle, isPlaylistBundle } from "../lib/import";
 import { importCkoBundle, isCkoBundle } from "../lib/cko/importBundle";
+import {
+  buildSnapshot,
+  countsOf,
+  isArtifactsSnapshot,
+  restoreSnapshot,
+} from "../lib/artifacts/snapshot";
+import { fetchStats, pullSnapshot, pushSnapshot } from "../lib/artifacts/client";
 import type { EngineMode } from "../lib/types";
 
 const DATA_FOLDER =
@@ -43,6 +50,10 @@ export default function Settings() {
   const importInputRef = useRef<HTMLInputElement>(null);
   const [ckoImportMsg, setCkoImportMsg] = useState("");
   const ckoImportInputRef = useRef<HTMLInputElement>(null);
+  /* P3-1 (ADR-4, SPEC §7.6): library migration + rollback. */
+  const [migrateMsg, setMigrateMsg] = useState("");
+  const [migrateBusy, setMigrateBusy] = useState(false);
+  const snapshotInputRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">(
     "idle",
   );
@@ -250,6 +261,119 @@ export default function Settings() {
       setCkoImportMsg(`Imported ${r.noteIds.length} note${r.noteIds.length === 1 ? "" : "s"} (${parts.join(", ")}).`);
     } catch (err) {
       setCkoImportMsg(err instanceof Error ? err.message : "Import failed.");
+    }
+  }
+
+  /* ---- P3-1: library migration and rollback (ADR-4, SPEC §7.6) ---------- */
+
+  /* "Up": copy this browser's library into artifacts.db. Non-destructive
+     locally -- the dual-read window keeps IndexedDB intact and authoritative
+     until P3-3 cuts over, so this is a copy, never a move. */
+  async function handleMigrateUp() {
+    if (!repo) return;
+    setMigrateBusy(true);
+    setMigrateMsg("Copying your library to the server…");
+    try {
+      const snapshot = await buildSnapshot(repo);
+      const pushed = await pushSnapshot(snapshot);
+      // Read the counts back OUT of the store rather than trusting the
+      // response we just sent -- the point of this step is to prove the data
+      // landed, and an echo of the request proves nothing.
+      const stats = await fetchStats();
+      setMigrateMsg(
+        `Copied ${pushed.notes} notes, ${pushed.blocks} blocks, ${pushed.cards} cards, ` +
+          `${pushed.chat} chat turns, ${pushed.folders} folders. ` +
+          `Server now holds ${stats.notes}/${stats.blocks}/${stats.cards}/${stats.chat_turns}/${stats.folders}. ` +
+          `Nothing was removed from this browser.`,
+      );
+    } catch (err) {
+      setMigrateMsg(err instanceof Error ? err.message : "Migration failed.");
+    } finally {
+      setMigrateBusy(false);
+    }
+  }
+
+  /* "Down": the rollback. Pulls artifacts.db back and REPLACES this browser's
+     library with it. Confirmed explicitly because it is destructive locally
+     and is the step ADR-4 exists to make possible. */
+  async function handleRollbackDown() {
+    if (!repo) return;
+    if (
+      !window.confirm(
+        "Replace this browser's library with the server's copy?\n\n" +
+          "Every note, card, review history and chat turn stored here will be " +
+          "overwritten by whatever artifacts.db currently holds. This is the " +
+          "rollback path — use it to come back off the server, not to sync.",
+      )
+    ) {
+      return;
+    }
+    setMigrateBusy(true);
+    setMigrateMsg("Restoring your library from the server…");
+    try {
+      const snapshot = await pullSnapshot();
+      const counts = await restoreSnapshot(repo, snapshot);
+      bump();
+      setMigrateMsg(
+        `Restored ${counts.notes} notes, ${counts.blocks} blocks, ${counts.cards} cards, ` +
+          `${counts.chat} chat turns, ${counts.folders} folders into this browser.`,
+      );
+    } catch (err) {
+      setMigrateMsg(err instanceof Error ? err.message : "Rollback failed.");
+    } finally {
+      setMigrateBusy(false);
+    }
+  }
+
+  /* The offline copy: same snapshot, saved to disk instead of sent anywhere.
+     SPEC §7.6 requires "an export path back out" — one that doesn't depend on
+     media-worker being reachable is strictly stronger than one that does. */
+  async function handleDownloadSnapshot() {
+    if (!repo) return;
+    const snapshot = await buildSnapshot(repo);
+    const c = countsOf(snapshot);
+    downloadText(
+      `knowledgeos-library-${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(snapshot, null, 2),
+      "application/json",
+    );
+    setMigrateMsg(
+      `Saved a full snapshot: ${c.notes} notes, ${c.blocks} blocks, ${c.cards} cards, ` +
+        `${c.chat} chat turns, ${c.folders} folders.`,
+    );
+  }
+
+  /* Restore that offline copy. The rollback path of last resort: works with
+     media-worker down entirely. */
+  async function handleSnapshotFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !repo) return;
+    if (
+      !window.confirm(
+        "Replace this browser's library with the contents of this snapshot file?\n\n" +
+          "Everything currently stored here will be overwritten.",
+      )
+    ) {
+      return;
+    }
+    setMigrateBusy(true);
+    setMigrateMsg("Restoring from file…");
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!isArtifactsSnapshot(parsed)) {
+        throw new Error("That file isn't a valid KnowledgeOS library snapshot.");
+      }
+      const counts = await restoreSnapshot(repo, parsed);
+      bump();
+      setMigrateMsg(
+        `Restored ${counts.notes} notes, ${counts.blocks} blocks, ${counts.cards} cards, ` +
+          `${counts.chat} chat turns, ${counts.folders} folders from file.`,
+      );
+    } catch (err) {
+      setMigrateMsg(err instanceof Error ? err.message : "Restore failed.");
+    } finally {
+      setMigrateBusy(false);
     }
   }
 
@@ -617,6 +741,76 @@ export default function Settings() {
               </button>
               {ckoImportMsg && <span className="text-sm text-ink-faint">{ckoImportMsg}</span>}
             </div>
+          </div>
+
+          {/* P3-1 (ADR-4, SPEC §7.6). Presented as four explicit operator
+              actions rather than an automatic sync, because the whole point of
+              this step is that the user can see — and reverse — where their
+              library lives. Nothing here changes what the app reads from:
+              IndexedDB stays authoritative until P3-3. */}
+          <div className="rounded-card border border-edge bg-card p-6 shadow-soft">
+            <h2 className="flex items-center gap-2 font-display text-xl font-bold">
+              <Database className="size-5 text-accent" />
+              Library storage
+            </h2>
+            <p className="mt-1 text-sm text-ink-faint">
+              Your notes, cards, review history and chats currently live in{" "}
+              <strong>this browser only</strong>, which means they're tied to this
+              device and this browser profile. Copying them to the server makes them
+              reachable from anywhere and lets notes regenerate when their source
+              changes — but it's a real move of your data, so the way back is built
+              first and shown here.
+            </p>
+
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                onClick={handleMigrateUp}
+                disabled={migrateBusy}
+                className="rounded-xl bg-accent px-4 py-2 text-sm font-bold text-white shadow-soft hover:bg-accent-hover disabled:opacity-60"
+              >
+                Copy my library to the server
+              </button>
+              <button
+                onClick={handleDownloadSnapshot}
+                disabled={migrateBusy}
+                className="rounded-xl border border-edge bg-panel px-4 py-2 text-sm font-semibold shadow-soft hover:bg-card-hover disabled:opacity-60"
+              >
+                Save a snapshot file
+              </button>
+            </div>
+
+            <p className="mt-5 text-sm text-ink-faint">
+              <strong>Coming back.</strong> Either of these replaces this browser's
+              library with the copy you're restoring from — the server's, or a
+              snapshot file you saved earlier. The file route works even with the
+              server completely down.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <button
+                onClick={handleRollbackDown}
+                disabled={migrateBusy}
+                className="rounded-xl border border-edge bg-panel px-4 py-2 text-sm font-semibold shadow-soft hover:bg-card-hover disabled:opacity-60"
+              >
+                Restore from the server
+              </button>
+              <input
+                ref={snapshotInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleSnapshotFile}
+                className="hidden"
+              />
+              <button
+                onClick={() => snapshotInputRef.current?.click()}
+                disabled={migrateBusy}
+                className="rounded-xl border border-edge bg-panel px-4 py-2 text-sm font-semibold shadow-soft hover:bg-card-hover disabled:opacity-60"
+              >
+                Restore from a snapshot file
+              </button>
+            </div>
+            {migrateMsg && (
+              <p className="mt-3 text-sm text-ink-faint">{migrateMsg}</p>
+            )}
           </div>
         </div>
       </div>

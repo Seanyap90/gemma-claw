@@ -74,6 +74,7 @@ export async function generateTitle(
 export async function generateFlashcards(
   engine: Engine,
   note: Note,
+  signal?: AbortSignal,
 ): Promise<Flashcard[]> {
   const content = studyContent(note);
   const { topics } = await engine.structured<{ topics: string[] }>({
@@ -82,6 +83,7 @@ export async function generateFlashcards(
     schema: topicsSchema as unknown as Record<string, unknown>,
     schemaName: "topics",
     tier: "fast",
+    signal,
   });
   const { cards } = await engine.structured<{
     cards: { front: string; back: string; topic: string }[];
@@ -91,6 +93,7 @@ export async function generateFlashcards(
     schema: flashcardsSchema as unknown as Record<string, unknown>,
     schemaName: "flashcards",
     tier: "strong",
+    signal,
   });
   const base = cards.map((c) => ({
     id: uuid(),

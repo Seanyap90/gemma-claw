@@ -93,6 +93,15 @@ export function JobProgress({
           />
         </div>
       )}
+
+      {onCancel && (
+        <button
+          onClick={onCancel}
+          className="mt-6 w-full rounded-xl bg-panel py-3 font-display font-semibold text-ink-dim hover:bg-card-hover"
+        >
+          {cancelLabel}
+        </button>
+      )}
     </>
   );
 }

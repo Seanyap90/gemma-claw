@@ -36,6 +36,12 @@ import sqlite_vec
 from flask import Flask, Response, jsonify, request, send_file
 from sentence_transformers import SentenceTransformer
 
+# P3-1 (ADR-4, I-NC29): the view/user-class artifact store. A separate module
+# on a separate volume -- nothing in this file's CKO indexing path imports it,
+# and it imports nothing from here, so /reindex_all structurally cannot reach
+# it (I-NC29's "never touched by reindex").
+import artifacts
+
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 MODELS_DIR = os.environ.get("WHISPER_MODELS_DIR", "/models")
 WHISPER_BIN = os.environ.get("WHISPER_BIN", "/opt/whisper.cpp/build/bin/whisper-cli")
@@ -176,6 +182,7 @@ def init_db():
     db.close()
 
 init_db()   # idempotent (IF NOT EXISTS); safe to call on every boot
+artifacts.init_db()   # P3-1: same contract, separate database and volume
 
 def serialize_vec(v):
     return struct.pack(f"{len(v)}f", *v)
@@ -248,6 +255,30 @@ def corrections_for_source(sid):
         return []
 
 
+def _already_reads_as_corrected(text, start, end, corrected):
+    """FF-0.2: original_text can be a literal substring of corrected_text --
+    'push' inside 'pushed', 'CK' inside 'CKA', 'a.crt' inside 'krishna.crt' --
+    so a chunk that already has the word right in one place and wrong in
+    another has original_text matching BOTH. Blindly replacing the already-
+    correct occurrence doubles it ('pusheded', 'CKAA', 'krishnkrishna.crt') --
+    measured live in three real chunks (ul96dslvVwY#21, lXs1VCWqIH4#1,
+    uGcDt7iNFkE#22) via retrieval.db's stored pre-correction text. Guard: if
+    corrected_text already appears in the text overlapping this match, that
+    occurrence is already correct -- skip it. Same self-invalidation
+    philosophy this function already applies per-correction (original_text
+    must still be present), scoped down to one occurrence."""
+    if not corrected:
+        return False
+    lo = max(0, start - len(corrected))
+    hi = min(len(text), end + len(corrected))
+    window = text[lo:hi]
+    for m in re.finditer(re.escape(corrected), window):
+        m_start, m_end = lo + m.start(), lo + m.end()
+        if m_start < end and start < m_end:  # overlaps this match
+            return True
+    return False
+
+
 def _apply_corrections(content_type, chunk_index, text, corrections_by_key):
     """CKO Phase E / E3: overlay ACTIVE corrections onto TEXT FOR THE RESPONSE
     ONLY -- never mutates chunks.text, BM25, dense, or facts_fts (I-CKO7).
@@ -269,7 +300,15 @@ def _apply_corrections(content_type, chunk_index, text, corrections_by_key):
     'daemonsets' applied after 'demon set' -> 'daemonset' had already consumed
     the prefix, yielding the corrupted 'daemonsetes'). Longest-first with a
     per-character claim map makes the result independent of dict iteration
-    order and immune to one correction's output feeding another's input."""
+    order and immune to one correction's output feeding another's input.
+
+    FF-0.2: a single correction can ALSO match more than one occurrence of
+    original_text within its own chunk, and "correct every occurrence" is
+    only right when every occurrence was actually wrong (measured true for
+    genuinely repeated ASR errors, e.g. 'OM killer'/'push' said wrong
+    consistently). It is wrong when original_text is a substring of
+    corrected_text and one occurrence was already right --
+    _already_reads_as_corrected guards exactly that case, per-occurrence."""
     candidates = [c for c in corrections_by_key.get((content_type, chunk_index), [])
                  if c.get("status") == "active" and (c.get("original_text") or "")]
     candidates.sort(key=lambda c: len(c["original_text"]), reverse=True)
@@ -278,13 +317,14 @@ def _apply_corrections(content_type, chunk_index, text, corrections_by_key):
     spans = []
     for c in candidates:
         orig = c["original_text"]
+        corrected = c.get("corrected_text") or ""
         n = len(orig)
         start = text.find(orig)
         while start != -1:
             end = start + n
-            if not any(claimed[start:end]):
+            if not any(claimed[start:end]) and not _already_reads_as_corrected(text, start, end, corrected):
                 claimed[start:end] = b"\x01" * n
-                spans.append((start, end, c.get("corrected_text") or "", c))
+                spans.append((start, end, corrected, c))
             start = text.find(orig, start + 1)
 
     if not spans:
@@ -2369,6 +2409,52 @@ def correct():
     return jsonify(status="ok", chunk_index=chunk_index, correction_status=correction_status,
                    answer=f"correction recorded for chunk {chunk_index} "
                           f"(status={correction_status})"), 200
+
+
+# ── artifacts.db — P3-1 (NITRO-CKO-BACKLOG.md, ADR-4, I-NC29, §6.6, §7.6) ───
+#
+# The migration and rollback surface for moving notes/blocks/cards/chat/folders
+# out of the browser's IndexedDB. Deliberately only two directions and no
+# per-row CRUD: P3-3 owns the CRUD store that makes the server authoritative,
+# and ADR-4 requires the rollback path to exist and be exercised BEFORE that
+# happens. Everything here is reversible; nothing here cuts over.
+#
+# The "up" direction has to originate in the browser -- IndexedDB is readable
+# only from the page that owns it, so no server-side script can pull it. That
+# is why this is an HTTP route rather than a one-off script like P2-3's
+# backfill.
+#
+# Auth: inherited, not re-implemented. P0-6's _require_api_key is a single
+# before_request hook covering every non-/health route, so these two get the
+# same X-API-Key gate (and the same MEDIA_WORKER_REQUIRE_AUTH=0 dev bypass) as
+# everything else, automatically.
+
+
+@app.post("/artifacts/import")
+def artifacts_import():
+    """Migrate a full library snapshot up into artifacts.db (replace-all)."""
+    payload = request.get_json(silent=True)
+    if payload is None:
+        return jsonify(error="expected a JSON snapshot body"), 400
+    try:
+        counts = artifacts.import_snapshot(payload)
+    except ValueError as e:
+        # Wrong `kind`/`version` -- a mis-typed or unrelated file, rejected
+        # whole rather than half-imported.
+        return jsonify(error=str(e)), 400
+    return jsonify(status="ok", imported=counts)
+
+
+@app.get("/artifacts/export")
+def artifacts_export():
+    """The rollback direction: a browser-restorable snapshot of the store."""
+    return jsonify(artifacts.export_snapshot())
+
+
+@app.get("/artifacts/stats")
+def artifacts_stats():
+    """Row counts -- the cheap 'did the migration land' check."""
+    return jsonify(artifacts.stats())
 
 
 if __name__ == "__main__":

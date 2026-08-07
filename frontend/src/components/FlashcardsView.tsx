@@ -2,7 +2,7 @@
    run a study session against them. Self-contained — owns its own load/
    generate/review flow against the repo + engine from useApp(). */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Layers,
@@ -11,10 +11,11 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useApp } from "../lib/app";
-import { contentFor, generateFlashcards } from "../lib/generation";
+import { contentFor } from "../lib/generation";
+import { generateFlashcardsJob } from "../lib/generation/pipeline";
 import { bucketOf, reviewCard, studyOrder, type Rating } from "../lib/study/fsrs";
-import { EngineError } from "../lib/engine/types";
-import type { Flashcard, Note } from "../lib/types";
+import { JobProgress } from "./JobProgress";
+import type { Flashcard, Job, Note } from "../lib/types";
 
 const RATINGS: { rating: Rating; label: string; className: string }[] = [
   {
@@ -51,8 +52,13 @@ export default function FlashcardsView({ note }: { note: Note }) {
 
   const [loaded, setLoaded] = useState(false);
   const [cards, setCards] = useState<Flashcard[]>([]);
-  const [generating, setGenerating] = useState(false);
+  // P2-6/AC-32: generation is a Job (like note creation), not a bare
+  // boolean+string pair — this is what makes progress observable and
+  // cancellation possible instead of an opaque awaited promise.
+  const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const generating = job?.status === "running" || job?.status === "queued";
 
   const [flipped, setFlipped] = useState(false);
   const [sessionTotal, setSessionTotal] = useState(0);
@@ -62,11 +68,16 @@ export default function FlashcardsView({ note }: { note: Note }) {
   const [cycleQueue, setCycleQueue] = useState<Flashcard[] | null>(null);
   const [cycleIndex, setCycleIndex] = useState(0);
 
-  // Load this note's cards whenever the note changes.
+  // Load this note's cards whenever the note changes; abandon any in-flight
+  // generation for the note we're leaving rather than let it keep running
+  // (and possibly overwrite this note's cards) unobserved in the background.
   useEffect(() => {
     let alive = true;
     setLoaded(false);
     setError(null);
+    setJob(null);
+    abortRef.current?.abort();
+    abortRef.current = null;
     setFlipped(false);
     setCycleQueue(null);
     setCycleIndex(0);
@@ -82,6 +93,10 @@ export default function FlashcardsView({ note }: { note: Note }) {
       alive = false;
     };
   }, [repo, note.id]);
+
+  // Abort a still-running generation if the component itself unmounts
+  // (navigating away entirely, not just switching notes).
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const content = contentFor(note);
   const isEmpty = !content.trim();
@@ -107,29 +122,38 @@ export default function FlashcardsView({ note }: { note: Note }) {
     : Math.max(0, sessionTotal - dueQueue.length);
 
   async function handleGenerate() {
+    if (!repo) return;
     if (!engine) {
       setError("Set up your engine in Settings first.");
       return;
     }
     setError(null);
-    setGenerating(true);
+    setJob(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const result = await generateFlashcards(engine, note);
-      if (repo) await repo.putCards(result);
+      const result = await generateFlashcardsJob({
+        repo,
+        engine,
+        note,
+        onProgress: setJob,
+        signal: controller.signal,
+      });
       setCards(result);
       setSessionTotal(dueQueueOf(result).length);
       setCycleQueue(null);
       setCycleIndex(0);
       setFlipped(false);
-    } catch (e) {
-      setError(
-        e instanceof EngineError
-          ? e.message
-          : "Could not generate flashcards. Please try again.",
-      );
+    } catch {
+      // Terminal state (including a cancellation) is already recorded on
+      // `job` by generateFlashcardsJob — nothing further to do here.
     } finally {
-      setGenerating(false);
+      if (abortRef.current === controller) abortRef.current = null;
     }
+  }
+
+  function handleCancel() {
+    abortRef.current?.abort();
   }
 
   async function handleRate(rating: Rating) {
@@ -172,25 +196,38 @@ export default function FlashcardsView({ note }: { note: Note }) {
           <Loader2 className="size-6 animate-spin" />
         </div>
       ) : cards.length === 0 ? (
-        <div className="mx-auto mt-16 flex max-w-md flex-col items-center gap-4 text-center">
-          <button
-            onClick={handleGenerate}
-            disabled={generating}
-            className={`flex items-center gap-2 rounded-xl px-6 py-3 font-display font-bold transition ${
-              !generating
-                ? "bg-accent text-white hover:bg-accent-hover"
-                : "cursor-not-allowed bg-accent-softer text-ink-faint"
-            }`}
-          >
-            {generating ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
+        <div className="mx-auto mt-16 max-w-md text-center">
+          {generating || job?.status === "error" ? (
+            <div className="rounded-card border border-edge bg-card p-6 text-left shadow-soft">
+              <JobProgress
+                icon={<Sparkles className="size-5 text-accent" />}
+                title={
+                  job?.status === "error"
+                    ? "Flashcard generation failed"
+                    : "Generating flashcards"
+                }
+                message={job?.message ?? "Generating flashcards…"}
+                percent={null}
+                error={
+                  job?.status === "error"
+                    ? job.error ?? "Could not generate flashcards. Please try again."
+                    : null
+                }
+                onRetry={handleGenerate}
+                onCancel={generating ? handleCancel : undefined}
+              />
+            </div>
+          ) : (
+            <button
+              onClick={handleGenerate}
+              className="mx-auto flex items-center gap-2 rounded-xl bg-accent px-6 py-3 font-display font-bold text-white transition hover:bg-accent-hover"
+            >
               <Sparkles className="size-4" />
-            )}
-            {generating ? "Building flashcards…" : "Generate flashcards"}
-          </button>
+              Generate flashcards
+            </button>
+          )}
           {error && (
-            <div className="flex w-full items-start gap-2 rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger-ink">
+            <div className="mt-4 flex w-full items-start gap-2 rounded-xl bg-danger-soft px-4 py-3 text-left text-sm text-danger-ink">
               <AlertCircle className="mt-0.5 size-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -205,23 +242,22 @@ export default function FlashcardsView({ note }: { note: Note }) {
               <Pill label="Mastered" count={counts.mastered} className="text-green-600" />
             </div>
             <button
-              onClick={handleGenerate}
-              disabled={generating}
-              className="flex items-center gap-1.5 rounded-lg border border-edge px-3 py-1.5 text-xs font-semibold text-ink-dim shadow-soft hover:bg-card-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-60"
+              onClick={generating ? handleCancel : handleGenerate}
+              className="flex items-center gap-1.5 rounded-lg border border-edge px-3 py-1.5 text-xs font-semibold text-ink-dim shadow-soft hover:bg-card-hover hover:text-ink"
             >
               {generating ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (
                 <RefreshCw className="size-3.5" />
               )}
-              {generating ? "Regenerating…" : "Regenerate"}
+              {generating ? "Cancel" : "Regenerate"}
             </button>
           </div>
 
-          {error && (
+          {(error || (job?.status === "error" && job.error)) && (
             <div className="mt-4 flex items-start gap-2 rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger-ink">
               <AlertCircle className="mt-0.5 size-4 shrink-0" />
-              <span>{error}</span>
+              <span>{error || job?.error}</span>
             </div>
           )}
 

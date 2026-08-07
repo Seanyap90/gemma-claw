@@ -67,6 +67,30 @@ export class Repo {
     await Promise.all(rows.map((r) => this.store.delete(COLLECTIONS.chat, r.id)));
   };
 
+  /* P3-1 (NITRO-CKO-BACKLOG.md): whole-library reads, for building a
+     migration/rollback snapshot. The per-note readers above answer "this
+     note's cards/chat"; a snapshot needs every row regardless of note, and
+     reaching into `store` from outside the Repo would break the abstraction
+     the rest of the app holds to. Read-only -- the migration direction never
+     mutates the local store (ADR-4's dual-read window keeps it intact). */
+  allCards = () => this.store.all<Flashcard>(COLLECTIONS.flashcards);
+  allChat = () => this.store.all<ChatTurn>(COLLECTIONS.chat);
+
+  /* P3-1: the rollback direction's "replace, don't merge" step. Clears the
+     four library collections and deliberately NOT `jobs` -- SPEC §2.4 calls a
+     Job ephemeral pipeline state that never enters artifacts.db, so it is
+     neither migrated nor restored. */
+  clearLibrary = async () => {
+    for (const c of [
+      COLLECTIONS.notes,
+      COLLECTIONS.folders,
+      COLLECTIONS.flashcards,
+      COLLECTIONS.chat,
+    ]) {
+      await this.store.clear(c);
+    }
+  };
+
   // jobs
   listJobs = () => this.store.all<Job>(COLLECTIONS.jobs);
   putJob = (j: Job) => this.store.put(COLLECTIONS.jobs, j);

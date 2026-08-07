@@ -78,7 +78,12 @@ export class CkoError extends Error {
   }
 }
 
-async function ckoFetch(path: string, init: RequestInit = {}): Promise<Response> {
+/* Exported (P3-1) because this is really the *media-worker* transport, not a
+   CKO-specific one: base URL, X-API-Key and error shaping are per-container,
+   and artifacts.db's routes (lib/artifacts/client.ts) live on the same
+   container behind the same P0-6 auth. Shared rather than re-implemented so
+   the trust boundary has exactly one client-side expression. */
+export async function ckoFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const { baseUrl, apiKey } = loadCkoConfig();
   if (!isCkoConfigured()) {
     throw new CkoError("No knowledge source configured yet. Add it in Settings.", {

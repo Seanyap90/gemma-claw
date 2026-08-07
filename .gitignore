@@ -19,3 +19,4 @@ eval/groundtruth/
 eval/prompts/
 eval/oracle/__pycache__/
 corpus-backups/
+artifacts-backups/

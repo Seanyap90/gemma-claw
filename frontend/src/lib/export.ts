@@ -2,6 +2,7 @@
 
 import type { Block, Note } from "./types";
 import { blocksToMarkdown, renderInline, renderMath } from "./markdown";
+import { extractProvenance } from "./cko/blockProvenance";
 
 function escapeHtml(text: string): string {
   return text
@@ -29,6 +30,32 @@ export function downloadText(filename: string, text: string, mime = "text/plain"
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+/** Downloads a note's markdown, plus a companion provenance JSON sidecar
+ *  when any block carries CKO-backed provenance (P3-0, NITRO-CKO-BACKLOG.md
+ *  -- AC-8's round trip via `extractProvenance`/`applyProvenance`
+ *  (`cko/blockProvenance.ts`) was previously exercised only by that module's
+ *  own unit test, never by an actual export). Silent no-op sidecar when the
+ *  note has no CKO provenance to carry (e.g. a hand-written or plain-text
+ *  note) -- nothing new to download in that case. Frame images round-trip
+ *  through the markdown's own image syntax already and aren't part of this
+ *  file (see blockProvenance.ts's own comment on that split). Scoped to a
+ *  single note's export/download; the Settings "export all notes" bulk
+ *  action concatenates every note into one combined markdown file and is
+ *  deliberately left untouched here -- a shared per-note sidecar naming
+ *  scheme for that combined file is a separate design question the SPEC
+ *  doesn't address. */
+export function downloadMarkdownWithProvenance(note: Note): void {
+  downloadText(`${note.title}.md`, exportMarkdown(note), "text/markdown");
+  const provenance = extractProvenance(note.blocks);
+  if (Object.keys(provenance).length > 0) {
+    downloadText(
+      `${note.title}.provenance.json`,
+      JSON.stringify(provenance, null, 2),
+      "application/json",
+    );
+  }
 }
 
 function blockToHtml(block: Block): string {

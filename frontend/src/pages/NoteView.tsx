@@ -19,9 +19,9 @@ import BlockEditor from "../components/BlockEditor";
 import Assistant from "../components/Assistant";
 import FlashcardsView from "../components/FlashcardsView";
 import {
+  downloadMarkdownWithProvenance,
   downloadText,
   exportDocxHtml,
-  exportMarkdown,
   printPdf,
 } from "../lib/export";
 import { now } from "../lib/ids";
@@ -226,7 +226,7 @@ function EditorView({
 function ExportMenu({ note }: { note: Note }) {
   const [open, setOpen] = useState(false);
   const items: [string, () => void][] = [
-    ["Export Markdown", () => downloadText(`${note.title}.md`, exportMarkdown(note), "text/markdown")],
+    ["Export Markdown", () => downloadMarkdownWithProvenance(note)],
     ["Export PDF", () => printPdf(note)],
     ["Export Word", () => downloadText(`${note.title}.doc`, exportDocxHtml(note), "application/msword")],
   ];

@@ -19,7 +19,7 @@ import CreateNoteModal, { type NoteSource } from "../components/CreateNoteModal"
 import { useApp } from "../lib/app";
 import type { IngestInput } from "../lib/ingest";
 import { createNoteFromSources } from "../lib/generation/pipeline";
-import { exportMarkdown, downloadText } from "../lib/export";
+import { downloadMarkdownWithProvenance } from "../lib/export";
 import {
   loadSort,
   saveSort,
@@ -334,9 +334,7 @@ function Group({
                 <p className="text-sm text-ink-faint">{noteSubtitle(n, sort)}</p>
               </div>
               <RowMenu
-                onExport={() =>
-                  downloadText(`${n.title}.md`, exportMarkdown(n), "text/markdown")
-                }
+                onExport={() => downloadMarkdownWithProvenance(n)}
                 onDelete={async () => {
                   await repo?.deleteNote(n.id);
                   bump();

@@ -10,6 +10,14 @@ volumes:
   whisper-models:     # cached ggml-<model>.bin
   media-spool:        # scratch audio/subtitles
   smolvlm-models:     # cached SmolVLM2 GGUFs (visual pass)
+  # P3-1 (NITRO-CKO-BACKLOG.md, ADR-4): artifacts.db -- notes, blocks, cards,
+  # FSRS scheduling, chat turns. DELIBERATELY NOT goclaw-memory: CKO-SPEC.md
+  # §4.5 forbids per-user state in the CKO volume, ADR-4 requires a separate
+  # lifecycle, and goclaw mounts goclaw-memory but must have no path to user
+  # study data. Keeping it apart also means the corpus volume can be wiped and
+  # restored from the P0-7 backup without touching a single card's history.
+  # Backed up separately by tools/export_artifacts.sh (SPEC §7.3 item 2).
+  knowledgeos-artifacts:
 
 services:
   # ── GPU-owning model server ────────────────────────────────────────────
@@ -154,6 +162,7 @@ services:
       - media-spool:/spool
       - goclaw-memory:/home/goclaw/.goclaw/memory   # shared corpus + retrieval.db
       - smolvlm-models:/models/smolvlm2
+      - knowledgeos-artifacts:/artifacts            # P3-1: artifacts.db, separate lifecycle (ADR-4)
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health || exit 1"]
