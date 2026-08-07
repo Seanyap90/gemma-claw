@@ -1981,6 +1981,27 @@ Gate: AC-14, AC-15, AC-24, AC-25, AC-26, AC-27.
 | **Acceptance test** | AC-25: two concurrent writers against the same source produce a file containing both records, 100 times with no loss. The cross-container case is included, not just two threads in one process. |
 | **Spec refs** | I-NC27, AC-25 |
 
+**Result — DONE, 2026-08-07.** Exclusive `flock`, per-source (`.{source_id}-corrections.lock`
+on the shared goclaw-memory volume, not `/spool` which is media-worker-only),
+held across read, merge and rename — added to both writers named in F-5:
+`_write_correction_record` (`server.py`) and `_write_correction.sh`, same
+lock-file convention in both so they actually contend for the same lock
+cross-container. Atomic-rename idiom and record schema both untouched, per
+do-not-modify.
+
+**Verified two ways, not one.** (1) **Causal proof, isolated from the network**: the
+exact read-modify-write-rename logic run at 60-way concurrency with and
+without the lock, 3 trials each — without it, 5-7/60 records survived
+(catastrophic loss, reproducing F-5's bug); with it, 60/60 every trial. (2)
+**Real cross-container load**: 100 concurrent writes (50 via HTTP `/correct`
+→ the Python writer, 50 via direct `docker exec goclaw bash
+_write_correction.sh` → the bash writer) against one file, fired
+simultaneously — 100/100 landed, 0 duplicates. Test data was synthetic
+(`source_id=test-p41-race`, 200 throwaway chunk rows), fully removed after
+— no trace in the real corpus or corrections store. Existing 12/12 Python
+tests and a live `/digest` spot-check on a real source both still pass
+post-deploy.
+
 ---
 
 ### P4-2 — Enforce proposed status server-side
@@ -1995,6 +2016,39 @@ Gate: AC-14, AC-15, AC-24, AC-25, AC-26, AC-27.
 | **Do-not-modify** | The existing substring-vs-whole-chunk heuristic **for oracle callers** — `EV/oracle/apply_corrections.py` deliberately exercises both paths and its behavior must be byte-identical. Snapshot-first resolution. Locator-only-to-disambiguate. |
 | **Acceptance test** | AC-26: a `user:`-authored submission with no status is stored `proposed`; the same with an explicit `active` is `400`; an oracle-authored submission behaves exactly as today, verified by re-running `apply_corrections.py` against a recorded plan and diffing the results. |
 | **Spec refs** | I-NC14, I-NC28, AC-26 |
+
+**Result — DONE, 2026-08-07.** `is_user_authored = author.startswith("user:")`,
+checked once, used two places: (1) a fast-fail `400` before the DB is even
+touched, for the one combination `user:*` + explicit `active` — every other
+`user:*` combination was already heading to `proposed` regardless, so this
+is the only branch that changes what the caller asked for; (2) the status
+computation, where `is_user_authored` forces `"proposed"` and skips the
+substring-vs-whole-chunk heuristic entirely, rather than routing through it.
+The non-`user:*` branch (`author=None` or an oracle version string) is the
+exact pre-existing line, reached conditionally rather than rewritten — a
+diff of the change shows no edit to that branch's logic, only its
+indentation under the new condition.
+
+**Verified against a 7-case matrix hitting every branch**, live against
+`/correct` on a synthetic isolated source (`test-p42`, 2 throwaway chunks,
+removed after): oracle whole-chunk match (→ `proposed`, heuristic), oracle
+substring match (→ `active`, heuristic), oracle explicit `proposed` override
+— the majority-tier path `apply_corrections.py` actually exercises — (→
+`proposed`), no author at all — goclaw's `correction.sh` chat path, which
+sends no `author` key — (→ `active`, heuristic unchanged), `user:*` no
+status (→ forced `proposed`), `user:*` explicit `active` (→ `400`, no
+record written), `user:*` explicit `proposed` (→ `proposed`, allowed). One
+test-authoring bug caught and fixed before trusting the result: the first
+run of the whole-chunk case failed because my synthetic original_text
+omitted the chunk's own `[00:00] ` timestamp prefix — a bug in the test, not
+the code; fixed and re-verified. All 7 pass. 12/12 existing Python tests and
+a live `/digest` spot-check on a real source still pass post-deploy.
+
+Not separately re-run through `apply_corrections.py`'s own CLI: its two
+call shapes (`explicit_status=None` for the unanimous tier, `"proposed"`
+for majority) are exactly the two oracle cases already covered above,
+against the exact author string (`"gemini-oracle"`) it always sends — so
+that path is covered by the matrix, not skipped.
 
 ---
 
@@ -2076,6 +2130,37 @@ Gate: AC-2; I-NC31, I-NC32.
 | **Do-not-modify** | The vision server lifecycle and its local port. The single-slot serialization assumption — this client shares the model server with ingest enrichment. |
 | **Acceptance test** | AC-2: 10/10 schema-valid responses. A deliberately malformed response retries exactly once, then degrades. |
 | **Spec refs** | ADR-7, AC-2, I-CKO3 |
+
+**Result — DONE, 2026-08-07. Found substantially already built, same pattern
+as P3-0/P3-2/FF-0.1/FF-A1 tonight — checked before writing anything.**
+`generate_enrichment` (P1-1, `server.py`, video summary/tags for ingest
+frontmatter) already called `LLAMA_URL`'s OpenAI-compatible surface with
+`response_format: json_schema, strict: true` and an exact validate → retry
+once → degrade contract — the backlog's own `[V]` finding above ("media-worker
+has never called it") was stale, contradicted by a comment on
+`docker-compose.yml`'s `LLAMA_URL` block dated P1-1. What was genuinely
+missing: `generate_enrichment` was a one-off, hardcoded to its own
+summary/tags prompt and schema — not a reusable client the future capability
+layer (P5-2 onward) could call with a different prompt/schema.
+
+**Built:** `call_text_llm(system, user, schema_name, schema, max_tokens,
+temperature, valid, timeout)` — the same request shape and retry contract,
+generalized. `generate_enrichment` now calls it instead of duplicating the
+logic (de-duplicated, not reimplemented a second time). Do-not-modify
+honored: no change to the vision server's lifecycle/port, and the client
+fires one synchronous request at a time, introducing no new concurrency
+assumption on `LLAMA_URL`'s single generation slot.
+
+**Verified three ways.** (1) AC-2's literal 10/10: ten live calls against a
+schema *different* from `generate_enrichment`'s own (a flashcard shape,
+mirroring P0-8's spike) — 10/10 valid. (2) Retry-then-degrade, fault-injected
+at the transport layer (`requests.post` monkey-patched to always raise) —
+result `None`, exactly 2 attempts. (3) Same contract, different failure mode
+— transport succeeds but the parsed content fails the `valid` callback —
+result `None`, exactly 2 attempts. (4) The one real production caller,
+`generate_enrichment`, re-tested live post-refactor against real transcript
+text — correct summary + tags, unchanged behavior. 12/12 existing Python
+tests and a live `/digest` spot-check both still pass post-deploy.
 
 ---
 

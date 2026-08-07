@@ -1058,54 +1058,94 @@ def run_visual_pass(video, workdir, source_id=None):
                 "model": smolvlm_model_name(), "sampling": "uniform"}
 
 
-def generate_enrichment(raw: str) -> dict:
-    """P1-1 port of goclaw/tools/_model_metadata.sh. Same prompt, schema,
-    temperature, max_tokens and one-retry-then-empty contract. `summary` and
-    `tags` are in AC-23's exempt set (model-generated, non-deterministic) --
-    this reproduces the *contract*, never the same bytes as a given bash run."""
-    excerpt = raw.encode("utf-8")[:8000].decode("utf-8", errors="ignore")
+def call_text_llm(system, user, schema_name, schema, max_tokens=400,
+                   temperature=0.3, valid=None, timeout=120):
+    """P5-1 (ADR-7, AC-2, I-CKO3): general schema-constrained text-LLM client
+    against LLAMA_URL's OpenAI-compatible surface, on the pattern P0-8's spike
+    established (response_format: json_schema, strict=True) and
+    _describe_frame_structured already uses for the vision server -- same
+    mechanism, different model server. Generalized out of generate_enrichment
+    below (P1-1), which now calls this instead of duplicating it; the
+    validate -> retry once -> degrade contract is unchanged, not reinvented.
+
+    `valid`, if given, is an extra check beyond shape (llama.cpp's strict
+    grammar already guarantees the response has the schema's keys and JSON
+    types; `valid` is for content constraints the grammar can't express, e.g.
+    "summary must be non-empty" was folded into generate_enrichment's own
+    isinstance checks before this refactor and is preserved as its `valid`
+    callback below). Returns the parsed dict on success, or None if both
+    attempts fail -- degrading to a *value* is the caller's job (I-CKO3
+    applies to the caller's use of the result, not to this client, since what
+    "degraded" means is call-site-specific: generate_enrichment's is
+    {"summary": "", "tags": []}, a future capability's may differ).
+
+    Retry is a blind second attempt with the identical request -- no feedback
+    from attempt 1 is fed into attempt 2, matching generate_enrichment's
+    original contract exactly (a stateless retry, not a repair loop).
+
+    Do-not-modify (P5-1): shares LLAMA_URL's single generation slot with
+    ingest enrichment -- this function fires one synchronous request at a
+    time, like every existing caller of this model server, and introduces no
+    new concurrency assumption."""
     req = {
         "model": LLAMA_MODEL_NAME,
-        "temperature": 0.3,
-        "max_tokens": 400,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
-            {"role": "system",
-             "content": "You label video transcripts. Respond with JSON only, no prose."},
-            {"role": "user", "content": (
-                "Read this transcript excerpt. Return a JSON object with a 2-3 "
-                "sentence \"summary\" of the whole video and 3-6 short lowercase "
-                f"topic \"tags\".\n\nTRANSCRIPT:\n{excerpt}")},
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
         ],
         "response_format": {
             "type": "json_schema",
-            "json_schema": {
-                "name": "video_meta", "strict": True,
-                "schema": {
-                    "type": "object", "additionalProperties": False,
-                    "properties": {
-                        "summary": {"type": "string"},
-                        "tags": {"type": "array", "items": {"type": "string"}},
-                    },
-                    "required": ["summary", "tags"],
-                },
-            },
+            "json_schema": {"name": schema_name, "strict": True, "schema": schema},
         },
     }
 
     def _attempt():
         try:
-            r = requests.post(f"{LLAMA_URL}/v1/chat/completions", json=req, timeout=120)
+            r = requests.post(f"{LLAMA_URL}/v1/chat/completions", json=req, timeout=timeout)
             r.raise_for_status()
             content = r.json()["choices"][0]["message"]["content"]
-            gen = json.loads(content)
-            if isinstance(gen.get("summary"), str) and isinstance(gen.get("tags"), list):
-                return gen
+            parsed = json.loads(content)
+            if valid is None or valid(parsed):
+                return parsed
         except Exception:
             return None
         return None
 
-    return _attempt() or _attempt() or {"summary": "", "tags": []}
+    return _attempt() or _attempt()
+
+
+_ENRICHMENT_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "summary": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["summary", "tags"],
+}
+
+
+def generate_enrichment(raw: str) -> dict:
+    """P1-1 port of goclaw/tools/_model_metadata.sh. Same prompt, schema,
+    temperature, max_tokens and one-retry-then-empty contract. `summary` and
+    `tags` are in AC-23's exempt set (model-generated, non-deterministic) --
+    this reproduces the *contract*, never the same bytes as a given bash run.
+    Now implemented via call_text_llm (P5-1) rather than its own inline
+    request/retry logic -- byte-identical request shape and behavior,
+    de-duplicated rather than reimplemented a second time for P5."""
+    excerpt = raw.encode("utf-8")[:8000].decode("utf-8", errors="ignore")
+    gen = call_text_llm(
+        system="You label video transcripts. Respond with JSON only, no prose.",
+        user=("Read this transcript excerpt. Return a JSON object with a 2-3 "
+              "sentence \"summary\" of the whole video and 3-6 short lowercase "
+              f"topic \"tags\".\n\nTRANSCRIPT:\n{excerpt}"),
+        schema_name="video_meta", schema=_ENRICHMENT_SCHEMA,
+        max_tokens=400, temperature=0.3,
+        valid=lambda gen: isinstance(gen.get("summary"), str) and isinstance(gen.get("tags"), list),
+    )
+    return gen or {"summary": "", "tags": []}
 
 
 def _json_scalar(value) -> str:
@@ -2272,51 +2312,73 @@ def _write_correction_record(source_id, content_type, chunk_index, original_text
     correction records, not a new file). Omitted entirely when not given, so
     a record written by the chat-facing /correct flow (goclaw's
     correction.sh, which never sends these) has the exact pre-existing shape
-    -- no empty/null version or author key added where none existed before."""
+    -- no empty/null version or author key added where none existed before.
+
+    P4-1 (I-NC27, AC-25): the read-modify-write is wrapped in an exclusive
+    flock, held across read, merge AND the rename -- not just the write --
+    because the race is "two writers both read the old file before either
+    renames", and releasing the lock before the rename would still let that
+    interleaving happen. The atomic-rename idiom itself is unchanged (still
+    the only thing that makes a torn read impossible); the lock's only job
+    is to stop a second read from starting before the first writer's
+    rename lands. Per-source, not global: EV/oracle/run_playlist.py writes
+    many sources concurrently by design (AC-28-style), and a single global
+    lock would serialize all of them for no reason -- only writers touching
+    the SAME source's file can conflict. Lock file lives on the shared
+    goclaw-memory volume (not /spool, which is media-worker-only) because
+    flock() only excludes other processes locking the SAME path, and
+    _write_correction.sh (goclaw container) must contend for that exact
+    path for this to work cross-container, which is what AC-25 tests."""
     path = f"{ENTRIES}/{source_id}-corrections.json"
-    existing = []
-    if os.path.exists(path):
+    lock_path = f"{ENTRIES}/.{source_id}-corrections.lock"
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            with open(path, encoding="utf-8") as fh:
-                existing = json.load(fh).get("records") or []
-        except (OSError, ValueError):
             existing = []
-    record = {
-        "source_id": source_id,
-        "content_type": content_type,
-        "chunk_index": chunk_index,
-        "original_text": original_text,
-        "corrected_text": corrected_text,
-        "reason": reason,
-        "status": status,
-        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    }
-    if version:
-        record["version"] = version
-    if author:
-        record["author"] = author
-    payload = {"source_id": source_id, "records": existing + [record]}
-    fd, tmp_path = tempfile.mkstemp(dir=ENTRIES, prefix=f".stage-corr-{source_id}-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh)
-        # tempfile.mkstemp defaults to 0600 (this process runs as root in the
-        # media-worker container); the goclaw container's _write_correction.sh
-        # runs as uid 1000 and needs to read (and, on append, atomically
-        # replace) this same shared-volume file. 0644 matches the house
-        # convention every other cross-container JSON artifact already uses
-        # (sidecar.json, manifest.json are written 0644 by goclaw's uid 1000;
-        # retrieval.db is written 0644 by this same root process's sqlite3
-        # driver, whose default create mode is not 0600). Without this, a
-        # correction written here would be silently invisible to the sibling
-        # writer, which degrades a read failure to an empty list and would
-        # overwrite -- not merely fail to see -- these records on next append.
-        os.chmod(tmp_path, 0o644)
-        os.replace(tmp_path, path)
-    except Exception:
-        os.unlink(tmp_path) if os.path.exists(tmp_path) else None
-        raise
-    return len(payload["records"])
+            if os.path.exists(path):
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        existing = json.load(fh).get("records") or []
+                except (OSError, ValueError):
+                    existing = []
+            record = {
+                "source_id": source_id,
+                "content_type": content_type,
+                "chunk_index": chunk_index,
+                "original_text": original_text,
+                "corrected_text": corrected_text,
+                "reason": reason,
+                "status": status,
+                "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            if version:
+                record["version"] = version
+            if author:
+                record["author"] = author
+            payload = {"source_id": source_id, "records": existing + [record]}
+            fd, tmp_path = tempfile.mkstemp(dir=ENTRIES, prefix=f".stage-corr-{source_id}-")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh)
+                # tempfile.mkstemp defaults to 0600 (this process runs as root in the
+                # media-worker container); the goclaw container's _write_correction.sh
+                # runs as uid 1000 and needs to read (and, on append, atomically
+                # replace) this same shared-volume file. 0644 matches the house
+                # convention every other cross-container JSON artifact already uses
+                # (sidecar.json, manifest.json are written 0644 by goclaw's uid 1000;
+                # retrieval.db is written 0644 by this same root process's sqlite3
+                # driver, whose default create mode is not 0600). Without this, a
+                # correction written here would be silently invisible to the sibling
+                # writer, which degrades a read failure to an empty list and would
+                # overwrite -- not merely fail to see -- these records on next append.
+                os.chmod(tmp_path, 0o644)
+                os.replace(tmp_path, path)
+            except Exception:
+                os.unlink(tmp_path) if os.path.exists(tmp_path) else None
+                raise
+            return len(payload["records"])
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 @app.post("/correct")
@@ -2358,6 +2420,22 @@ def correct():
         return jsonify(status="bad_request", chunk_index=None,
                        answer=f"status, if given, must be 'active' or 'proposed', "
                               f"got {status_override!r}"), 400
+    # P4-2 (I-NC14, I-NC28, AC-26): a user-authored write-back can never reach
+    # `active`, and this is the enforcement point -- not the caller. An
+    # author matching `user:*` requesting `active` explicitly is rejected;
+    # requesting `proposed` or omitting status is fine (it was already
+    # heading to `proposed` -- see the forced override below -- so this
+    # branch only exists to reject the one combination that isn't already
+    # equivalent to a no-op). Checked before the DB snapshot lookup so a
+    # rejected request costs nothing. Do-not-modify per the SPEC: this must
+    # not touch the substring-vs-whole-chunk heuristic for non-`user:*`
+    # authors (oracle callers) -- it is a separate branch, not a change to
+    # that one.
+    is_user_authored = bool(author) and author.startswith("user:")
+    if is_user_authored and status_override == "active":
+        return jsonify(status="bad_request", chunk_index=None,
+                       answer="a user-authored correction can never be submitted "
+                              "as 'active' -- it is always recorded as 'proposed'"), 400
 
     db = get_db()
     rows = db.execute(
@@ -2394,8 +2472,17 @@ def correct():
     else:
         chunk_index, chunk_text, _ = candidates[0]
 
-    correction_status = status_override or (
-        "proposed" if original_text.strip() == (chunk_text or "").strip() else "active")
+    # P4-2: user-authored records never reach the substring-vs-whole-chunk
+    # heuristic at all -- forced 'proposed' regardless of status_override
+    # (the 400 above already rejected the only case where that would silently
+    # discard the caller's explicit intent). Every other author -- None
+    # (goclaw's correction.sh, unauthenticated chat write-back) or an oracle
+    # version string -- reaches the exact pre-existing line, unchanged.
+    if is_user_authored:
+        correction_status = "proposed"
+    else:
+        correction_status = status_override or (
+            "proposed" if original_text.strip() == (chunk_text or "").strip() else "active")
 
     try:
         _write_correction_record(source_id, content_type, chunk_index, original_text,

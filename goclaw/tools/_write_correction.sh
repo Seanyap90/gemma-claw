@@ -45,6 +45,19 @@ STAGE_DIR="$(mktemp -d "${MEM_DIR}/.stage-corr-${SOURCE_ID}.XXXXXX")"
 cleanup() { rm -rf "$STAGE_DIR"; }
 trap cleanup EXIT
 
+# P4-1 (I-NC27, AC-25): exclusive lock across read, merge AND rename -- not
+# just the write -- because the race this closes is "two writers both read
+# the old file before either renames". Same lock file path convention as
+# media-worker's Python writer (server.py's _write_correction_record), on
+# the shared goclaw-memory volume so this actually contends with it: flock()
+# only excludes other processes locking the SAME path, and these two writers
+# run in different containers, which is exactly what AC-25's cross-container
+# case tests. Fd 200 is released automatically when the script exits (bash
+# closes all fds on exit) -- no explicit unlock needed since the critical
+# section below is the rest of this script.
+exec 200>"${MEM_DIR}/.${SOURCE_ID}-corrections.lock"
+flock -x 200
+
 # Existing records, or an empty array if the file is absent or unreadable --
 # absence is valid and never blocks this write (mirrors the sidecar's I-CKO3
 # degrade-on-absence posture, applied here to a malformed/missing prior file).
