@@ -279,6 +279,25 @@ def _already_reads_as_corrected(text, start, end, corrected):
     return False
 
 
+def _is_user_authored(author):
+    """P4-2 (I-NC28): the one classification a `user:*` author gets, shared
+    rather than re-expressed -- /correct's write-time enforcement and
+    _apply_corrections' read-time tier ordering (P4-3) must agree on exactly
+    which records count as 'unverified opinion' vs 'agreement-gated', or the
+    two could disagree about the same record."""
+    return bool(author) and author.startswith("user:")
+
+
+def _correction_tier(c):
+    """P4-3 (I-NC21 clauses 2/4): 0 (oracle-or-unattributed) outranks 1
+    (user:*) in the read-path overlay. Everything that is not `user:*` --
+    an oracle version string, or no author at all (goclaw's correction.sh
+    chat path, which sends none) -- is the agreement-gated/pre-existing tier;
+    P4-2 already drew this exact line for write-time status, reused here
+    rather than inventing a third tier the SPEC never names."""
+    return 1 if _is_user_authored(c.get("author")) else 0
+
+
 def _apply_corrections(content_type, chunk_index, text, corrections_by_key):
     """CKO Phase E / E3: overlay ACTIVE corrections onto TEXT FOR THE RESPONSE
     ONLY -- never mutates chunks.text, BM25, dense, or facts_fts (I-CKO7).
@@ -293,14 +312,26 @@ def _apply_corrections(content_type, chunk_index, text, corrections_by_key):
     uncorrected chunk's response shape is completely unchanged (AC-9).
 
     FF-0.1: all candidates are matched against the ORIGINAL text simultaneously,
-    longest original_text first, with non-overlapping span reservation -- never
-    against text a prior correction already rewrote. Without this, corrections
-    were applied sequentially to accumulating text, so a shorter rule could fire
-    first and strand part of a longer rule's match (measured: 'demon setes' ->
+    with non-overlapping span reservation -- never against text a prior
+    correction already rewrote. Without this, corrections were applied
+    sequentially to accumulating text, so a shorter rule could fire first and
+    strand part of a longer rule's match (measured: 'demon setes' ->
     'daemonsets' applied after 'demon set' -> 'daemonset' had already consumed
-    the prefix, yielding the corrupted 'daemonsetes'). Longest-first with a
-    per-character claim map makes the result independent of dict iteration
-    order and immune to one correction's output feeding another's input.
+    the prefix, yielding the corrupted 'daemonsetes'). A per-character claim
+    map makes the result independent of dict iteration order and immune to
+    one correction's output feeding another's input.
+
+    P4-3 (I-NC21 clauses 3/4, SPEC 6.3.1): candidate order is tier first
+    (oracle/unattributed beats user:*, _correction_tier), then `created`
+    ascending (first writer wins a within-tier tie), then span length
+    descending -- span length is now the FINAL tiebreak, not the sort's only
+    key, which is what makes this enforceable rather than inverted the
+    moment any user:* record goes active (F-8: longest-first alone lets a
+    longer, weaker user span beat a shorter, agreement-gated oracle one).
+    Sorting ascending on `(tier, created, -len(original_text))` keeps FF-0.1's
+    original longest-first behavior as the tiebreak within one tier/instant,
+    so the stranded-prefix fix above still holds when two records share both
+    a tier and a `created` timestamp (e.g. a batch oracle run).
 
     FF-0.2: a single correction can ALSO match more than one occurrence of
     original_text within its own chunk, and "correct every occurrence" is
@@ -311,7 +342,8 @@ def _apply_corrections(content_type, chunk_index, text, corrections_by_key):
     _already_reads_as_corrected guards exactly that case, per-occurrence."""
     candidates = [c for c in corrections_by_key.get((content_type, chunk_index), [])
                  if c.get("status") == "active" and (c.get("original_text") or "")]
-    candidates.sort(key=lambda c: len(c["original_text"]), reverse=True)
+    candidates.sort(key=lambda c: (
+        _correction_tier(c), c.get("created") or "", -len(c["original_text"])))
 
     claimed = bytearray(len(text))
     spans = []
@@ -3087,7 +3119,7 @@ def correct():
     # not touch the substring-vs-whole-chunk heuristic for non-`user:*`
     # authors (oracle callers) -- it is a separate branch, not a change to
     # that one.
-    is_user_authored = bool(author) and author.startswith("user:")
+    is_user_authored = _is_user_authored(author)
     if is_user_authored and status_override == "active":
         return jsonify(status="bad_request", chunk_index=None,
                        answer="a user-authored correction can never be submitted "

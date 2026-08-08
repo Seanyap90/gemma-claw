@@ -700,5 +700,72 @@ class RenderWindowedDigestTests(unittest.TestCase):
         self.assertIn('corrected: "x" -> "y" (reason: typo)', text)
 
 
+class ApplyCorrectionsOrderingTests(unittest.TestCase):
+    """P4-3 (I-NC21 clauses 3/4, AC-24). corrections_by_key is keyed exactly
+    like _apply_corrections' own lookup: {(content_type, chunk_index): [...]}."""
+
+    def test_ff01_regression_stranded_prefix_still_fixed(self):
+        # The measured F-x case this ordering must not regress: a shorter
+        # rule firing first used to strand part of a longer rule's match
+        # ('demon setes' -> 'daemonsets' applied after 'demon set' ->
+        # 'daemonset' had already consumed the prefix). Both records share a
+        # tier (no author) and a `created`, so span length is still the
+        # deciding tiebreak, exactly as before this task.
+        text = "the demon setes are running"
+        by_key = {("transcript", 1): [
+            {"original_text": "demon set", "corrected_text": "daemonset",
+             "status": "active", "created": "2026-08-01T00:00:00Z"},
+            {"original_text": "demon setes", "corrected_text": "daemonsets",
+             "status": "active", "created": "2026-08-01T00:00:00Z"},
+        ]}
+        out, applied = server._apply_corrections("transcript", 1, text, by_key)
+        self.assertEqual(out, "the daemonsets are running")
+        self.assertEqual(len(applied), 1)
+
+    def test_ac24_oracle_wins_over_longer_user_span(self):
+        # AC-24, literally: one active oracle correction and one active
+        # user-tier correction claim overlapping spans in one chunk: the
+        # oracle's text appears, INCLUDING when the user's original_text is
+        # strictly longer -- the exact inversion F-8 found and this task
+        # closes.
+        text = "kubectl get pdos"
+        by_key = {("transcript", 1): [
+            {"original_text": "get pdos", "corrected_text": "get pods",
+             "status": "active", "created": "2026-08-01T00:00:00Z",
+             "author": "user:sean"},
+            {"original_text": "pdos", "corrected_text": "pods",
+             "status": "active", "created": "2026-08-01T00:00:05Z",
+             "author": "gemini-oracle"},
+        ]}
+        # The user's span ("get pdos", 8 chars) is strictly longer than the
+        # oracle's ("pdos", 4 chars) and created earlier -- span-length-only
+        # or created-only ordering would both pick the user's record here.
+        out, applied = server._apply_corrections("transcript", 1, text, by_key)
+        self.assertEqual(out, "kubectl get pods")
+        self.assertEqual(applied[0]["corrected_text"], "pods")
+
+    def test_within_tier_tie_resolves_to_earlier_created(self):
+        # I-NC21 clause 3: within a tier, ties resolve by `created` ascending
+        # (first writer wins), not by span length. Both records here are
+        # oracle-tier (no author) with DIFFERENT lengths, so a length-only
+        # rule would pick the longer one; this asserts the earlier-created
+        # one wins instead.
+        text = "the pod is crashlooping"
+        by_key = {("transcript", 1): [
+            {"original_text": "crashlooping", "corrected_text": "CrashLoopBackOff-ing",
+             "status": "active", "created": "2026-08-01T00:00:10Z"},
+            {"original_text": "is crashlooping", "corrected_text": "is stable",
+             "status": "active", "created": "2026-08-01T00:00:01Z"},
+        ]}
+        out, applied = server._apply_corrections("transcript", 1, text, by_key)
+        self.assertEqual(out, "the pod is stable")
+        self.assertEqual(len(applied), 1)
+
+    def test_tier_helper_matches_p4_2s_write_time_classification(self):
+        self.assertEqual(server._correction_tier({"author": "user:sean"}), 1)
+        self.assertEqual(server._correction_tier({"author": "gemini-oracle"}), 0)
+        self.assertEqual(server._correction_tier({}), 0)  # no author (goclaw chat path)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

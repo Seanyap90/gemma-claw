@@ -2065,6 +2065,59 @@ that path is covered by the matrix, not skipped.
 | **Acceptance test** | AC-24: with one active oracle correction and one active user-tier correction claiming overlapping spans in one chunk, the oracle's text appears — **including when the user's `original_text` is strictly longer**. A within-tier tie resolves to the earlier `created`. The existing measured regression case (the stranded-prefix corruption) still passes. |
 | **Spec refs** | I-NC21, §6.3.1, AC-24 |
 
+**Result — DONE, 2026-08-09.** `_apply_corrections`'s candidate sort
+(`server.py`) changed from `len(original_text)` descending, alone, to the
+tuple `(_correction_tier(c), c.get("created") or "", -len(original_text))` —
+tier ascending, then `created` ascending, then span length descending as the
+final tiebreak, exactly SPEC §6.3.1's order. `_correction_tier` reuses P4-2's
+own `user:*` classification rather than inventing a third tier: 0
+(oracle-or-unattributed) beats 1 (`user:*`). Extracted that classification
+into a shared `_is_user_authored(author)` — P4-2's `/correct` enforcement and
+this task's read-time ordering must agree on exactly which records count as
+"unverified opinion," and a second, textually-identical expression is exactly
+how those two could silently drift apart later. The extraction is the only
+change to `/correct`'s write path; the expression itself is unchanged
+(verified below).
+
+**Do-not-modify honored structurally, not just by intent:** the span-claim
+loop (`claimed` bytearray, non-overlapping reservation, `_already_reads_as_corrected`),
+the `status == "active"` filter, and the `if not spans: return text, []`
+empty-response shape are all untouched — the diff is the one `sort(key=...)`
+line plus the two small helper functions above it.
+
+**Verified four ways.** (1) **Unit, all three I-NC21 clauses**
+(`test_retrieval_units.py`, `ApplyCorrectionsOrderingTests`, 4/4 pass): the
+original FF-0.1 stranded-prefix regression (`"demon setes"` vs `"demon set"`,
+same tier/`created`, span length still the tiebreak — unchanged output);
+AC-24 itself (oracle's 4-char `"pdos"→"pods"` beats a `user:*` 8-char
+`"get pdos"→"get pods"` that is both longer *and* claims to be created
+earlier — tier alone decides); within-tier tie by earlier `created` with
+span length reversed (a length-only rule would pick the wrong record here,
+confirming the ordering is truly tier-then-created-then-length, not
+length-with-extra-steps); and `_correction_tier`'s three classification
+cases matching P4-2's write-time split exactly. (2) **Live AC-24, real HTTP,
+not just the unit-level function call:** synthetic isolated source
+(`test-p43-ac24`, 1 throwaway chunk, `"kubectl get pdos"`) — submitted the
+user-tier correction via `/correct` (correctly forced `proposed` by P4-2, as
+expected) and the oracle correction via `/correct` (`active`), then
+simulated what P4-5's future promotion would produce by writing a
+superseding `active` `user:*` record directly (`_write_correction_record`,
+bypassing `/correct`'s write-time gate on purpose — P4-5 doesn't exist yet,
+and this task tests the read-path overlay's behavior given an active
+user-tier record, independent of how one comes to exist). `POST /digest`
+on the real running stack returned `text: "kubectl get pods"` with
+`corrections: [{"original_text": "pdos", "corrected_text": "pods", ...}]` —
+the oracle's correction, not the longer/later user one. All synthetic rows,
+the corrections file and its lock file removed after. (3) **P4-2 regression,
+re-run live against the rebuilt image** (a second synthetic isolated source,
+also cleaned up after): all 4 of P4-2's key branches reproduced exactly —
+`user:*` + explicit `active` → `400`; `user:*` no status → `proposed`;
+oracle whole-chunk match → `proposed` (heuristic); no author (goclaw chat
+path) → `active` (heuristic) — confirming the `_is_user_authored` extraction
+changed nothing observable. (4) **Full existing suite**: 102/102 Python
+tests (`test_retrieval_units.py`) pass against the rebuilt, restarted
+container.
+
 ---
 
 ### P4-4 — `If-Match` on corrections
