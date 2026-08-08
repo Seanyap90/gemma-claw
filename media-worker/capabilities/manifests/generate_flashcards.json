@@ -1,0 +1,51 @@
+{
+  "name": "generate_flashcards",
+  "version": 1,
+  "status": "proposed",
+  "input": { "type": "cko_source", "scope": "source" },
+  "output": { "type": "flashcard_set", "schema": "schemas/flashcards_output.schema.json" },
+  "worker_context": ["gemma"],
+  "wall_clock_sec": 300,
+  "stages": [
+    {
+      "kind": "retrieve",
+      "op": "digest",
+      "output_as": "digest",
+      "timeout_sec": 30,
+      "failure_policy": { "retry": 1, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "render",
+      "op": "window",
+      "source": "digest",
+      "output_as": "windowed",
+      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/flashcards_topics.md",
+      "schema_ref": "schemas/flashcards_topics.schema.json",
+      "output_as": "topics",
+      "max_tokens": 400,
+      "temperature": 0.3,
+      "timeout_sec": 60,
+      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/flashcards_generate.md",
+      "schema_ref": "schemas/flashcards_output.schema.json",
+      "output_as": "cards",
+      "max_tokens": 4000,
+      "temperature": 0.3,
+      "timeout_sec": 120,
+      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
+    },
+    {
+      "kind": "deterministic",
+      "fn": "provenance_for_cards",
+      "output_as": "cards_with_provenance",
+      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+    }
+  ]
+}

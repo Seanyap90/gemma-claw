@@ -1,0 +1,15 @@
+{
+  "name": "enrichment_example",
+  "version": 1,
+  "status": "proposed",
+  "input": { "type": "video_transcript", "scope": "source" },
+  "output": { "type": "video_meta", "schema": "schemas/enrichment_output.schema.json" },
+  "worker_context": ["gemma"],
+  "stages": [
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/enrichment.md",
+      "failure_policy": { "retry": 1, "on_exhaustion": "degrade" }
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "name": "generate_notes",
+  "version": 1,
+  "status": "proposed",
+  "input": { "type": "cko_source", "scope": "source" },
+  "output": { "type": "note_markdown", "schema": "schemas/note_output.schema.json" },
+  "worker_context": ["gemma"],
+  "wall_clock_sec": 300,
+  "stages": [
+    {
+      "kind": "retrieve",
+      "op": "digest",
+      "output_as": "digest",
+      "timeout_sec": 30,
+      "failure_policy": { "retry": 1, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "render",
+      "op": "window",
+      "source": "digest",
+      "output_as": "windowed",
+      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/note_generate.md",
+      "output_as": "notes",
+      "max_tokens": 16000,
+      "temperature": 0.2,
+      "timeout_sec": 240,
+      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
+    }
+  ]
+}

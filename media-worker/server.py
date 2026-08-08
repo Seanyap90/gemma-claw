@@ -1148,6 +1148,662 @@ def generate_enrichment(raw: str) -> dict:
     return gen or {"summary": "", "tags": []}
 
 
+# P5-2 (SPEC 6.9, I-NC31): the capability manifest schema and registry.
+# Scoped deliberately to items 1 (registry/trust), 2 (versioning/status) and
+# 3 (scope) of 6.9's six required-and-unspecified items, plus the ordered
+# stage list and per-stage failure-policy structure -- items 4 (budgets,
+# cancellation) and 5 (run records) belong to P5-3 (the executor, which
+# actually runs stages and needs a wall clock) and P5-4 (which exposes run
+# history), not to schema validation, so they are not built here. Item 6
+# (determinism means routing/planning only, never worker output) is a
+# constraint on how this schema's `version` is INTERPRETED elsewhere, not a
+# field this validator checks.
+CAPABILITY_REGISTRY_ROOT = os.environ.get("CAPABILITY_REGISTRY_ROOT",
+                                          os.path.join(os.path.dirname(__file__), "capabilities"))
+
+# From P5-3's own row ("the stage vocabulary (retrieve, llm, deterministic,
+# render)") -- defined here because P5-2 is what constrains "ordered stage
+# list" structurally, and leaving `kind` unconstrained would just push this
+# same fixed vocabulary onto P5-3 as an equally-arbitrary decision later.
+STAGE_KINDS = ("retrieve", "llm", "deterministic", "render")
+
+# P5-6: the one real render op, added alongside the plain passthrough
+# _run_stage_render already had. A fixed vocabulary for the same reason
+# STAGE_KINDS is one -- a manifest supplies data, never code (I-NC31), so
+# `op` names a function that already exists here, never one it invents.
+RENDER_OPS = ("window",)
+
+# P5-3 (I-NC31, I-NC32): executor constants. SCRATCH_ROOT sits under SPOOL_DIR
+# -- the same ephemeral, container-local volume ingest already uses for its
+# workdir -- so a run's scratch space needs no new volume and is never
+# confused with durable state (entries/, retrieval.db, artifacts.db).
+SCRATCH_ROOT = f"{SPOOL_DIR}/capability_runs"
+DEFAULT_STAGE_TIMEOUT_SEC = int(os.environ.get("CAPABILITY_STAGE_TIMEOUT_SEC", "180"))
+DEFAULT_WALL_CLOCK_SEC = int(os.environ.get("CAPABILITY_WALL_CLOCK_SEC", "600"))
+
+
+class ManifestError(Exception):
+    """A manifest failed validation. `reason` is a short, stable,
+    machine-matchable string, one per distinct failure class -- the
+    acceptance test requires each of four cases to be "rejected with a
+    distinct error", which means a caller must be able to tell them apart
+    without parsing free text."""
+    def __init__(self, reason, detail=""):
+        self.reason = reason
+        self.detail = detail
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+
+
+def _resolve_within(root, ref):
+    """The containment primitive I-NC31 requires wherever a reference is
+    resolved against a fixed root -- the registry (below) and, as of P5-3,
+    a run's scratch directory. realpath() resolves both `..` and symlinks
+    before the containment check runs, so a symlink planted inside the root
+    that points outside it is caught too, not just a literal `..` in the
+    string. Returns the resolved path, or None if it escapes -- callers
+    raise their own typed error, since "escaped the registry" and "escaped
+    the scratch dir" are different failure classes with different callers."""
+    root = os.path.realpath(root)
+    candidate = os.path.realpath(os.path.join(root, ref))
+    if candidate != root and not candidate.startswith(root + os.sep):
+        return None
+    return candidate
+
+
+def _resolve_registry_ref(ref):
+    """I-NC31: a prompt/schema reference -- and a manifest's own name, when
+    loading it -- is resolved ONLY within CAPABILITY_REGISTRY_ROOT. Escaping
+    it is REJECTED, never silently clamped back inside -- clamping would let
+    a manifest silently resolve to a DIFFERENT file than the one an operator
+    reviewing its `ref` string would expect, which is worse than a loud
+    failure."""
+    candidate = _resolve_within(CAPABILITY_REGISTRY_ROOT, ref)
+    if candidate is None:
+        raise ManifestError("reference_escapes_registry", ref)
+    return candidate
+
+
+class ScratchEscapeError(Exception):
+    """P5-3 (I-NC31): a stage attempted to write outside its run's scratch
+    directory. Distinct from ManifestError -- this is a run-time execution
+    failure, not a manifest validation failure, so it is caught by the stage
+    runner and turned into a failed stage, never a 500."""
+
+
+def _resolve_scratch_ref(run_id, ref):
+    root = os.path.join(SCRATCH_ROOT, run_id)
+    candidate = _resolve_within(root, ref)
+    if candidate is None:
+        raise ScratchEscapeError(ref)
+    return candidate
+
+
+def validate_manifest(doc):
+    """Validates a manifest dict; raises ManifestError with a distinct
+    `reason` per failure class on the first one found. Structural validation
+    only -- never executes a stage, never fetches a referenced prompt/schema
+    file's contents (only checks the reference resolves inside the
+    registry)."""
+    if not isinstance(doc, dict):
+        raise ManifestError("not_an_object")
+
+    name = doc.get("name")
+    if not isinstance(name, str) or not name:
+        raise ManifestError("missing_name")
+
+    # bool is an int subclass in Python -- version: true must not pass.
+    version = doc.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ManifestError("missing_version")
+
+    # Item 2: unset defaults to the safe state, mirroring corrections'
+    # own "absence is the safer state" posture (P4-2) rather than assuming
+    # promoted.
+    status = doc.get("status", "proposed")
+    if status not in ("proposed", "active"):
+        raise ManifestError("invalid_status", str(status))
+
+    inp = doc.get("input")
+    if not isinstance(inp, dict) or not isinstance(inp.get("type"), str) or not inp.get("type"):
+        raise ManifestError("missing_input_type")
+    scope = inp.get("scope")
+    # Checked as its own branch, not folded into the generic invalid-scope
+    # case below, so this exact rejection reason is stable and distinct --
+    # I-NC31/6.9 item 3 singles this case out by name, not as "one of many
+    # bad scope values".
+    if scope == "corpus":
+        raise ManifestError("scope_corpus_prohibited")
+    if scope != "source":
+        raise ManifestError("invalid_scope", str(scope))
+
+    out = doc.get("output")
+    if not isinstance(out, dict) or not isinstance(out.get("type"), str) or not out.get("type"):
+        raise ManifestError("missing_output_type")
+    schema_ref = out.get("schema")
+    if not isinstance(schema_ref, str) or not schema_ref:
+        raise ManifestError("missing_output_schema")
+    _resolve_registry_ref(schema_ref)
+
+    worker_context = doc.get("worker_context", [])
+    if not isinstance(worker_context, list) or not all(isinstance(w, str) for w in worker_context):
+        raise ManifestError("invalid_worker_context")
+
+    # P5-3 (I-NC32, SPEC 6.9 item 4): the manifest-level wall-clock budget.
+    # Optional, additive -- absent means DEFAULT_WALL_CLOCK_SEC (defined next
+    # to the executor), so enrichment_example (shipped under P5-2, before
+    # this field existed) keeps validating exactly as it did then.
+    wall_clock_sec = doc.get("wall_clock_sec")
+    if wall_clock_sec is not None and (
+            not isinstance(wall_clock_sec, int) or isinstance(wall_clock_sec, bool)
+            or wall_clock_sec < 1):
+        raise ManifestError("invalid_wall_clock_sec")
+
+    stages = doc.get("stages")
+    if not isinstance(stages, list) or not stages:
+        raise ManifestError("missing_stages")
+    for i, stage in enumerate(stages):
+        if not isinstance(stage, dict):
+            raise ManifestError("invalid_stage", str(i))
+        kind = stage.get("kind")
+        if kind not in STAGE_KINDS:
+            raise ManifestError("invalid_stage_kind", f"stage {i}: {kind!r}")
+        if not stage.get("failure_policy"):
+            raise ManifestError("missing_failure_policy", f"stage {i}")
+
+        # P5-3: optional per-stage timeout, same additive/backward-compatible
+        # posture as wall_clock_sec above.
+        timeout_sec = stage.get("timeout_sec")
+        if timeout_sec is not None and (
+                not isinstance(timeout_sec, int) or isinstance(timeout_sec, bool)
+                or timeout_sec < 1):
+            raise ManifestError("invalid_timeout_sec", f"stage {i}")
+
+        # P5-3: optional output label. A stage that names one makes its
+        # result addressable by later stages' {{name}} templates (executor
+        # section, below); a stage with no consumer needs no label, so this
+        # is opt-in, not required on every stage.
+        output_as = stage.get("output_as")
+        if output_as is not None and (not isinstance(output_as, str) or not output_as):
+            raise ManifestError("invalid_output_as", f"stage {i}")
+
+        # P5-3: failure_policy.on_exhaustion, when given, must be one of the
+        # two terminal dispositions I-CKO3/6.9 name -- "degrade" (the
+        # documented default, applied below when the key is absent) or
+        # "fail" (a stage that must not silently go empty). retry, when
+        # given, must be a non-negative count.
+        fp = stage["failure_policy"]
+        if isinstance(fp, dict):
+            on_exhaustion = fp.get("on_exhaustion", "degrade")
+            if on_exhaustion not in ("degrade", "fail"):
+                raise ManifestError("invalid_on_exhaustion", f"stage {i}")
+            retry = fp.get("retry", 0)
+            if not isinstance(retry, int) or isinstance(retry, bool) or retry < 0:
+                raise ManifestError("invalid_retry", f"stage {i}")
+
+        if kind == "llm":
+            prompt_ref = stage.get("prompt_ref")
+            if not isinstance(prompt_ref, str) or not prompt_ref:
+                raise ManifestError("missing_prompt_ref", f"stage {i}")
+            _resolve_registry_ref(prompt_ref)
+            # Optional per-stage schema, for a manifest with more than one
+            # llm stage (each may target a different shape, e.g. flashcards'
+            # topics pass vs. its cards pass). Absent falls back to the
+            # manifest's own output.schema at run time -- exactly
+            # enrichment_example's shape, unaffected by this being optional.
+            schema_ref = stage.get("schema_ref")
+            if schema_ref is not None:
+                if not isinstance(schema_ref, str) or not schema_ref:
+                    raise ManifestError("invalid_schema_ref", f"stage {i}")
+                _resolve_registry_ref(schema_ref)
+            for field, lo, hi in (("max_tokens", 1, 32000), ("temperature", 0, 2)):
+                v = stage.get(field)
+                if v is not None and (not isinstance(v, (int, float))
+                                       or isinstance(v, bool) or not (lo <= v <= hi)):
+                    raise ManifestError(f"invalid_{field}", f"stage {i}")
+        elif kind == "retrieve":
+            op = stage.get("op")
+            if op not in ("digest", "retrieve"):
+                raise ManifestError("invalid_retrieve_op", f"stage {i}: {op!r}")
+            if op == "retrieve":
+                query = stage.get("query")
+                if not isinstance(query, str) or not query:
+                    raise ManifestError("missing_retrieve_query", f"stage {i}")
+        elif kind == "deterministic":
+            # Structural only, matching prompt_ref's own posture (P5-2):
+            # checked for shape here, checked for existence in
+            # DETERMINISTIC_FNS by the executor at run time, not here --
+            # this validator never reaches into executor-owned state.
+            fn = stage.get("fn")
+            if not isinstance(fn, str) or not fn:
+                raise ManifestError("missing_deterministic_fn", f"stage {i}")
+        elif kind == "render":
+            source = stage.get("source")
+            if not isinstance(source, str) or not source:
+                raise ManifestError("missing_render_source", f"stage {i}")
+            # P5-6: optional render op. Absent stays the pre-P5-6 passthrough
+            # (still exercised by P5-3's own scratch-write acceptance case);
+            # "window" is the one real op, added by this task.
+            op = stage.get("op")
+            if op is not None and op not in RENDER_OPS:
+                raise ManifestError("invalid_render_op", f"stage {i}: {op!r}")
+            write_to = stage.get("write_to")
+            if write_to is not None and (not isinstance(write_to, str) or not write_to):
+                raise ManifestError("invalid_write_to", f"stage {i}")
+
+    return doc
+
+
+def load_manifest(name):
+    """Loads and validates one manifest by name. `name` itself is resolved
+    through _resolve_registry_ref -- I-NC31 applies to loading the manifest,
+    not just to the prompt/schema references inside it -- so a caller can
+    never reach a manifest file outside the registry by passing a crafted
+    name."""
+    path = _resolve_registry_ref(os.path.join("manifests", f"{name}.json"))
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except FileNotFoundError:
+        raise ManifestError("manifest_not_found", name)
+    except (OSError, ValueError) as e:
+        raise ManifestError("manifest_unreadable", str(e))
+    return validate_manifest(doc)
+
+
+def list_manifests():
+    """Every manifest NAME present in the registry, without validating each
+    -- a broken manifest should still be listable (so an operator can see it
+    needs fixing), and deciding what "listed but not runnable" means for a
+    proposed or invalid manifest is P5-4's job, not this function's."""
+    manifests_dir = os.path.join(os.path.realpath(CAPABILITY_REGISTRY_ROOT), "manifests")
+    if not os.path.isdir(manifests_dir):
+        return []
+    return sorted(fn[:-5] for fn in os.listdir(manifests_dir) if fn.endswith(".json"))
+
+
+# ---------------------------------------------------------------------------
+# P5-3 -- the sandboxed executor (SPEC 6.9, I-NC31, I-NC32).
+#
+# Design in one paragraph: a run walks its manifest's stage list in order,
+# maintaining a `context` dict (`{"input": {...}} plus one entry per stage
+# that declared `output_as`). Each stage kind is a plain Python function --
+# never manifest-supplied code (I-NC31) -- looked up by `kind` in
+# _STAGE_RUNNERS. Retry/degrade (I-CKO3) happens at ONE of two layers: an
+# `llm` stage delegates entirely to call_text_llm's own fixed one-retry
+# contract (P5-1, already shipped and tested) rather than being retried a
+# second time here; every other kind is retried by the generic wrapper
+# below, `failure_policy.retry` times, each attempt independently bounded by
+# the stage's timeout via a thread-pool future -- the only way to bound a
+# blocking call (an HTTP request, a flock wait) from another thread without
+# subprocesses or signals. A timed-out attempt's thread is abandoned, not
+# killed (Python cannot kill a thread); the RUN never waits for it past the
+# budget, which is what "never hangs" means at the run level, and every
+# stage's own HTTP calls also carry a `timeout=` as a second, independent
+# backstop.
+
+_TEMPLATE_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)(?:\.([a-zA-Z0-9_]+))?\s*\}\}")
+
+
+def _stringify_context_value(value):
+    """{{name}}/{{name.field}} substitution, in EITHER a system or a user
+    prompt template. None (a degraded/absent stage output, I-CKO3) becomes
+    the empty string -- this is the mechanism by which "degrade to empty"
+    actually reaches a downstream prompt, with no per-capability configured
+    default value needed. A list (e.g. flashcards' extracted topic labels)
+    joins as a comma-separated phrase, matching flashcardsSystem's own
+    `topics.join(", ")` in the frontend prompt library this ports from
+    (frontend/src/lib/prompts/index.ts) -- not a generic templating feature,
+    just what this one real prompt needs. Anything else serializes as JSON
+    rather than raising, so a stage wired up wrong degrades to a visibly
+    wrong prompt, not a 500."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return ", ".join(str(v) for v in value)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _resolve_template(text, context):
+    def _sub(m):
+        name, field = m.group(1), m.group(2)
+        value = context.get(name)
+        if field is not None and isinstance(value, dict):
+            value = value.get(field)
+        return _stringify_context_value(value)
+    return _TEMPLATE_RE.sub(_sub, text)
+
+
+_PROMPT_USER_DELIM = "\n---USER---\n"
+
+
+def _load_prompt(prompt_ref):
+    """A capability's prompt file is plain text, split on a literal
+    `---USER---` line into (system, user-template). No delimiter (like
+    enrichment.md, shipped under P5-2 before this split existed): the whole
+    file is the system prompt and the user message defaults to the
+    resolved stage input verbatim -- reproducing generate_enrichment's own
+    shape (a fixed system message, the transcript excerpt as user content)
+    as the degenerate case, so enrichment.md needs no rewrite."""
+    path = _resolve_registry_ref(prompt_ref)
+    with open(path, encoding="utf-8") as fh:
+        raw = fh.read()
+    if _PROMPT_USER_DELIM in raw:
+        system, user = raw.split(_PROMPT_USER_DELIM, 1)
+        return system.strip(), user.strip()
+    return raw.strip(), "{{input}}"
+
+
+def _load_schema(schema_ref):
+    path = _resolve_registry_ref(schema_ref)
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _run_stage_retrieve(stage, context, manifest, source_id, run_id):
+    """Consumes /digest or /retrieve exactly as any other client would --
+    a real loopback HTTP call, not an in-process function call -- so this
+    stage touches zero lines of either route (P5-3's do-not-modify) and
+    genuinely IS "the executor consuming them as clients", not a relabeled
+    internal call."""
+    headers = {"X-API-Key": API_KEY} if API_KEY else {}
+    timeout = stage.get("timeout_sec", DEFAULT_STAGE_TIMEOUT_SEC)
+    if stage["op"] == "digest":
+        r = requests.post("http://127.0.0.1:9000/digest",
+                           json={"source_id": source_id}, headers=headers, timeout=timeout)
+        r.raise_for_status()
+        data = r.json()
+        chunks = data.get("chunks") or []
+        if not chunks:
+            return None  # degrades: I-CKO3, "no content" is a valid empty state
+        # P5-6: no "text"/`windowed` key here -- that field is /digest's own,
+        # gated behind DIGEST_WINDOWED for the product surface. A manifest
+        # wanting windowed text adds an explicit render(op: "window") stage
+        # over these chunks, so the capability path never inherits the
+        # product surface's flag state by accident.
+        return {"chunks": chunks}
+    # op == "retrieve"
+    query = _resolve_template(stage["query"], context)
+    r = requests.post("http://127.0.0.1:9000/retrieve",
+                       json={"q": query, "source_id": source_id}, headers=headers, timeout=timeout)
+    r.raise_for_status()
+    results = r.json().get("results") or []
+    return {"results": results} if results else None
+
+
+def _run_stage_llm(stage, context, manifest, source_id, run_id):
+    """Delegates to call_text_llm (P5-1) unmodified. The manifest's declared
+    JSON schema IS the validate step (I-NC31: data, not code, can be a
+    validator) -- llama.cpp's strict grammar already guarantees the shape,
+    so no per-capability Python `valid` callback is needed or possible."""
+    system_tpl, user_tpl = _load_prompt(stage["prompt_ref"])
+    system = _resolve_template(system_tpl, context)
+    user = _resolve_template(user_tpl, context)
+    schema_ref = stage.get("schema_ref") or manifest["output"]["schema"]
+    schema = _load_schema(schema_ref)
+    schema_name = stage.get("output_as") or manifest["name"]
+    return call_text_llm(
+        system=system, user=user, schema_name=schema_name, schema=schema,
+        max_tokens=stage.get("max_tokens", 2000),
+        temperature=stage.get("temperature", 0.3),
+        timeout=stage.get("timeout_sec", DEFAULT_STAGE_TIMEOUT_SEC),
+    )
+
+
+def _run_stage_deterministic(stage, context, manifest, source_id, run_id):
+    fn = DETERMINISTIC_FNS.get(stage["fn"])
+    if fn is None:
+        raise RuntimeError(f"unregistered deterministic fn {stage['fn']!r}")
+    return fn(context, source_id)
+
+
+def _prov_normalize(s):
+    """Port of frontend/src/lib/cko/provenance.ts's normalize(): whitespace-
+    collapse, trim, lowercase -- byte-identical logic, not reimplemented
+    differently."""
+    return re.sub(r"\s+", " ", s or "").strip().lower()
+
+
+def _prov_match_chunk(text, chunks):
+    """Port of matchChunk(): first chunk whose text contains `text` verbatim
+    (normalized substring match)."""
+    needle = _prov_normalize(text)
+    if not needle:
+        return None
+    for c in chunks:
+        if needle in _prov_normalize(c.get("text")):
+            return c
+    return None
+
+
+def _prov_for(source_id, texts, chunks):
+    """Port of provenanceFor(): checks `texts` in caller's priority order,
+    returns the first match's triple + frame_path + verbatim:true, or
+    verbatim:false with no chunk key if none match -- I-NC6's wording
+    exactly, ported field-for-field."""
+    for t in texts:
+        hit = _prov_match_chunk(t, chunks)
+        if hit:
+            return {"source_id": source_id, "content_type": hit.get("content_type"),
+                    "chunk_index": hit.get("chunk_index"), "frame_path": hit.get("frame_path"),
+                    "verbatim": True}
+    return {"source_id": source_id, "verbatim": False}
+
+
+def _fn_provenance_for_cards(context, source_id):
+    """P5-5's deterministic stage, replacing frontend/src/lib/cko/
+    provenance.ts's provenanceForCards() -- same batch entry point (back
+    checked before front, P2-4's own ordering rationale: an answer is more
+    often a directly quotable phrase than the question), reading the digest
+    stage's raw chunks and the cards stage's generated cards from the run
+    context instead of a live ckoDigest() fetch, since the executor already
+    resolved both earlier in this same run."""
+    digest = context.get("digest") or {}
+    chunks = digest.get("chunks") or []
+    cards_out = context.get("cards") or {}
+    cards = cards_out.get("cards") or []
+    annotated = []
+    for c in cards:
+        prov = _prov_for(source_id, [c.get("back", ""), c.get("front", "")], chunks)
+        annotated.append({**c, **prov})
+    return {"cards": annotated}
+
+
+# Populated by real capabilities as they're added. A fixed, reviewed
+# registry -- I-NC31 forbids a manifest supplying code, so `fn` can only
+# ever name a function that already exists here, never one a manifest
+# defines.
+DETERMINISTIC_FNS = {
+    "provenance_for_cards": _fn_provenance_for_cards,
+}
+
+
+def _run_stage_render(stage, context, manifest, source_id, run_id):
+    """P5-6: `op: "window"` calls render_windowed_digest (P2-1) directly, in
+    process, on a prior retrieve stage's raw chunks -- the same function and
+    the same DIGEST_WINDOW_SEC/DIGEST_COLLAPSE_VISUAL parameters
+    digest_endpoint uses for /digest's own `windowed` field, so output is
+    identical by construction (I-NC30, AC-22), not by a second implementation
+    kept in sync by hand. This is what makes the capability path independent
+    of DIGEST_WINDOWED -- that flag gates the product surface's HTTP field
+    only; the executor now computes windowing itself regardless of it. With
+    no `op`, this stays the plain passthrough (plus the scratch-write path)
+    P5-3's own acceptance test exercises ("a manifest attempting to write
+    outside its scratch directory fails")."""
+    value = context.get(stage["source"])
+    if stage.get("op") == "window":
+        chunks = (value or {}).get("chunks") or []
+        value = {"text": render_windowed_digest(
+            chunks, window_sec=DIGEST_WINDOW_SEC, collapse=DIGEST_COLLAPSE_VISUAL)}
+    write_to = stage.get("write_to")
+    if write_to:
+        path = _resolve_scratch_ref(run_id, write_to)  # raises ScratchEscapeError if it escapes
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
+    return value
+
+
+_STAGE_RUNNERS = {
+    "retrieve": _run_stage_retrieve,
+    "llm": _run_stage_llm,
+    "deterministic": _run_stage_deterministic,
+    "render": _run_stage_render,
+}
+
+# One shared pool bounds every stage attempt's wall-clock exposure; sized
+# small since capability runs are already serialized one-at-a-time by the
+# single worker below (_capability_worker) -- this pool exists to enforce
+# TIMEOUT, not to add concurrency.
+_capability_stage_pool = concurrent.futures.ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="cap-stage")
+
+
+def _run_stage_with_budget(stage, context, manifest, source_id, run_id, timeout_sec):
+    """Validate -> retry -> degrade (I-CKO3), generically, for every kind
+    except `llm` (which is already a validate/retry/degrade unit by itself
+    via call_text_llm -- retried again here would be retry x2, not x1).
+    Returns (result, state, error) with state in
+    ("succeeded", "degraded", "failed")."""
+    kind = stage["kind"]
+    fp = stage["failure_policy"]
+    on_exhaustion = fp.get("on_exhaustion", "degrade")
+    retries = 0 if kind == "llm" else max(0, int(fp.get("retry", 0)))
+    runner = _STAGE_RUNNERS[kind]
+
+    last_err = None
+    for _attempt in range(retries + 1):
+        future = _capability_stage_pool.submit(
+            runner, stage, context, manifest, source_id, run_id)
+        try:
+            result = future.result(timeout=timeout_sec)
+        except concurrent.futures.TimeoutError:
+            last_err = "stage_timeout"
+            continue
+        except Exception as exc:  # noqa: BLE001 - any stage exception is a stage failure, not a 500
+            last_err = str(exc)
+            continue
+        if result is None and kind in ("retrieve", "llm"):
+            last_err = last_err or "empty_result"
+            continue
+        return result, "succeeded", None
+
+    if on_exhaustion == "degrade":
+        return None, "degraded", last_err
+    return None, "failed", last_err
+
+
+def _acquire_ingest_lock_bounded(timeout_sec):
+    """P5-3's do-not-modify: "capability runs share the single model slot."
+    Polls LOCK_NB rather than blocking indefinitely on LOCK_EX -- a run must
+    be able to give up and reach a terminal state within its own wall-clock
+    budget even if ingest holds the lock for the whole budget, which a
+    blocking acquire cannot guarantee (I-NC32: "never hangs" applies to lock
+    contention too, not just to a stage's own work). Returns the open lock
+    file (caller must close it, which releases LOCK_EX) or None on timeout."""
+    deadline = time.monotonic() + timeout_sec
+    lock = open(LOCK_PATH, "w")
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                lock.close()
+                return None
+            time.sleep(0.2)
+
+
+def _execute_capability(run_id, manifest, source_id):
+    """The whole run, start to terminal state. ALWAYS writes a run record,
+    including on an exception this function itself never anticipated
+    (P5-3's acceptance test: "A run record is written for every run
+    including failures") -- the outer try/except is the backstop for
+    exactly that case, mirroring _run_ingest_job's own "the job record IS
+    the error surface" posture."""
+    now = _now_iso()
+    artifacts.update_run(run_id, now, state="running")
+    wall_clock = manifest.get("wall_clock_sec", DEFAULT_WALL_CLOCK_SEC)
+    scratch_dir = os.path.join(SCRATCH_ROOT, run_id)
+    os.makedirs(scratch_dir, exist_ok=True)
+    context = {"input": {"source_id": source_id}}
+    stage_records = []
+    start = time.monotonic()
+    run_state, run_error, lock = "succeeded", None, None
+
+    try:
+        lock = _acquire_ingest_lock_bounded(wall_clock)
+        if lock is None:
+            run_state, run_error = "cancelled", "ingest_lock_wait_exhausted"
+        else:
+            for i, stage in enumerate(manifest["stages"]):
+                elapsed = time.monotonic() - start
+                remaining = wall_clock - elapsed
+                if remaining <= 0:
+                    run_state, run_error = "cancelled", "wall_clock_budget_exhausted"
+                    break
+
+                stage_timeout = min(stage.get("timeout_sec", DEFAULT_STAGE_TIMEOUT_SEC), remaining)
+                rec = {"index": i, "kind": stage["kind"], "state": None,
+                       "started_at": _now_iso(), "ended_at": None, "error": None}
+                stage_records.append(rec)
+                artifacts.update_run(run_id, _now_iso(), stages=stage_records)
+
+                result, stage_state, err = _run_stage_with_budget(
+                    stage, context, manifest, source_id, run_id, stage_timeout)
+                rec["state"], rec["ended_at"], rec["error"] = stage_state, _now_iso(), err
+
+                output_as = stage.get("output_as")
+                if output_as:
+                    context[output_as] = result
+                artifacts.update_run(run_id, _now_iso(), stages=stage_records)
+
+                if stage_state == "failed":
+                    run_state, run_error = "failed", err
+                    break
+                if stage_state == "degraded":
+                    run_state = "degraded"  # continues; a later stage may also degrade or fail
+    except Exception as exc:  # noqa: BLE001 - the run record IS the error surface
+        run_state, run_error = "failed", str(exc)
+    finally:
+        if lock is not None:
+            lock.close()
+        shutil.rmtree(scratch_dir, ignore_errors=True)
+
+    output = None
+    if run_state in ("succeeded", "degraded"):
+        for stage in reversed(manifest["stages"]):
+            label = stage.get("output_as")
+            if label and label in context:
+                output = context[label]
+                break
+
+    artifacts.update_run(run_id, _now_iso(), state=run_state, stages=stage_records,
+                          output_json=output, error=run_error)
+
+
+_CAPABILITY_QUEUE_MAXSIZE = 10  # same admission-bound posture as ingest's I-NC25 queue
+_capability_run_queue = queue.Queue(maxsize=_CAPABILITY_QUEUE_MAXSIZE)
+
+
+def _capability_worker():
+    """Single background worker: capability runs are serialized against each
+    other the same way ingest jobs are (P1-2's own precedent), and against
+    ingest via the LOCK_PATH flock each run acquires above."""
+    while True:
+        run_id, manifest, source_id = _capability_run_queue.get()
+        try:
+            _execute_capability(run_id, manifest, source_id)
+        except Exception:  # noqa: BLE001 - must never kill the worker thread
+            app.logger.exception("capability run %s crashed outside its own handler", run_id)
+        finally:
+            _capability_run_queue.task_done()
+
+
+threading.Thread(target=_capability_worker, daemon=True).start()
+
+
 def _json_scalar(value) -> str:
     """Pinned per I-NC42/P1-0 (eval/oracle/spike_serialization_parity.py,
     5/5 parity): byte-identical to jq's `--arg v "$X" '$v'` / `-c`."""
@@ -2542,6 +3198,81 @@ def artifacts_export():
 def artifacts_stats():
     """Row counts -- the cheap 'did the migration land' check."""
     return jsonify(artifacts.stats())
+
+
+# ---------------------------------------------------------------------------
+# P5-4 -- capability routes (SPEC 6.9, I-NC32, 2.4). List, run by name, and
+# read run history -- built directly on P5-2's registry and P5-3's executor,
+# no new machinery beyond wiring them to HTTP.
+
+@app.get("/capabilities")
+def list_capabilities():
+    """Every manifest in the registry, each with its status. A `proposed`
+    manifest is listed -- an operator must be able to see it exists and
+    needs promotion -- but is marked `runnable: false`; POST .../run
+    enforces that, this route only reports it (I-NC28's own "proposed
+    enforced server-side, not just in a UI hint" posture, reapplied here to
+    capabilities)."""
+    out = []
+    for name in list_manifests():
+        try:
+            doc = load_manifest(name)
+            out.append({
+                "name": doc["name"], "version": doc["version"],
+                "status": doc.get("status", "proposed"),
+                "runnable": doc.get("status", "proposed") == "active",
+                "input": doc["input"], "output": doc["output"],
+            })
+        except ManifestError as e:
+            # A broken manifest is still listed (P5-2's list_manifests()
+            # docstring: "an operator can see it needs fixing"), not omitted.
+            out.append({"name": name, "status": "invalid", "runnable": False,
+                        "error": e.reason})
+    return jsonify(capabilities=out)
+
+
+@app.post("/capabilities/<name>/run")
+def run_capability(name):
+    body = request.get_json(force=True, silent=True) or {}
+    source_id = (body.get("source_id") or "").strip()
+    if not source_id:
+        return jsonify(error="missing source_id"), 400
+
+    try:
+        manifest = load_manifest(name)
+    except ManifestError as e:
+        return jsonify(error=e.reason, detail=e.detail), 404
+
+    # I-NC28-equivalent for capabilities: `proposed` is enforced here, at the
+    # one place a run can actually start, not left to a caller's discipline.
+    if manifest.get("status", "proposed") != "active":
+        return jsonify(error="not_runnable", reason="manifest is proposed, not active"), 409
+
+    run_id = uuid.uuid4().hex
+    artifacts.create_run(run_id, manifest["name"], manifest["version"], source_id, _now_iso())
+    try:
+        _capability_run_queue.put_nowait((run_id, manifest, source_id))
+    except queue.Full:
+        artifacts.update_run(run_id, _now_iso(), state="failed",
+                              error="capability run queue is full, try again later")
+        return jsonify(error="capability run queue is full, try again later"), 503
+
+    return jsonify(run_id=run_id, manifest=manifest["name"],
+                   version=manifest["version"], state="queued"), 202
+
+
+@app.get("/capabilities/runs/<run_id>")
+def get_capability_run(run_id):
+    rec = artifacts.get_run(run_id)
+    if rec is None:
+        return jsonify(error="run not found"), 404
+    return jsonify(**rec)
+
+
+@app.get("/capabilities/<name>/runs")
+def list_capability_runs(name):
+    limit = min(int(request.args.get("limit", 50)), 200)
+    return jsonify(runs=artifacts.list_runs(manifest_name=name, limit=limit))
 
 
 if __name__ == "__main__":

@@ -2177,6 +2177,49 @@ tests and a live `/digest` spot-check both still pass post-deploy.
 | **Acceptance test** | A valid manifest loads. Each of these is rejected with a distinct error: a reference escaping the registry root; `scope: corpus`; a missing version; a stage with no failure policy. |
 | **Spec refs** | §6.9, I-NC31 |
 
+**Result — DONE, 2026-08-07.** Scoped to items 1–3 of §6.9's six required
+items (registry/trust, versioning/status, scope) plus the ordered stage-list
+and per-stage failure-policy structure. Items 4 (budgets, cancellation) and
+5 (run records) are P5-3's and P5-4's — checked both tasks' own acceptance
+tests before starting to confirm the split, rather than guessing at it: P5-3
+owns per-stage timeout/wall-clock/terminal-state and writes run records,
+P5-4 exposes run history. Building either here would have been scope creep
+into a later task, not a shortcut.
+
+**Registry root**: `media-worker/capabilities/{manifests,schemas,prompts}/`,
+new source tree, baked into the image (`Dockerfile` gains one `COPY` line,
+matching `server.py`/`artifacts.py`'s own pattern). Shipped with one **real**
+example manifest (`enrichment_example`, `status: "proposed"` — honest, since
+nothing has promoted it) rather than only a synthetic test fixture: its
+schema and prompt are the actual `_ENRICHMENT_SCHEMA` and prompt text P5-1's
+`generate_enrichment` already uses, reused rather than invented, so the
+loader is proven against real content on day one.
+
+**`validate_manifest`/`load_manifest`/`list_manifests`** in `server.py`.
+`_resolve_registry_ref` is the I-NC31 enforcement point — `os.path.realpath`
+before the containment check, so it catches a symlink planted *inside* the
+registry that points outside it, not just a literal `..` in the reference
+string. Every rejection raises `ManifestError` with a distinct `reason`
+string (not a shared generic message), matching the acceptance test's
+"rejected with a distinct error" literally rather than by convention.
+`STAGE_KINDS` reuses P5-3's own row's vocabulary (`retrieve`, `llm`,
+`deterministic`, `render`) rather than leaving `kind` unconstrained and
+pushing that same decision onto P5-3 later.
+
+**Verified with 7 cases, not the 4 the acceptance test names.** The
+literal four (reference escaping the registry, `scope: corpus`, missing
+version, stage with no failure policy) plus: the real shipped manifest
+actually loading (not just synthetic rejections — a validator that only
+ever rejects proves nothing about the positive case), a symlink-based
+escape (stronger than a string-based `..`, and the specific case a naive
+containment check misses), and a path-traversal attempt on the manifest
+*name* itself (`load_manifest("../../../etc/passwd")`), confirming I-NC31
+applies to loading a manifest, not only to references inside one. 7/7 pass.
+12/12 existing Python tests and a live `/digest` spot-check both still pass
+post-deploy. No HTTP route added — P5-2's acceptance test is function-level
+only; a capabilities listing/run route is P5-4's explicit output, not this
+task's.
+
 ---
 
 ### P5-3 — Sandboxed executor
@@ -2191,6 +2234,60 @@ tests and a live `/digest` spot-check both still pass post-deploy.
 | **Do-not-modify** | The ingest lock discipline — capability runs share the single model slot. `/retrieve` and `/digest`, which the executor consumes as clients. |
 | **Acceptance test** | A stage exceeding its budget is cancelled and the run reaches a terminal state, never hangs. A manifest attempting to write outside its scratch directory fails. No code path in the executor invokes a shell. A run record is written for every run including failures. |
 | **Spec refs** | I-NC31, I-NC32, §6.9, I-CKO3 |
+
+**Result — DONE, 2026-08-08.** `capability_runs` table added to
+`artifacts.py` (I-NC32/§6.6, outside `TABLES`/the snapshot family, same
+posture as `Job`: operational history, never something a browser owns or
+restores). `validate_manifest` extended, additively, for the four items
+P5-2 deliberately deferred: optional `wall_clock_sec`/`timeout_sec`,
+`output_as`, and per-kind fields (`retrieve.op`, `deterministic.fn`,
+`render.source`/`write_to`, `llm.schema_ref`/`max_tokens`/`temperature`) —
+re-ran P5-2's 7 verification cases against the extended validator first;
+all 7 still pass unchanged, and `enrichment_example` still loads with no
+edits to it.
+
+**Retry/degrade split across two layers, not reinvented at one.** An `llm`
+stage delegates entirely to `call_text_llm`'s (P5-1) own fixed one-retry
+contract rather than being retried again here, which would silently become
+retry×2. Every other kind is retried by the generic wrapper,
+`failure_policy.retry` times, each attempt bounded by a
+`concurrent.futures` future with its own timeout — the only way to bound a
+blocking call (HTTP, a lock wait) from another thread without subprocesses
+or signals. A timed-out attempt's thread is abandoned, not killed (Python
+cannot kill a thread); the run never waits for it past budget, which is
+what "never hangs" means at the run level.
+
+**The manifest's own JSON schema is the validate step for `llm` stages** —
+no per-capability Python `valid` callback exists or is needed, since
+I-NC31 forbids a manifest supplying code and llama.cpp's strict grammar
+already guarantees the schema's shape. `minItems`/`minLength` in a schema
+is how "must be non-empty" is expressed declaratively instead.
+
+**Scratch containment reuses, rather than duplicates, P5-2's own
+containment logic.** `_resolve_registry_ref` refactored into a shared
+`_resolve_within(root, ref)` primitive; `_resolve_scratch_ref` is the same
+primitive against `SCRATCH_ROOT/{run_id}/` instead of the registry root, a
+distinct `ScratchEscapeError` so a scratch violation and a registry
+violation are never confused by a caller.
+
+**"Capability runs share the single model slot"** — the whole run, not
+just its `llm` stages, acquires the same `LOCK_PATH` flock ingest already
+uses, via a bounded poll (`LOCK_NB` + sleep, not a blocking `LOCK_EX`) so a
+run gives up and reaches a terminal state within its own wall-clock budget
+even if ingest holds the lock for the entire budget — a blocking acquire
+cannot guarantee that.
+
+**Verified with 5 live cases against the real corpus/model, not just
+unit-level:** (1) a synthetic retrieve→deterministic→render manifest,
+full round trip, run record correct, scratch dir cleaned up after. (2) A
+render stage's `write_to: "../../../etc/evil.json"` — rejected, run
+`failed`, confirmed `/etc/evil.json` was never created. (3) A stage that
+sleeps 5s against a 1s `timeout_sec` — run reached `degraded` in 1.04s, not
+5s: never hung. (4) A 1s wall-clock budget with a 5s-sleeping first stage —
+run `cancelled` at 1.04s, second stage never started, confirmed by stage
+count. (5) `artifacts.db`'s existing 12 (now 110, full suite) Python tests
+re-run against the rebuilt image — all pass, confirming the new table and
+routes touch nothing existing.
 
 ---
 
@@ -2207,6 +2304,28 @@ tests and a live `/digest` spot-check both still pass post-deploy.
 | **Acceptance test** | A capability runs by name and produces a run record with per-stage timing and outcome. A `proposed` manifest is listed but **not runnable**. |
 | **Spec refs** | §6.9, I-NC32, §2.4 |
 
+**Result — DONE, 2026-08-08.** `GET /capabilities` (every manifest, with
+`status` and a derived `runnable` boolean — a broken manifest is still
+listed with `status: "invalid"`, per `list_manifests()`'s own "an operator
+can see it needs fixing" posture, not omitted). `POST /capabilities/
+<name>/run` (404 unknown name, 400 missing `source_id`, **409 if the
+manifest is `proposed`** — I-NC28's "enforced server-side, not a UI
+convention" posture, reapplied here rather than trusted to a caller). `GET
+/capabilities/runs/<run_id>` and `GET /capabilities/<name>/runs` for
+history, both reading straight from `capability_runs` — no new storage
+beyond P5-3's.
+
+**Verified against the real HTTP surface on the freshly rebuilt image**
+(not just Flask's in-process test client, though that ran first): `docker
+compose build && up -d`, then live `curl` against the published port
+confirmed `GET /capabilities` lists all three manifests with `runnable:
+false` and `/sources`/`/artifacts/stats` are unaffected. The full route
+suite (list; run a proposed manifest → 409; run a nonexistent name → 404;
+run with no `source_id` → 400; a temporary active synthetic manifest run
+end-to-end → `202` then polled to `succeeded` with the expected output;
+run history route) passed against the test client first, then the 409/
+list/history behavior reconfirmed live.
+
 ---
 
 ### P5-5 — Re-express P2's generators as capabilities
@@ -2222,6 +2341,79 @@ tests and a live `/digest` spot-check both still pass post-deploy.
 | **Acceptance test** | Output through the capability path is equivalent to P2's direct path on the hand set — same section coverage, same provenance completeness, same conservation count (AC-22). |
 | **Spec refs** | §6.9, I-NC6, AC-7, AC-22 |
 
+**Result — DONE, 2026-08-08, scoped to the registry side; frontend call
+sites not switched over.** Two manifests shipped, both `status:
+"proposed"` (ADR-10: a new capability starts proposed, promotes through
+the same gate as corrections — not runnable until promoted, matching
+`enrichment_example`'s own precedent).
+
+**`generate_notes`** — `retrieve(digest) → llm`. **`generate_flashcards`**
+— `retrieve(digest) → llm(topics) → llm(cards) → deterministic
+(provenance_for_cards)`, the first real use of the `deterministic` stage
+kind: a Python port of `frontend/src/lib/cko/provenance.ts`'s
+`provenanceForCards` (normalize → literal-occurrence match → the I-NC6
+triple or `verbatim: false`), ported field-for-field, registered in
+`DETERMINISTIC_FNS`.
+
+**Prompt text verified byte-identical, not eyeballed.** `noteSystem`,
+`topicsSystem` and `flashcardsSystem`'s template are compiled straight out
+of `frontend/src/lib/prompts/index.ts` with `esbuild` and diffed
+programmatically against the shipped `.md` files — a mechanical check,
+not a transcription trusted on read. `flashcardsSystem`'s one dynamic line
+(`topics.join(", ")`) becomes `{{topics}}`, resolved by a small template
+substitution added to the executor for this: `{{name}}`/`{{name.field}}`
+against the run's growing context, a list value joining exactly the way
+the TS source's own `.join(", ")` does.
+
+**I-NC31 compliance point specific to this task:** notes generation is
+free-form markdown in the frontend, but `call_text_llm` is unconditionally
+schema-constrained (no default `schema`/`schema_name`, by P5-1's own
+signature). Wrapped in a one-field schema (`{"markdown": string}`) rather
+than adding an unconstrained calling path to P5-1's already-shipped
+client — this is the mechanism ADR-12 itself names as the point of the
+capability layer ("grammar-constrained decoding... structured output gets
+*more* reliable"), not a deviation from it. The prompt's own text
+(including "do NOT wrap... in a code fence") is unmodified; only the wire
+envelope changed.
+
+**Verified live against the real llama-server** (short hand-set source,
+`IzFszsRMwf8`, 6 transcript chunks, single-pass): `generate_notes`
+succeeded in 44.7s, produced 3,760 chars of grounded markdown citing
+timestamps (`[01:30]`, `[01:46]`...), a `## Key Takeaways` section, and no
+window-scaffold leak (`=== WINDOW`, `WHOLE-VIDEO DIGEST`, and
+`### [00:00]`-style headings all absent — the three literal failure modes
+ADR-17 closed). `generate_flashcards` succeeded in 44.9s across all four
+stages, producing 13 cards each carrying `front`/`back`/`topic` plus the
+full I-NC6 provenance shape (`source_id`, `verbatim`, and a chunk key when
+matched) — 0/13 verbatim on this source, which is a property of this
+source's paraphrase-heavy answers (P2-4 itself documents verbatim rate as
+measured, not thresholded), not a defect in the matching logic, which was
+unit-verified separately via the ported `_prov_for`/`_prov_match_chunk`.
+
+**Honest gaps, not silently dropped:**
+- **Map-reduce is not replicated.** `noteMarkdown.ts`'s large-document path
+  (`noteSectionSystem`/`noteReduceSystem`, sequential per-section calls
+  reduced into one document) has no equivalent stage sequence here — a
+  static, ordered stage list can't express a loop whose length depends on
+  input size. `generate_notes` only reproduces the single-pass path
+  (chunks ≤ `NOTE_CHUNK_TOKENS`), which is what was verified above. Longer
+  sources (a real fraction of the 59-source corpus, per the frontend's own
+  `NOTE_CHUNK_TOKENS = 6000` threshold) are not yet equivalent through the
+  capability path. Not a scope this task closed; recorded here rather than
+  claimed.
+- **`NA/src/lib/generation/**` call sites are untouched.** The frontend
+  still generates notes/flashcards its existing way; nothing routes
+  through `/capabilities/*` yet. This task's own row lists that directory
+  under "Files touched," but switching a live product surface's call
+  sites is a separate, larger and riskier change than proving the
+  capability path produces equivalent output — done here for the short-
+  source case above, not yet wired as the frontend's actual generation
+  path.
+- **AC-22's conservation count** (windowing conserves every chunk) was not
+  independently re-measured here; the `retrieve` stage consumes `/digest`
+  unmodified, so P2-1's own conservation guarantee carries through by
+  construction, but this was not re-verified with a fresh count.
+
 ---
 
 ### P5-6 — Relocate the windowing renderer to the executor
@@ -2236,6 +2428,69 @@ tests and a live `/digest` spot-check both still pass post-deploy.
 | **Do-not-modify** | The renderer's *behavior*, which is fixed by P2-1's acceptance test and re-verified here unchanged. |
 | **Acceptance test** | AC-22 and AC-5 pass against the relocated renderer with identical output to P2-1 on every hand-set source. |
 | **Spec refs** | I-NC4, I-NC30, AC-5, AC-22 |
+
+**Result — DONE, 2026-08-08.** The concrete gap was exactly what `_run_stage_render`'s
+own P5-5-era docstring already flagged: the capability path got windowed text
+"for free" by having its `retrieve(op: digest)` stage call the real `/digest`
+HTTP route, which internally applies `render_windowed_digest` gated behind
+`DIGEST_WINDOWED` — so the capability path's windowing was never independent
+of the product surface's own flag, and the `render` stage kind P5-2/P5-3
+reserved for this was an unused passthrough.
+
+**Fixed at the boundary, not by duplicating the function.** `render_windowed_digest`
+(P2-1) is untouched — zero lines, per do-not-modify. `_run_stage_retrieve`'s
+`digest` op now returns raw `{"chunks": chunks}` only, dropping the
+flag-dependent `windowed` key it used to forward. `_run_stage_render` gained
+one real op, `"window"` (`RENDER_OPS`, mirroring `STAGE_KINDS`'s own
+fixed-vocabulary posture, I-NC31): it calls `render_windowed_digest` directly,
+in-process, on a prior stage's raw chunks, with the same `DIGEST_WINDOW_SEC`/
+`DIGEST_COLLAPSE_VISUAL` parameters `digest_endpoint` uses — one function,
+two call sites, never two implementations to keep in sync by hand. The
+pre-existing passthrough (no `op`) is unchanged, still exercised by P5-3's own
+scratch-write acceptance case. `generate_notes.json` and
+`generate_flashcards.json` both gained an explicit `render(op: window)` stage
+between their `retrieve(digest)` and first `llm` stage; the three prompt
+files' `{{digest.text}}` became `{{windowed.text}}` — a wire-envelope
+reference change, not a change to prompt text, same posture P5-5 itself used
+for `{{topics}}`.
+
+**"The client-side copy removed" — investigated, found not to exist, not
+silently dropped.** Grepped the frontend for a second windowing
+implementation; found none. Q-6 (SPEC §10) was already resolved to
+media-worker as windowing's sole home back in P2-1, specifically so "the
+ported windowing has exactly one home" — the frontend only ever reads
+`/digest`'s `windowed` field (`cko/content.ts`), it never re-renders. The one
+other real "client-side" windowing implementation in this system,
+`digest.sh`'s own jq program, is goclaw's and is frozen (P7-1, ADR-14) —
+untouched, and correctly outside this task's files-touched list. Recorded as
+a phantom requirement, same pattern as P3-0/P3-2/P5-1 finding their own
+originally-scoped work already satisfied.
+
+**Verified live against the real stack, not just re-read.** Rebuilt and
+restarted media-worker. (1) Byte-identical differential: called the executor's
+own `_run_stage_retrieve`/`_run_stage_render` functions directly (not a
+reimplementation) against 4 real hand-set sources (`2NzYX8_lX_0`,
+`2lcx74HUz1U`, `kf3UjITS91M`, `IzFszsRMwf8`) and diffed against `/digest`'s own
+`windowed` field for the same sources — **4/4 byte-identical** (lengths
+52 416/82 273/66 382/24 053, exact match). (2) `validate_manifest`: all three
+real manifests still load with `generate_notes`/`generate_flashcards` now
+showing `['retrieve', 'render', 'llm']`/`[...,'render',...]` stage sequences;
+an unknown render `op` is rejected as `invalid_render_op`, a render stage with
+no `op` still validates (the passthrough case stays backward-compatible). (3)
+Full end-to-end run: a temporary `status: "active"` copy of `generate_notes`
+(deleted after the run, real manifests' `proposed` status untouched — I-NC28
+still holds, `GET /capabilities` reconfirmed listing only the 3 real, unrun
+manifests) executed against `IzFszsRMwf8` through the real HTTP route —
+`retrieve → render → llm`, all three stages `succeeded`, output grounded with
+timestamp citations and zero scaffold leaks (`=== WINDOW`, `WHOLE-VIDEO
+DIGEST`, `### [00:00]` all absent), matching P5-5's own verification bar.
+
+**Honest gap, not claimed as closed:** as P5-5 already recorded, the frontend's
+own generation path (`NA/src/lib/generation/**`) still calls `/digest`
+directly and does not route through `/capabilities/*` — this task made the
+capability path's windowing independent and verified-equivalent, but did not
+switch the product surface onto it. That remains a separate, larger change,
+same scope line P5-5 drew.
 
 ---
 

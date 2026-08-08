@@ -43,15 +43,16 @@ silently dropped. Export reads raw_json; the columns are a projection of it.
   writes, every such write MUST update raw_json too, or export starts handing
   back stale objects. That is a P3-3 obligation, not a P3-1 one.
 
-Scoped out on purpose (P3-2/P5, not invented here): `capability_runs`. SPEC 6.6
-names the table, but nothing produces a capability run record until the P5
-capability layer exists and no document fixes its columns. Backlog rule 1
-forbids inventing field names the SPEC does not fix, so the table is absent
-rather than guessed at.
+`capability_runs` (P5-3/P5-4, NITRO-CKO-BACKLOG.md, I-NC32, SPEC 6.6/6.9).
+Reopened now that the P5 capability layer exists to produce records. NOT in
+TABLES and NOT part of the import/export snapshot family below -- like `Job`
+(see next paragraph), a run is operational history the executor writes, never
+something a browser created or needs restored, so it has its own dedicated
+read/write helpers instead of joining the notes/cards/blocks round trip.
 
-Also absent on purpose: `Job`. SPEC 2.4 assigns it to the "media-worker job
-table" as ephemeral state, not to artifacts.db, so jobs are not part of a
-snapshot and a rollback does not carry them.
+Also absent from the snapshot on purpose: `Job`. SPEC 2.4 assigns it to the
+"media-worker job table" as ephemeral state, not to artifacts.db, so jobs are
+not part of a snapshot and a rollback does not carry them.
 """
 
 import json
@@ -131,6 +132,28 @@ CREATE TABLE IF NOT EXISTS chat_turns (
 CREATE INDEX IF NOT EXISTS blocks_note ON blocks(note_id, position);
 CREATE INDEX IF NOT EXISTS cards_note ON cards(note_id);
 CREATE INDEX IF NOT EXISTS chat_note ON chat_turns(note_id, at);
+
+-- P5-3/P5-4: I-NC32's "recorded, bounded act". One row per capability run,
+-- written at creation and updated as stages complete -- including failures
+-- (P5-3's acceptance test: "A run record is written for every run including
+-- failures"). `stages` is the per-stage timing/outcome array as JSON; typed
+-- columns cover only what run-listing and staleness-style queries need,
+-- mirroring the notes/cards typed-columns-plus-raw_json split above.
+CREATE TABLE IF NOT EXISTS capability_runs (
+  id TEXT PRIMARY KEY,
+  manifest_name TEXT NOT NULL,
+  manifest_version INTEGER NOT NULL,
+  source_id TEXT,
+  state TEXT NOT NULL,
+  stages TEXT NOT NULL,
+  output_json TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS capability_runs_manifest
+  ON capability_runs(manifest_name, created_at);
 """
 
 TABLES = ("folders", "notes", "blocks", "cards", "chat_turns")
@@ -347,5 +370,91 @@ def stats():
         for table in TABLES:
             out[table] = conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
         return out
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# capability_runs (P5-3/P5-4). Deliberately outside the TABLES/snapshot
+# family above -- see the module docstring. The executor is the only writer;
+# these are its whole interface to the store, so it never touches sqlite3
+# directly and every run record goes through the same shape.
+
+def create_run(run_id, manifest_name, manifest_version, source_id, now):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                """INSERT INTO capability_runs
+                   (id, manifest_name, manifest_version, source_id, state,
+                    stages, output_json, error, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (run_id, manifest_name, manifest_version, source_id, "queued",
+                 json.dumps([]), None, None, now, now),
+            )
+    finally:
+        conn.close()
+
+
+def update_run(run_id, now, **fields):
+    """Partial update -- `state`, `stages` (a list, JSON-encoded here),
+    `output_json` (a dict, JSON-encoded here) and/or `error`."""
+    if not fields:
+        return
+    cols, vals = [], []
+    for k, v in fields.items():
+        if k == "stages":
+            v = json.dumps(v)
+        elif k == "output_json" and v is not None:
+            v = json.dumps(v)
+        cols.append(f"{k}=?")
+        vals.append(v)
+    cols.append("updated_at=?")
+    vals.append(now)
+    vals.append(run_id)
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(f"UPDATE capability_runs SET {', '.join(cols)} WHERE id=?", vals)
+    finally:
+        conn.close()
+
+
+def _row_to_run(r):
+    return {
+        "run_id": r["id"],
+        "manifest_name": r["manifest_name"],
+        "manifest_version": r["manifest_version"],
+        "source_id": r["source_id"],
+        "state": r["state"],
+        "stages": json.loads(r["stages"]),
+        "output": json.loads(r["output_json"]) if r["output_json"] else None,
+        "error": r["error"],
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+    }
+
+
+def get_run(run_id):
+    conn = connect()
+    try:
+        r = conn.execute("SELECT * FROM capability_runs WHERE id=?", (run_id,)).fetchone()
+        return _row_to_run(r) if r else None
+    finally:
+        conn.close()
+
+
+def list_runs(manifest_name=None, limit=50):
+    conn = connect()
+    try:
+        if manifest_name:
+            rows = conn.execute(
+                "SELECT * FROM capability_runs WHERE manifest_name=? "
+                "ORDER BY created_at DESC LIMIT ?", (manifest_name, limit)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM capability_runs ORDER BY created_at DESC LIMIT ?",
+                (limit,)).fetchall()
+        return [_row_to_run(r) for r in rows]
     finally:
         conn.close()

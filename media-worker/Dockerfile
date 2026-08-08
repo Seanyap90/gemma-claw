@@ -39,6 +39,7 @@ RUN pip install --no-cache-dir yt-dlp flask
 WORKDIR /app
 COPY server.py /app/server.py
 COPY artifacts.py /app/artifacts.py
+COPY capabilities/ /app/capabilities/
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 RUN python -c "import sqlite3, sqlite_vec; c=sqlite3.connect(':memory:'); \
