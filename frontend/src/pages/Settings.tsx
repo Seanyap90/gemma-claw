@@ -506,14 +506,14 @@ export default function Settings() {
                 <p className="text-sm font-semibold">Local model server</p>
                 <p className="mt-1 text-sm text-ink-faint">
                   Notes and chat run on this stack's resident model (llama-server) — no key
-                  needed. Defaults to <code>http://localhost:8080</code>; if you're browsing
-                  remotely (e.g. over Tailscale), point it at that host instead.
+                  or setup needed, even from another device. Only fill this in if
+                  llama-server runs on a different machine than the one serving this app.
                 </p>
                 <div className="mt-3 flex items-center gap-2">
                   <input
                     value={localBaseUrl}
                     onChange={(e) => setLocalBaseUrl(e.target.value)}
-                    placeholder="http://localhost:8080"
+                    placeholder="http://<other-host>:8080"
                     className="w-full rounded-xl border border-edge bg-card px-3 py-2 text-sm outline-none placeholder:text-ink-faint focus:border-accent"
                   />
                   <button

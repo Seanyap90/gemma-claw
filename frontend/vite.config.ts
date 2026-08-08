@@ -11,6 +11,16 @@ import { cliKeyBridgePlugin } from "./vite.cli-key-plugin";
  * change. */
 const CKO_PREFIX = "/cko";
 
+/* Same reasoning as CKO_PREFIX, for the OTHER same-origin dependency: the
+ * local engine (lib/engine/local.ts) defaults to llama-server directly on
+ * :8080, which has the identical "localhost means the browser's host, not
+ * the stack's" problem CKO_PREFIX fixes -- found live when chat/flashcards
+ * (both LocalEngine calls) failed with "cannot connect to localhost" from a
+ * second device even though the CKO proxy above made frames/ingest work
+ * fine from the same device. llama-server has no auth (local.ts's own
+ * comment), so unlike ckoProxy() this attaches no header. */
+const LLAMA_PREFIX = "/llm";
+
 /* Why a proxy rather than direct browser -> :9000 calls:
  *
  * 1. CORS. media-worker only echoes Access-Control-Allow-Origin for origins
@@ -36,6 +46,8 @@ function ckoProxy(mode: string): Record<string, ProxyOptions> {
   const target = env.MEDIA_WORKER_URL || "http://localhost:9000";
   const apiKey = env.MEDIA_WORKER_API_KEY ?? "";
 
+  const llamaTarget = env.LLAMA_SERVER_URL || "http://localhost:8080";
+
   return {
     [CKO_PREFIX]: {
       target,
@@ -49,6 +61,11 @@ function ckoProxy(mode: string): Record<string, ProxyOptions> {
           if (apiKey) proxyReq.setHeader("X-API-Key", apiKey);
         });
       },
+    },
+    [LLAMA_PREFIX]: {
+      target: llamaTarget,
+      changeOrigin: true,
+      rewrite: (path) => path.slice(LLAMA_PREFIX.length) || "/",
     },
   };
 }

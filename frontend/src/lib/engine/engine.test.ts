@@ -424,7 +424,7 @@ describe("LocalEngine", () => {
     expect(text).toBe("Hello");
     expect(tokens).toEqual(["Hel", "lo"]);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("http://localhost:8080/v1/chat/completions");
+    expect(url).toBe("/llm/v1/chat/completions");
     const body = JSON.parse(init?.body as string);
     expect(body.model).toBe("local-model");
     expect(body.stream).toBe(true);

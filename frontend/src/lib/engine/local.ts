@@ -7,7 +7,15 @@
    because Ollama was never actually resident on this stack's GPU budget
    (gemma is) and the frontend had no local engine that worked without a
    separate install. No API key: llama-server's debug port (docker-compose.yml,
-   published for curl debugging) has neither auth nor a CORS restriction. */
+   published for curl debugging) has neither auth nor a CORS restriction.
+
+   Default base URL is the same-origin /llm proxy (vite.config.ts), not
+   llama-server's port directly -- "localhost:8080" resolves against the
+   BROWSER's host, so it silently broke chat/flashcards from any device other
+   than the one llama-server runs on (found live, "cannot connect to
+   localhost" from a second device over Tailscale). Mirrors cko/config.ts's
+   DEFAULT_CKO_BASE_URL fix for the identical problem. Settings' "Local model
+   server" field still overrides this for a llama-server on a different host. */
 
 import type {
   ChatMessage,
@@ -21,7 +29,7 @@ import type {
 } from "./types";
 import { EngineError } from "./types";
 
-const DEFAULT_BASE_URL = "http://localhost:8080";
+const DEFAULT_BASE_URL = "/llm";
 const MODEL_NAME = "local-model"; // matches LLAMA_MODEL_NAME (docker-compose.yml); one resident model, no fast/strong split (ADR-12)
 
 export class LocalEngine implements Engine {

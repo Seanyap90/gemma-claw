@@ -175,9 +175,9 @@ export interface EnginePrefs {
   /* Per-mode model selection; empty string = provider/engine default. */
   cloudModel?: string;
   localModel?: string;
-  /* llama-server base URL override — needed when the browser isn't on the
-     same host as the stack (e.g. over Tailscale); empty = LocalEngine's
-     http://localhost:8080 default. */
+  /* llama-server base URL override — only needed when llama-server runs on a
+     different host than the one serving this app; empty = LocalEngine's
+     same-origin /llm proxy default. */
   localBaseUrl?: string;
   language: string;
 }

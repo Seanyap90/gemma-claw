@@ -56,23 +56,34 @@ Regression check: `node scripts/shot-responsive.mjs <dev-server-url>` seeds
 notes and asserts no surface overflows horizontally at 360 / 800 / 1440px,
 writing screenshots to `/tmp/nitro-shots`.
 
-### Reaching media-worker from a second device
+### Reaching media-worker and llama-server from a second device
 
-Frame images and ingestion go to media-worker, which is a different origin from
-the app (`:5173` vs `:9000`). Two things made that fail on any device other
-than the one media-worker runs on, and both are gone:
+Frame images/ingestion go to media-worker, and notes/chat/flashcards go to
+llama-server (`lib/engine/local.ts`) — both different origins from the app
+(`:5173` vs `:9000`/`:8080`). Two things made that fail on any device other
+than the one those containers run on, and both are gone:
 
 - **CORS.** `MEDIA_WORKER_DEV_CORS_ORIGIN` had to name every origin the app was
-  opened from. The dev/preview server now proxies `/cko/*` to media-worker
-  (`vite.config.ts`), so those calls are same-origin and never preflight.
+  opened from. The dev/preview server now proxies `/cko/*` to media-worker and
+  `/llm/*` to llama-server (`vite.config.ts`), so those calls are same-origin
+  and never preflight.
 - **Origin-scoped storage.** The base URL and API key lived in `localStorage`,
   so a phone on `http://<tailscale-ip>:5173` was a fresh, unconfigured origin
-  whose `localhost:9000` default pointed at the phone itself. The proxy
-  attaches `X-API-Key` server-side from the root `.env`, so no device needs
-  configuring and the key never reaches a browser.
+  whose `localhost:9000`/`localhost:8080` defaults pointed at the phone
+  itself. The proxy attaches `X-API-Key` server-side from the root `.env` for
+  media-worker (llama-server has none), so no device needs configuring and no
+  key ever reaches a browser.
 
-Settings still accepts a base URL + key, for pointing at a media-worker on
-another host; that path still needs its own CORS entry.
+**Found live, not just reasoned about:** the first version of this fix only
+proxied media-worker. Chat and flashcards (both `LocalEngine` calls) kept
+failing with "cannot connect to localhost" from a second device even though
+frames/ingest worked, because `local.ts`'s default pointed at
+`localhost:8080` directly, unproxied. Fixed the same way as CKO, not a
+special case.
+
+Settings still accepts a base URL (+ key, for media-worker) for pointing at
+either service on another host; that path still needs its own CORS entry for
+media-worker (llama-server has none).
 
 ## Surfaces
 
