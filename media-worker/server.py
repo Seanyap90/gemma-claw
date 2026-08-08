@@ -3077,7 +3077,18 @@ def correct():
     never the reverse. This makes the fuzzy transcript-locator problem
     (a chunk's stored `timestamp` is only its FIRST [mm:ss], not its span)
     non-load-bearing (FINDINGS.md, eval/runs/e-sim). No read-path change --
-    write only (I-CKO1, I-CKO8: the original entry/chunk is never touched)."""
+    write only (I-CKO1, I-CKO8: the original entry/chunk is never touched).
+
+    Status-code convention (mixed, deliberately, per SPEC §6.4 item 1 --
+    documented here rather than left for a client to discover): almost every
+    outcome is `200` with a `status` field in the JSON body (`ok`,
+    `snapshot_not_found`, `ambiguous_unresolvable`), because most of these
+    are "the request was well-formed but the correction doesn't apply"
+    rather than a caller error. `400` is a genuine bad request (missing
+    field, invalid content_type/status, or a user:*-authored `active`
+    attempt). `412` (P4-4, I-NC20/I-NC21 clause 1) is a real HTTP
+    precondition failure: an `If-Match` ETag that no longer matches the
+    source. `500` is a write failure after everything else validated."""
     body = request.get_json(force=True, silent=True) or {}
     source_id = (body.get("source_id") or "").strip()
     content_type = (body.get("content_type") or "").strip()
@@ -3171,6 +3182,30 @@ def correct():
     else:
         correction_status = status_override or (
             "proposed" if original_text.strip() == (chunk_text or "").strip() else "active")
+
+    # P4-4 (I-NC20, I-NC21 clause 1): optimistic concurrency, opt-in. A caller
+    # that sends no `If-Match` gets exactly today's behavior -- this is the
+    # do-not-modify boundary, so existing callers (goclaw's correction.sh,
+    # EV/oracle/apply_corrections.py) are unaffected without a flag. A caller
+    # that DOES send one is asserting "I read the source at this ETag"; if the
+    # source (manifest, corrections file, sidecar, or projection generation --
+    # source_etag's own inputs, P1-6) has moved since, the write is rejected
+    # rather than blindly landing on top of whatever changed. Recomputed here,
+    # not reused from the snapshot lookup above, because the ETag must reflect
+    # state as of THIS moment, immediately before the write it is guarding --
+    # the whole point of a precondition check is to close the gap between
+    # "I read the resource" and "I'm about to write it". Same exact-string
+    # comparison convention as GET /source/{sid}'s own If-None-Match check;
+    # no comma-list or weak-tag parsing exists there either.
+    if_match = request.headers.get("If-Match")
+    if if_match is not None:
+        etag_db = get_db()
+        current_etag = source_etag(source_id, etag_db)
+        etag_db.close()
+        if if_match != current_etag:
+            return jsonify(status="precondition_failed", chunk_index=chunk_index,
+                           answer="the source has changed since this ETag was read; "
+                                  "re-fetch GET /source/{source_id} and retry"), 412
 
     try:
         _write_correction_record(source_id, content_type, chunk_index, original_text,

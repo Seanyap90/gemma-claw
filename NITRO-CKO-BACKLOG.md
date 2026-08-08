@@ -2133,6 +2133,45 @@ container.
 | **Acceptance test** | A submission carrying a current ETag succeeds; carrying a stale one returns `412` and writes nothing; carrying none behaves exactly as today. |
 | **Spec refs** | I-NC20, I-NC21, §6.4 |
 
+**Result — DONE, 2026-08-09.** `/correct` now reads an optional `If-Match`
+header. Absent, the endpoint is untouched byte-for-byte — the do-not-modify
+boundary — since the check is a single `if if_match is not None:` guard
+around new code, not a rewrite of the existing path. Present, it recomputes
+`source_etag(source_id, db)` (P1-6, unmodified — reused, not duplicated) at
+the point immediately before the write, and rejects a mismatch with `412`
+before `_write_correction_record` is ever called. Recomputed rather than
+reused from the earlier snapshot lookup deliberately: the precondition has to
+reflect state as of the moment of the write it's guarding, closing the gap
+between "the client read the source" and "the client is about to write it" —
+reusing an earlier-in-the-request value would leave that exact gap open.
+Comparison is plain string equality against the quoted ETag, the same
+convention `GET /source/{sid}`'s own `If-None-Match` check already uses (no
+comma-list or weak-tag parsing exists there either, so none was invented
+here). Docstring on `/correct` now states the endpoint's full mixed
+status-code convention (`200`+body-status for most outcomes, `400` for a bad
+request, `412` for a stale precondition, `500` for a write failure) per this
+task's own Outputs line.
+
+**Verified live against the real stack, real HTTP, a real ETag lifecycle —
+not mocked.** Synthetic isolated source (`test-p44-etag`, 1 throwaway chunk +
+a minimal manifest so `GET /source` resolves), cleaned up after: (1) fetched
+the source's current ETag, submitted a correction carrying it — `200`,
+recorded. (2) Fetched the ETag again — genuinely different from step 1's,
+confirming a correction write does change `source_etag`'s inputs as
+expected — then replayed **step 1's now-stale ETag** — `412`,
+`precondition_failed`, and the corrections file's record count was read
+directly before and after and was unchanged (1 → 1): the write did not
+happen. (3) A submission with **no** `If-Match` header at all — `200`,
+identical shape to today, confirming existing callers (goclaw's
+`correction.sh`, `EV/oracle/apply_corrections.py`, neither of which sends
+this header) are unaffected. (4) A submission carrying the truly current
+ETag (re-fetched immediately beforehand) — `200`. Also caught, not
+hand-waved: an intermediate attempt reusing an ETag fetched *before* step
+3's no-header write correctly got `412` too — direct proof the mechanism
+polices every write that changes the source, not just ones that go through
+`If-Match` themselves. 102/102 existing Python tests pass against the
+rebuilt, restarted container.
+
 ---
 
 ### P4-5 — Promotion endpoint
