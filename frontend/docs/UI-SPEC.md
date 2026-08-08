@@ -28,6 +28,52 @@ Geometry: cards `rounded-2xl` (1rem) + 1px edge border + soft shadow; modals
 full-width accent with white bold text, disabled state = accent-softer bg +
 faint text.
 
+## Responsive behaviour
+
+Every surface below describes the **desktop** layout, which is what renders at
+`lg` and up (>= 1024px). That layout is the contract: nothing in this section
+changes it, and `src/lib/useMediaQuery.ts` is the single place the breakpoint is
+named for the few cases where behaviour (not just styling) differs.
+
+Below `lg`:
+- **Sidebar** → off-canvas drawer over the content, opened from a mobile top
+  bar (hamburger + wordmark + theme), dismissed by the backdrop, the X, or by
+  navigating. The desktop collapse chevron is desktop-only.
+- **Note view icon rail** → mobile top bar (back + title + theme) plus a
+  labelled bottom tab bar (Editor / Chat / Flashcards). The bottom bar pads for
+  `env(safe-area-inset-bottom)` via `.pb-safe`.
+- **Assistant panel** → full-screen sheet instead of a docked 420px column;
+  starts closed, summoned by the header's "Assistant" button, closed with an X.
+- **Row kebab menus** → always visible; hover-to-reveal has no touch
+  equivalent. Desktop keeps reveal-on-hover.
+- **Spacing/type** scale down at `sm`/`lg` (page padding 40px → 16px, H1 36px →
+  24px); side-by-side rows (`justify-between`) gain `flex-wrap`; the creation
+  cards go 4 → 2 → 1 up.
+- Inputs render at 16px so iOS Safari doesn't zoom on focus; `html` is sized in
+  `dvh` so the fixed shell tracks the retracting URL bar.
+
+Regression check: `node scripts/shot-responsive.mjs <dev-server-url>` seeds
+notes and asserts no surface overflows horizontally at 360 / 800 / 1440px,
+writing screenshots to `/tmp/nitro-shots`.
+
+### Reaching media-worker from a second device
+
+Frame images and ingestion go to media-worker, which is a different origin from
+the app (`:5173` vs `:9000`). Two things made that fail on any device other
+than the one media-worker runs on, and both are gone:
+
+- **CORS.** `MEDIA_WORKER_DEV_CORS_ORIGIN` had to name every origin the app was
+  opened from. The dev/preview server now proxies `/cko/*` to media-worker
+  (`vite.config.ts`), so those calls are same-origin and never preflight.
+- **Origin-scoped storage.** The base URL and API key lived in `localStorage`,
+  so a phone on `http://<tailscale-ip>:5173` was a fresh, unconfigured origin
+  whose `localhost:9000` default pointed at the phone itself. The proxy
+  attaches `X-API-Key` server-side from the root `.env`, so no device needs
+  configuring and the key never reaches a browser.
+
+Settings still accepts a base URL + key, for pointing at a media-worker on
+another host; that path still needs its own CORS entry.
+
 ## Surfaces
 
 ### Dashboard (`/`)

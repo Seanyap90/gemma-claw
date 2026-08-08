@@ -177,13 +177,13 @@ export default function Dashboard() {
   const earlier = grouped ? filtered.filter((n) => Date.now() - n.lastOpenedAt >= 86400000) : [];
 
   return (
-    <div className="px-10 py-8">
-      <div className="flex items-start justify-between">
+    <div className="px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 className="text-4xl font-bold tracking-tight">Dashboard</h1>
-          <p className="mt-1 text-lg text-ink-faint">Create new notes</p>
+          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl lg:text-4xl">Dashboard</h1>
+          <p className="mt-1 text-base text-ink-faint lg:text-lg">Create new notes</p>
         </div>
-        <label className="flex w-72 items-center gap-2 rounded-xl border border-edge bg-card px-3 py-2 text-ink-faint shadow-soft">
+        <label className="flex w-full shrink-0 items-center gap-2 rounded-xl border border-edge bg-card px-3 py-2 text-ink-faint shadow-soft sm:w-72">
           <Search className="size-4" />
           <input
             ref={searchRef}
@@ -195,7 +195,7 @@ export default function Dashboard() {
         </label>
       </div>
 
-      <div className="mt-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
+      <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
         {creationCards.map(({ source, title, subtitle, icon: Icon }) => (
           <button
             key={title}
@@ -220,7 +220,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      <div className="mt-8 flex items-center justify-between">
+      <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
         <div className="flex rounded-full border border-edge bg-panel p-1">
           {(
             [
@@ -231,7 +231,7 @@ export default function Dashboard() {
             <button
               key={key}
               onClick={() => setTab(key)}
-              className={`rounded-full px-4 py-1.5 text-sm font-semibold ${
+              className={`rounded-full px-3 py-1.5 text-sm font-semibold whitespace-nowrap sm:px-4 ${
                 tab === key ? "bg-card text-ink shadow-soft" : "text-ink-faint hover:text-ink"
               }`}
             >
@@ -239,10 +239,10 @@ export default function Dashboard() {
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <SortMenu sort={sort} onChange={setSort} />
-          <button className="flex items-center gap-2 rounded-xl border border-edge bg-card px-4 py-2 text-sm font-semibold shadow-soft hover:bg-card-hover">
-            <FolderPlus className="size-4" />
+          <button className="flex items-center gap-2 rounded-xl border border-edge bg-card px-3 py-2 text-sm font-semibold whitespace-nowrap shadow-soft hover:bg-card-hover sm:px-4">
+            <FolderPlus className="size-4 shrink-0" />
             New Folder
           </button>
         </div>
@@ -324,14 +324,14 @@ function Group({
             <div
               key={n.id}
               onClick={() => navigate(`/notes/${n.id}/editor`)}
-              className="group flex cursor-pointer items-center gap-4 rounded-card border border-edge bg-card p-4 shadow-soft transition hover:bg-card-hover"
+              className="group flex cursor-pointer items-center gap-3 rounded-card border border-edge bg-card p-3 shadow-soft transition hover:bg-card-hover sm:gap-4 sm:p-4"
             >
               <span className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${color}`}>
                 <Icon className="size-5" />
               </span>
               <div className="min-w-0 flex-1">
                 <p className="truncate font-display font-bold">{n.title}</p>
-                <p className="text-sm text-ink-faint">{noteSubtitle(n, sort)}</p>
+                <p className="truncate text-sm text-ink-faint">{noteSubtitle(n, sort)}</p>
               </div>
               <RowMenu
                 onExport={() => downloadMarkdownWithProvenance(n)}
@@ -350,11 +350,13 @@ function Group({
 
 function RowMenu({ onExport, onDelete }: { onExport: () => void; onDelete: () => void }) {
   const [open, setOpen] = useState(false);
+  /* Hover-to-reveal has no touch equivalent, so the kebab stays visible below
+     `lg`; desktop keeps the reference behaviour of revealing it on row hover. */
   return (
     <div className="relative" onClick={(e) => e.stopPropagation()}>
       <button
         onClick={() => setOpen((o) => !o)}
-        className="rounded-lg p-2 text-ink-faint opacity-0 transition hover:bg-card-hover hover:text-ink group-hover:opacity-100"
+        className="rounded-lg p-2 text-ink-faint transition hover:bg-card-hover hover:text-ink lg:opacity-0 lg:group-hover:opacity-100"
         aria-label="More"
       >
         <MoreVertical className="size-4.5" />
@@ -395,12 +397,12 @@ function SortMenu({ sort, onChange }: { sort: SortKey; onChange: (s: SortKey) =>
     <div className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-2 rounded-xl border border-edge bg-card px-4 py-2 text-sm font-semibold shadow-soft hover:bg-card-hover"
+        className="flex items-center gap-2 rounded-xl border border-edge bg-card px-3 py-2 text-sm font-semibold whitespace-nowrap shadow-soft hover:bg-card-hover sm:px-4"
         aria-haspopup="listbox"
         aria-expanded={open}
       >
-        <ArrowUpDown className="size-4" />
-        <span className="text-ink-faint">Sort:</span>
+        <ArrowUpDown className="size-4 shrink-0" />
+        <span className="hidden text-ink-faint sm:inline">Sort:</span>
         {active.label}
       </button>
       {open && (
@@ -440,8 +442,8 @@ function Empty({ title, sub }: { title: string; sub: string }) {
 
 function JobOverlay({ job }: { job: Job }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="w-[440px] max-w-[90vw] rounded-modal bg-card p-8 shadow-modal">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+      <div className="max-h-[85dvh] w-[440px] max-w-full overflow-y-auto rounded-modal bg-card p-6 shadow-modal sm:p-8">
         {/* A spinner only, deliberately: long steps (YouTube pulls, big PDFs)
             can't report granular progress, and a stalled bar reads as frozen. */}
         <div className="flex items-center gap-3">

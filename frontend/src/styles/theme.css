@@ -76,14 +76,51 @@ body,
   height: 100%;
 }
 
+/* Mobile browsers grow/shrink the visual viewport as the URL bar retracts; the
+   shell is a fixed-height flex column, so anchor it to the *dynamic* viewport
+   or the bottom row (chat input, tab bar) sits under the browser chrome. */
+@supports (height: 100dvh) {
+  html {
+    height: 100dvh;
+  }
+}
+
 body {
   font-family: var(--font-body);
   background: var(--nitro-bg);
   color: var(--nitro-ink);
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
   overflow: hidden;
   user-select: none;
   cursor: default;
+}
+
+/* text inputs, editor content and rendered answers remain selectable */
+input,
+textarea,
+[contenteditable="true"],
+.prose-nitro,
+.selectable {
+  user-select: text;
+  cursor: auto;
+}
+
+/* Below the desktop breakpoint iOS Safari zooms the page whenever a focused
+   field is under 16px, which strands the layout off-centre. Bumping the
+   rendered size only under `lg` leaves every desktop control untouched. */
+@media (max-width: 1023px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* Bottom-anchored mobile chrome must clear the home indicator / gesture bar. */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 h1,
@@ -94,15 +131,6 @@ button,
 input,
 .font-display {
   font-family: var(--font-display);
-}
-
-/* text inputs and editor content remain selectable */
-input,
-textarea,
-[contenteditable="true"],
-.selectable {
-  user-select: text;
-  cursor: auto;
 }
 
 /* Rendered markdown (chat answers). Gives block spacing/typography without a

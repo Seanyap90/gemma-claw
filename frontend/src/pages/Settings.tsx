@@ -21,7 +21,7 @@ import {
 import { createEngine } from "../lib/engine";
 import { EngineError } from "../lib/engine/types";
 import { ckoGetSources, CkoError } from "../lib/cko/client";
-import { clearCkoConfig, DEFAULT_CKO_BASE_URL, loadCkoConfig, saveCkoConfig } from "../lib/cko/config";
+import { clearCkoConfig, loadCkoOverride, saveCkoConfig } from "../lib/cko/config";
 import { backfillCkoNotes } from "../lib/cko/backfill";
 import { enrichCkoNotesWithFrames, resetCkoFrameEnrichment } from "../lib/cko/enrichFrames";
 import { exportMarkdown, downloadText } from "../lib/export";
@@ -60,7 +60,7 @@ export default function Settings() {
   const [msg, setMsg] = useState("");
   const provider = detectProvider(key.trim());
 
-  const [ckoBaseUrl, setCkoBaseUrl] = useState(DEFAULT_CKO_BASE_URL);
+  const [ckoBaseUrl, setCkoBaseUrl] = useState("");
   const [ckoApiKey, setCkoApiKey] = useState("");
   const [ckoStatus, setCkoStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [ckoMsg, setCkoMsg] = useState("");
@@ -77,7 +77,7 @@ export default function Settings() {
 
   useEffect(() => {
     loadApiKey().then(setKey);
-    const cko = loadCkoConfig();
+    const cko = loadCkoOverride();
     setCkoBaseUrl(cko.baseUrl);
     setCkoApiKey(cko.apiKey);
   }, []);
@@ -378,12 +378,14 @@ export default function Settings() {
   }
 
   return (
-    <div className="px-10 py-8">
+    <div className="px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
       <div className="flex items-center gap-3">
-        <SettingsIcon className="size-6 text-accent" />
-        <h1 className="text-4xl font-bold tracking-tight">Settings</h1>
+        <SettingsIcon className="size-6 shrink-0 text-accent" />
+        <h1 className="text-2xl font-bold tracking-tight sm:text-3xl lg:text-4xl">Settings</h1>
       </div>
-      <p className="mt-1 text-lg text-ink-faint">Manage your profile, engine, and preferences</p>
+      <p className="mt-1 text-base text-ink-faint lg:text-lg">
+        Manage your profile, engine, and preferences
+      </p>
 
       <div className="mt-8 grid gap-6 lg:grid-cols-[380px_1fr]">
         <div className="overflow-hidden rounded-card border border-edge bg-card shadow-soft">
@@ -416,11 +418,11 @@ export default function Settings() {
         </div>
 
         <div className="space-y-6">
-          <div className="rounded-card border border-edge bg-card p-6 shadow-soft">
-            <div className="flex items-start justify-between">
+          <div className="rounded-card border border-edge bg-card p-4 shadow-soft sm:p-6">
+            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
               <div>
                 <h2 className="flex items-center gap-2 font-display text-xl font-bold">
-                  <Cpu className="size-5 text-accent" />
+                  <Cpu className="size-5 shrink-0 text-accent" />
                   AI Engine
                 </h2>
                 <p className="mt-1 text-sm text-ink-faint">
@@ -428,7 +430,7 @@ export default function Settings() {
                   cloud-quality output. OpenRouter covers chat and notes; embeddings (search) need an OpenAI key or local mode, same as Anthropic.
                 </p>
               </div>
-              <div className="flex rounded-full border border-edge bg-panel p-1">
+              <div className="flex shrink-0 rounded-full border border-edge bg-panel p-1">
                 {(
                   [
                     ["local", "Local"],
@@ -466,7 +468,7 @@ export default function Settings() {
                     </span>
                   )}
                 </div>
-                <div className="mt-3 flex items-center gap-3">
+                <div className="mt-3 flex flex-wrap items-center gap-3">
                   <button
                     onClick={saveKey}
                     disabled={status === "saving"}
@@ -534,15 +536,17 @@ export default function Settings() {
             )}
           </div>
 
-          <div className="rounded-card border border-edge bg-card p-6 shadow-soft">
+          <div className="rounded-card border border-edge bg-card p-4 shadow-soft sm:p-6">
             <h2 className="flex items-center gap-2 font-display text-xl font-bold">
               <Database className="size-5 text-accent" />
               Knowledge source
             </h2>
             <p className="mt-1 text-sm text-ink-faint">
-              Connects video ingestion and notes to your media-worker instance. Until the
-              reverse proxy ships, this points at its dev debug port directly — the API key
-              is stored only in this browser, never bundled into the app.
+              Connects video ingestion and notes to your media-worker instance. Leave both
+              fields blank unless you're pointing at another machine: by default the app
+              reaches media-worker through this server, which adds the API key for you, so
+              it works from a phone or any other device with no setup. Anything you do enter
+              is stored only in this browser and never bundled into the app.
             </p>
             <div className="mt-4 space-y-3">
               <div>
@@ -550,7 +554,7 @@ export default function Settings() {
                 <input
                   value={ckoBaseUrl}
                   onChange={(e) => setCkoBaseUrl(e.target.value)}
-                  placeholder={DEFAULT_CKO_BASE_URL}
+                  placeholder="Default: this app's built-in connection"
                   className="mt-1.5 w-full rounded-xl border border-edge bg-panel px-3 py-2.5 text-sm outline-none placeholder:text-ink-faint focus:border-accent"
                 />
               </div>
@@ -565,7 +569,7 @@ export default function Settings() {
                 />
               </div>
             </div>
-            <div className="mt-3 flex items-center gap-3">
+            <div className="mt-3 flex flex-wrap items-center gap-3">
               <button
                 onClick={saveCko}
                 disabled={ckoStatus === "saving"}
@@ -582,7 +586,7 @@ export default function Settings() {
                 <button
                   onClick={() => {
                     clearCkoConfig();
-                    setCkoBaseUrl(DEFAULT_CKO_BASE_URL);
+                    setCkoBaseUrl("");
                     setCkoApiKey("");
                     setCkoStatus("idle");
                     setCkoMsg("");
@@ -605,7 +609,7 @@ export default function Settings() {
                 pipeline) has no note yet. This creates one, once, for each source that's missing
                 one; safe to run again later.
               </p>
-              <div className="mt-3 flex items-center gap-3">
+              <div className="mt-3 flex flex-wrap items-center gap-3">
                 <button
                   onClick={runBackfill}
                   disabled={backfillStatus === "running"}
@@ -630,7 +634,7 @@ export default function Settings() {
                 regeneration, just matching — and adds any it finds. Safe to run again;
                 already-enriched notes are skipped.
               </p>
-              <div className="mt-3 flex items-center gap-3">
+              <div className="mt-3 flex flex-wrap items-center gap-3">
                 <button
                   onClick={runEnrichFrames}
                   disabled={enrichStatus === "running"}
@@ -645,7 +649,7 @@ export default function Settings() {
               {enrichStatus === "error" && (
                 <p className="mt-2 text-xs font-semibold text-danger-ink">{enrichMsg}</p>
               )}
-              <div className="mt-3 flex items-center gap-3">
+              <div className="mt-3 flex flex-wrap items-center gap-3">
                 <button
                   onClick={runResetFrames}
                   disabled={resetStatus === "running"}
@@ -663,7 +667,7 @@ export default function Settings() {
             </div>
           </div>
 
-          <div className="rounded-card border border-edge bg-card p-6 shadow-soft">
+          <div className="rounded-card border border-edge bg-card p-4 shadow-soft sm:p-6">
             <h2 className="flex items-center gap-2 font-display text-xl font-bold">
               <Download className="size-5 text-accent" />
               Your data
@@ -748,7 +752,7 @@ export default function Settings() {
               this step is that the user can see — and reverse — where their
               library lives. Nothing here changes what the app reads from:
               IndexedDB stays authoritative until P3-3. */}
-          <div className="rounded-card border border-edge bg-card p-6 shadow-soft">
+          <div className="rounded-card border border-edge bg-card p-4 shadow-soft sm:p-6">
             <h2 className="flex items-center gap-2 font-display text-xl font-bold">
               <Database className="size-5 text-accent" />
               Library storage
@@ -830,7 +834,7 @@ function Field({
   copyable?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between rounded-xl border border-edge bg-panel px-4 py-3">
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-edge bg-panel px-4 py-3">
       <div className="min-w-0">
         <p className="text-xs font-semibold text-ink-faint">{label}</p>
         <p className="truncate text-sm font-semibold">{value}</p>

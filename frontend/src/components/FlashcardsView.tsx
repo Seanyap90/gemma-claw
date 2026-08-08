@@ -174,9 +174,11 @@ export default function FlashcardsView({ note }: { note: Note }) {
   }
 
   return (
-    <div className="px-16 py-12">
+    <div className="px-4 py-6 sm:px-8 lg:px-16 lg:py-12">
       <div className="text-center">
-        <h1 className="font-display text-4xl font-bold">Welcome to Flashcards</h1>
+        <h1 className="font-display text-2xl font-bold sm:text-3xl lg:text-4xl">
+          Welcome to Flashcards
+        </h1>
         <p className="mt-2 text-ink-faint">Study your notes with spaced repetition.</p>
       </div>
 
@@ -235,8 +237,8 @@ export default function FlashcardsView({ note }: { note: Note }) {
         </div>
       ) : (
         <div className="mx-auto mt-8 max-w-2xl">
-          <div className="flex items-center justify-between">
-            <div className="flex gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
               <Pill label="New" count={counts.new} className="text-ink-dim" />
               <Pill label="Learning" count={counts.learning} className="text-callout-ink" />
               <Pill label="Mastered" count={counts.mastered} className="text-green-600" />
@@ -269,12 +271,12 @@ export default function FlashcardsView({ note }: { note: Note }) {
                 </p>
                 <button
                   onClick={() => setFlipped((f) => !f)}
-                  className="flex min-h-64 w-full flex-col items-center justify-center gap-4 rounded-card border border-edge bg-card p-10 text-center shadow-soft transition hover:shadow-md"
+                  className="flex min-h-56 w-full flex-col items-center justify-center gap-4 rounded-card border border-edge bg-card p-6 text-center shadow-soft transition hover:shadow-md lg:min-h-64 lg:p-10"
                 >
                   <span className="text-xs font-semibold uppercase tracking-wide text-ink-faint">
                     {flipped ? "Answer" : "Question"}
                   </span>
-                  <p className="font-display text-xl font-semibold text-ink">
+                  <p className="font-display text-lg font-semibold break-words text-ink lg:text-xl">
                     {flipped ? current.back : current.front}
                   </p>
                   {!flipped && (
@@ -283,7 +285,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
                 </button>
 
                 {flipped && (
-                  <div className="mt-6 grid grid-cols-4 gap-3">
+                  <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
                     {RATINGS.map(({ rating, label, className }) => (
                       <button
                         key={rating}

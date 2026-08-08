@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate, useParams } from "react-router-dom";
 import {
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -12,9 +13,11 @@ import {
   MessageCircle,
   MoreVertical,
   Palette,
+  X,
 } from "lucide-react";
 import { toggleTheme } from "../lib/theme";
 import { useApp } from "../lib/app";
+import { useIsDesktop } from "../lib/useMediaQuery";
 import BlockEditor from "../components/BlockEditor";
 import Assistant from "../components/Assistant";
 import FlashcardsView from "../components/FlashcardsView";
@@ -70,9 +73,12 @@ export default function NoteView() {
     if (missing) navigate("/", { replace: true });
   }, [missing, navigate]);
 
+  /* Desktop keeps the UI-SPEC 64px icon rail on the left. Below `lg` that rail
+     becomes a top bar (back + theme) plus a labelled bottom tab bar, so the
+     three views stay one tap apart without stealing horizontal room. */
   return (
-    <div className="flex h-full bg-bg">
-      <aside className="flex w-16 shrink-0 flex-col items-center border-r border-edge bg-panel py-4">
+    <div className="flex h-full flex-col bg-bg lg:flex-row">
+      <aside className="hidden w-16 shrink-0 flex-col items-center border-r border-edge bg-panel py-4 lg:flex">
         <button
           onClick={() => navigate("/")}
           className="rounded-lg p-2 text-ink-dim hover:bg-card-hover hover:text-ink"
@@ -112,7 +118,29 @@ export default function NoteView() {
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 overflow-y-auto">
+      <header className="flex shrink-0 items-center gap-2 border-b border-edge bg-panel px-3 py-2.5 lg:hidden">
+        <button
+          onClick={() => navigate("/")}
+          className="rounded-lg p-2 text-ink-dim hover:bg-card-hover hover:text-ink"
+          aria-label="Back to dashboard"
+        >
+          <ArrowLeft className="size-5" />
+        </button>
+        {/* The editor renders its own editable title row, so showing it here
+            too would spend a second line of a phone screen on the same text. */}
+        <span className="min-w-0 flex-1 truncate font-display text-sm font-bold text-ink-dim">
+          {view === "editor" ? "" : (note?.title ?? "Loading…")}
+        </span>
+        <button
+          onClick={() => toggleTheme()}
+          className="rounded-lg p-2 text-ink-dim hover:bg-card-hover hover:text-ink"
+          aria-label="Toggle theme"
+        >
+          <Palette className="size-5" />
+        </button>
+      </header>
+
+      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {!note ? (
           <div className="flex h-full items-center justify-center gap-2.5 text-ink-faint">
             <Loader2 className="size-5 animate-spin text-accent" />
@@ -126,6 +154,23 @@ export default function NoteView() {
           <FlashcardsView note={note} />
         ) : null}
       </main>
+
+      <nav className="pb-safe flex shrink-0 border-t border-edge bg-panel lg:hidden">
+        {railViews.map(({ view: v, icon: Icon, label }) => (
+          <NavLink
+            key={v}
+            to={`/notes/${id}/${v}`}
+            className={({ isActive }) =>
+              `flex flex-1 flex-col items-center gap-1 py-2 text-[11px] font-semibold ${
+                isActive ? "text-accent" : "text-ink-dim"
+              }`
+            }
+          >
+            <Icon className="size-5" />
+            {label}
+          </NavLink>
+        ))}
+      </nav>
     </div>
   );
 }
@@ -138,9 +183,15 @@ function EditorView({
   onNote: (n: Note) => void;
 }) {
   const { repo } = useApp();
-  const [panelOpen, setPanelOpen] = useState(true);
+  const isDesktop = useIsDesktop();
+  /* The assistant is docked open beside the editor on desktop; on a phone it
+     is a full-screen sheet, so it starts closed and the header's "Assistant"
+     button summons it. Crossing the breakpoint re-applies that default. */
+  const [panelOpen, setPanelOpen] = useState(isDesktop);
   const [title, setTitle] = useState(note.title);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => setPanelOpen(isDesktop), [isDesktop]);
 
   function persist(patch: Partial<Note>) {
     const next = { ...note, ...patch, updatedAt: now() };
@@ -154,18 +205,18 @@ function EditorView({
   }
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex items-center justify-between px-6 py-4">
+        <div className="flex items-center gap-2 px-3 py-3 lg:px-6 lg:py-4">
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             onBlur={() => persist({ title: title.trim() || "Untitled Document" })}
-            className="min-w-0 flex-1 bg-transparent font-display text-xl font-bold outline-none"
+            className="min-w-0 flex-1 bg-transparent font-display text-lg font-bold outline-none lg:text-xl"
           />
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1 lg:gap-2">
             <button
-              className="rounded-lg p-2 text-ink-dim hover:bg-card-hover hover:text-ink"
+              className="hidden rounded-lg p-2 text-ink-dim hover:bg-card-hover hover:text-ink sm:block"
               aria-label="Version history"
             >
               <History className="size-4.5" />
@@ -174,7 +225,7 @@ function EditorView({
             {!panelOpen && (
               <button
                 onClick={() => setPanelOpen(true)}
-                className="rounded-xl bg-accent-soft px-4 py-1.5 font-display text-sm font-bold text-ink hover:opacity-90"
+                className="rounded-xl bg-accent-soft px-3 py-1.5 font-display text-sm font-bold whitespace-nowrap text-ink hover:opacity-90 lg:px-4"
               >
                 Assistant
               </button>
@@ -182,19 +233,19 @@ function EditorView({
           </div>
         </div>
         {isDegraded(note) && (
-          <div className="mx-6 mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-700">
+          <div className="mx-3 mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-700 lg:mx-6 lg:mb-4">
             Limited visual coverage for this source ({note.sourceMeta?.visualStatus}) — ingested
             anyway rather than silently treated as complete.
           </div>
         )}
-        <div className="mx-6 mb-6 flex-1 overflow-y-auto rounded-card border border-edge bg-card p-8 shadow-soft">
+        <div className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto rounded-card border border-edge bg-card p-4 shadow-soft lg:mx-6 lg:mb-6 lg:p-8">
           <BlockEditor key={note.id} blocks={note.blocks} onChange={onBlocks} />
         </div>
       </div>
 
       {panelOpen ? (
-        <div className="my-6 mr-6 flex w-[420px] shrink-0 flex-col rounded-card border border-edge bg-card shadow-soft">
-          <div className="flex items-center justify-between p-3">
+        <div className="fixed inset-0 z-40 flex flex-col bg-card lg:static lg:z-auto lg:my-6 lg:mr-6 lg:w-[420px] lg:shrink-0 lg:rounded-card lg:border lg:border-edge lg:shadow-soft">
+          <div className="flex items-center justify-between border-b border-edge p-3 lg:border-b-0">
             <span className="pl-1 font-display text-sm font-bold text-ink-dim">Assistant</span>
             <div className="flex items-center gap-2">
               <button
@@ -202,7 +253,8 @@ function EditorView({
                 className="rounded-xl bg-accent-soft p-2 text-ink hover:opacity-90"
                 aria-label="Collapse assistant"
               >
-                <ChevronRight className="size-4" />
+                <ChevronRight className="hidden size-4 lg:block" />
+                <X className="size-4 lg:hidden" />
               </button>
             </div>
           </div>
@@ -213,7 +265,7 @@ function EditorView({
       ) : (
         <button
           onClick={() => setPanelOpen(true)}
-          className="m-6 h-fit rounded-xl bg-accent-soft p-2 text-ink hover:opacity-90"
+          className="m-6 hidden h-fit rounded-xl bg-accent-soft p-2 text-ink hover:opacity-90 lg:block"
           aria-label="Open assistant"
         >
           <ChevronLeft className="size-4" />

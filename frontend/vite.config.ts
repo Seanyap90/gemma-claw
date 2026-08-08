@@ -1,10 +1,66 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv, type ProxyOptions } from "vite";
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { youtubeExtractPlugin } from "./vite.youtube-plugin";
 import { cliKeyBridgePlugin } from "./vite.cli-key-plugin";
 
+/* Same-origin path the app talks to instead of media-worker's port directly.
+ * Mirrors the /api/cko/* shape SPEC §2.1 gives the (still-deferred, P0-5)
+ * reverse proxy, so swapping this dev proxy for the real one needs no client
+ * change. */
+const CKO_PREFIX = "/cko";
+
+/* Why a proxy rather than direct browser -> :9000 calls:
+ *
+ * 1. CORS. media-worker only echoes Access-Control-Allow-Origin for origins
+ *    explicitly listed in MEDIA_WORKER_DEV_CORS_ORIGIN (server.py), and that
+ *    list has to name every origin the app is reached from -- localhost:5173
+ *    on the machine itself, http://<tailscale-ip>:5173 from a phone, and so
+ *    on. Proxied requests are same-origin, so no preflight happens at all.
+ * 2. Browser storage is origin-scoped, so an operator-entered base URL and
+ *    API key had to be re-entered on every device. Now neither is needed.
+ * 3. The key stays on this machine. It is attached here, server-side, and is
+ *    never sent to the browser or written to a phone's localStorage.
+ *
+ * Exposure note: under `--host` anyone who can reach the dev server can reach
+ * /cko/* and so borrows the key -- the same exposure the rest of the
+ * un-authenticated app already has under --host (see vite.cli-key-plugin.ts).
+ */
+function ckoProxy(mode: string): Record<string, ProxyOptions> {
+  /* The root .env is shared with docker-compose, so the key has one home.
+     Loaded with an empty prefix, which is safe *because this file runs in
+     Node*: only VITE_-prefixed vars reach the client bundle, and this one is
+     deliberately not that (see lib/cko/config.ts). */
+  const env = loadEnv(mode, fileURLToPath(new URL("..", import.meta.url)), "");
+  const target = env.MEDIA_WORKER_URL || "http://localhost:9000";
+  const apiKey = env.MEDIA_WORKER_API_KEY ?? "";
+
+  return {
+    [CKO_PREFIX]: {
+      target,
+      changeOrigin: true,
+      rewrite: (path) => path.slice(CKO_PREFIX.length) || "/",
+      configure: (proxy) => {
+        proxy.on("proxyReq", (proxyReq) => {
+          /* setHeader overwrites, so the blank placeholder the client sends
+             is replaced rather than appended to. Left alone when unset, so a
+             MEDIA_WORKER_REQUIRE_AUTH=0 deployment still works. */
+          if (apiKey) proxyReq.setHeader("X-API-Key", apiKey);
+        });
+      },
+    },
+  };
+}
+
 // https://vite.dev/config/
-export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss(), youtubeExtractPlugin(), cliKeyBridgePlugin()],
-}));
+export default defineConfig(async ({ mode }) => {
+  const proxy = ckoProxy(mode);
+  return {
+    plugins: [react(), tailwindcss(), youtubeExtractPlugin(), cliKeyBridgePlugin()],
+    // `npm start` serves the built app with `vite preview`, which needs the
+    // same proxy or frames break in exactly the way they did before it.
+    server: { proxy },
+    preview: { proxy },
+  };
+});

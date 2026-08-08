@@ -407,7 +407,13 @@ function FrameBlockView({
         objectUrl = u;
         setUrl(u);
       })
-      .catch(() => {
+      .catch((e) => {
+        // Console-only, not shown in the placeholder UI: distinguishes
+        // "server said no" (CkoError, with the base URL and status it tried)
+        // from a raw network/CORS failure, which the generic "Frame
+        // unavailable" text can't -- check here before re-diagnosing why a
+        // frame won't load.
+        console.error(`[frame] ${framePath}:`, e);
         if (alive) setFailed(true);
       });
     return () => {

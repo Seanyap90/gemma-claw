@@ -7,7 +7,7 @@
    whether that's accepted (MEDIA_WORKER_REQUIRE_AUTH=0, P2-5 follow-up) or
    401s, same as a wrong one would. */
 
-import { isCkoConfigured, loadCkoConfig } from "./config";
+import { loadCkoConfig } from "./config";
 
 export type CkoJobState = "queued" | "running" | "succeeded" | "failed" | "already_ingested";
 
@@ -83,13 +83,12 @@ export class CkoError extends Error {
    and artifacts.db's routes (lib/artifacts/client.ts) live on the same
    container behind the same P0-6 auth. Shared rather than re-implemented so
    the trust boundary has exactly one client-side expression. */
+/* No "unconfigured" gate: the default base URL is the same-origin /cko proxy,
+   which is always reachable and carries the key server-side, so there is no
+   setup step left to refuse on. An unreachable or 401ing server surfaces as
+   the errors below instead, which say what actually went wrong. */
 export async function ckoFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const { baseUrl, apiKey } = loadCkoConfig();
-  if (!isCkoConfigured()) {
-    throw new CkoError("No knowledge source configured yet. Add it in Settings.", {
-      unconfigured: true,
-    });
-  }
 
   let res: Response;
   try {

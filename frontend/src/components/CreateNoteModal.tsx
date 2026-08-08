@@ -51,11 +51,11 @@ export default function CreateNoteModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
       onClick={busy ? undefined : onClose}
     >
       <div
-        className="w-[560px] max-w-[90vw] rounded-modal bg-card p-8 shadow-modal"
+        className="max-h-[90dvh] w-[560px] max-w-full overflow-y-auto rounded-modal bg-card p-5 shadow-modal sm:p-8"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex justify-end">
