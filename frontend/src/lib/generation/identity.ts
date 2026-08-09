@@ -69,17 +69,13 @@ export function genHashFor(block: Pick<Block, "type" | "text">): string {
  *  note. `duplicateStableKeys` below makes that detectable, and a merge that
  *  cannot tell two candidates apart must retire rather than replace.
  *
- *  AND ONE COLLISION IS NOT OCCASIONAL BUT UNIVERSAL, verified against the
- *  shipped code and pinned in identity.test.ts: stableKeyFor gives a heading
- *  and the FIRST BLOCK BENEATH IT the same key, in every note that has a
- *  heading. It also derives a heading's own ordinal from the length of the
- *  previous section, so inserting a paragraph in section 1 renames section 2's
- *  heading key. Both are defects in P2-5's function, not in this one, and both
- *  already corrupt the P2-5 companion provenance map on a markdown round trip
- *  (AC-8) independently of regeneration. Left unfixed here deliberately:
- *  changing the format changes the keys in every bundle already exported, and
- *  P2-5's behaviour is a do-not-modify boundary. P3-5 cannot match blocks by
- *  key alone until this is resolved. */
+ *  P3-2b's FINDING (a heading colliding with the first block beneath it, and
+ *  a heading's own key drifting with the previous section's length) is fixed
+ *  in `stableKeyFor`/`headingKeyFor` (cko/blockProvenance.ts): a heading now
+ *  keys into its own `#H<n>` numberspace, counting only headings, which
+ *  neither collides with a content key nor shifts when content is
+ *  inserted/removed. `applyProvenance` still recognizes the pre-fix key as a
+ *  fallback, so a bundle exported before the fix still round-trips. */
 export function blockStableKeyFor(blocks: Block[], index: number): string {
   const b = blocks[index];
   if (

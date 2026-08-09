@@ -120,40 +120,31 @@ describe("duplicateStableKeys — the collision P3-5 must not assume away", () =
     expect(duplicateStableKeys(blocks)).toEqual([]);
   });
 
-  /* FINDING (P3-2b), recorded as a test because it is a defect in SHIPPED
-     code, not a hypothetical: cko/blockProvenance.ts's stableKeyFor gives a
-     heading and the first block beneath it the SAME key, in every note that
-     has a heading. headingPathFor(index) resolves a heading block to itself,
-     and its ordinal loop terminates immediately for both. So the collision is
-     systematic -- once per heading -- rather than occasional.
-
-     It is a live bug beyond P3-5: extractProvenance/applyProvenance use these
-     as map keys, and embedFramesAndProvenance's MATCHABLE_TYPES includes
-     heading1/2/3, so a heading that carries provenance and the block after it
-     silently overwrite each other on a markdown export/import round trip
-     (P2-5, AC-8).
-
-     Not fixed here. Changing the key format changes the companion-JSON keys
-     of every bundle already exported, which is a migration and a decision,
-     and P2-5's behaviour is a do-not-modify boundary (backlog Rule 2). These
-     tests pin the CURRENT behaviour so the fix is a visible diff. */
-  it("[FINDING] a heading collides with the first block under it, always", () => {
+  /* Regression test for the P3-2b FINDING, now fixed in
+     cko/blockProvenance.ts (see stableKeyFor/headingKeyFor there): a heading
+     used to resolve to itself via headingPathFor and its ordinal loop
+     terminated immediately, so a heading and the first block beneath it got
+     the SAME key -- systematically, on every note's first heading. Headings
+     now key into a separate `#H<n>` numberspace that a content key's plain-
+     digit ordinal can never match. */
+  it("a heading no longer collides with the first block under it", () => {
     const blocks = [
       block({ id: "h", type: "heading1", text: "Overview" }),
       block({ id: "a", text: "one" }),
       block({ id: "b", text: "two" }),
     ];
-    expect(blockStableKeyFor(blocks, 0)).toBe("Overview#0");
+    expect(blockStableKeyFor(blocks, 0)).toBe("Overview#H0");
     expect(blockStableKeyFor(blocks, 1)).toBe("Overview#0");
-    expect(duplicateStableKeys(blocks)).toEqual(["Overview#0"]);
+    expect(duplicateStableKeys(blocks)).toEqual([]);
   });
 
-  /* Second half of the same defect: a heading's ordinal counts backwards
-     until it hits the PREVIOUS heading, so it encodes how many blocks the
-     previous section had. Inserting one paragraph into section 1 therefore
-     renames section 2's heading key -- long-range instability in the one
-     function I-NC19 relies on for stability. */
-  it("[FINDING] a heading's own key depends on the previous section's length", () => {
+  /* Second half of the same FINDING, now fixed: a heading's ordinal used to
+     count backwards until the PREVIOUS heading, so it encoded how many
+     blocks the previous section had, and inserting one paragraph into
+     section 1 renamed section 2's heading key. The ordinal now counts only
+     headings before it, so it is unaffected by content insertions anywhere
+     before it. */
+  it("a heading's own key no longer depends on the previous section's length", () => {
     const withOne = [
       block({ id: "h1", type: "heading1", text: "Overview" }),
       block({ id: "a", text: "one" }),
@@ -165,8 +156,8 @@ describe("duplicateStableKeys — the collision P3-5 must not assume away", () =
       block({ id: "a2", text: "inserted" }),
       block({ id: "h2", type: "heading2", text: "Details" }),
     ];
-    expect(blockStableKeyFor(withOne, 2)).toBe("Details#1");
-    expect(blockStableKeyFor(withTwo, 3)).toBe("Details#2");
+    expect(blockStableKeyFor(withOne, 2)).toBe("Details#H1");
+    expect(blockStableKeyFor(withTwo, 3)).toBe("Details#H1");
   });
 
   it("detects two blocks quoting the same chunk verbatim", () => {

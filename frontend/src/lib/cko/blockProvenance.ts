@@ -34,12 +34,52 @@ function headingPathFor(blocks: Block[], index: number): string {
   return "";
 }
 
+/** Fix (P3-2b FINDING, identity.test.ts): the pre-fix key for a heading
+ *  block resolved `headingPathFor` against itself (a heading is its own
+ *  nearest preceding heading), giving it the SAME text as its first child
+ *  and an ordinal that terminated at 0 exactly when the section before it
+ *  was empty -- colliding with that child's `#0` key, most visibly on a
+ *  note's very first heading. The same ordinal also counted CONTENT blocks
+ *  in the previous section, so inserting a paragraph anywhere before a
+ *  heading renamed every heading after it.
+ *
+ *  Fixed by giving heading keys their own numberspace: `#H<n>` where `n` is
+ *  the heading's 0-based position among ALL headings before it. `H` never
+ *  appears in a content key's ordinal (always plain digits), so a heading
+ *  can never collide with a content block again -- and `n` counts headings,
+ *  never content, so inserting/removing paragraphs cannot shift it. */
+function headingKeyFor(blocks: Block[], index: number): string {
+  const heading = blocks[index].text.trim();
+  let ordinal = 0;
+  for (let i = 0; i < index; i++) {
+    if (HEADING_TYPES.has(blocks[i].type)) ordinal++;
+  }
+  return `${heading}#H${ordinal}`;
+}
+
 /** I-NC19's "else" branch: heading-path + ordinal (the Nth block since the
- *  nearest preceding heading, 0-based). Purely positional -- recomputes
- *  identically before and after a markdown round trip, as long as block
- *  order/count/heading text survive it (already true for every existing
- *  block type; do-not-modify boundary). */
+ *  nearest preceding heading, 0-based) for content blocks; `headingKeyFor`
+ *  for a heading block itself. Purely positional -- recomputes identically
+ *  before and after a markdown round trip, as long as block order/count/
+ *  heading text survive it (already true for every existing block type;
+ *  do-not-modify boundary). */
 export function stableKeyFor(blocks: Block[], index: number): string {
+  if (HEADING_TYPES.has(blocks[index].type)) return headingKeyFor(blocks, index);
+  const heading = headingPathFor(blocks, index);
+  let ordinal = 0;
+  for (let i = index - 1; i >= 0; i--) {
+    if (HEADING_TYPES.has(blocks[i].type)) break;
+    ordinal++;
+  }
+  return `${heading}#${ordinal}`;
+}
+
+/** Pre-fix key, kept ONLY so `applyProvenance` can still resolve a companion
+ *  JSON exported before this fix -- those files were written with the buggy
+ *  key, and changing the key format must not orphan them (backlog Rule 3:
+ *  additive, not a replacement). Never used by `extractProvenance`, which
+ *  always writes the fixed key going forward. */
+function legacyStableKeyFor(blocks: Block[], index: number): string {
   const heading = headingPathFor(blocks, index);
   let ordinal = 0;
   for (let i = index - 1; i >= 0; i--) {
@@ -70,12 +110,14 @@ export function extractProvenance(blocks: Block[]): ProvenanceMap {
 }
 
 /** Re-attaches a companion provenance map onto freshly-parsed blocks (fresh
- *  ids, per I-NC19) by recomputed positional key. A frame block's own
- *  framePath round-trips through its markdown image syntax directly and
- *  isn't touched here. */
+ *  ids, per I-NC19) by recomputed positional key. Falls back to the legacy
+ *  (pre-fix) key when the fixed key misses, so a bundle exported before this
+ *  fix still round-trips instead of silently losing provenance. A frame
+ *  block's own framePath round-trips through its markdown image syntax
+ *  directly and isn't touched here. */
 export function applyProvenance(blocks: Block[], map: ProvenanceMap): Block[] {
   return blocks.map((b, i) => {
-    const p = map[stableKeyFor(blocks, i)];
+    const p = map[stableKeyFor(blocks, i)] ?? map[legacyStableKeyFor(blocks, i)];
     return p ? { ...b, ...p } : b;
   });
 }

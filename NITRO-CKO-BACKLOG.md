@@ -621,7 +621,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P3-0 | **Substantially done already** (via P2-4/P2-5, undocumented until now); export-wiring gap closed 2026-08-06 | `genHash`/stored `stableKey` deferred to P4 (`artifacts.db`)/regeneration (I-NC9/I-NC10), same as P2-5 already deferred them |
 | P3-1 | **Done** — migration + rollback path built and exercised; acceptance test passed live (5 cards @ 6 reps, restored == original, key-sets identical); I-NC29 verified against a real 59-source reindex | Pulled a minimal slice of P3-2 forward (schema + the two directions only) because the acceptance test is unsatisfiable without a store. **No cutover: IndexedDB is still authoritative.** Q-4 remains Open and is not resolved by this |
 | P3-2 | **Done, found already satisfied by P3-1's slice** — schema (`folders`/`notes`/`blocks`/`cards`/`chat_turns` + I-NC6/`genHash`/`stableKey`/`sourceStamp` columns), export/import/stats routes, `/reindex_all` isolation, byte-identical + restore-into-empty acceptance test all re-verified live this session (12/12 Python, 7/7 frontend) | `capability_runs` correctly absent — §6.9 doesn't fix its columns and nothing produces a run until P5 exists |
-| P3-2b | **Done, 2026-08-09** — merge keys and stamps captured pre-cutover; five Rule 1 escalations resolved by the operator; `source_etag` byte-identical, verified live on the real 59-source corpus; live `artifacts.db` migrated. **FINDING: a verified defect in shipped P2-5 `stableKeyFor`** — a heading and the first block beneath it always collide, and a heading's ordinal encodes the previous section's length. Corrupts the P2-5 companion provenance map on a markdown round trip (AC-8) today, and blocks P3-5's key-based merge. Pinned by `[FINDING]` tests, not fixed (Rule 2: changing the format changes every exported bundle's keys) | Resequencing: these fields have no dependency on the HTTP store, so they land while IndexedDB is still authoritative |
+| P3-2b | **Done, 2026-08-09** — merge keys and stamps captured pre-cutover; five Rule 1 escalations resolved by the operator; `source_etag` byte-identical, verified live on the real 59-source corpus; live `artifacts.db` migrated. **FINDING fixed, 2026-08-09**: the verified defect in shipped P2-5 `stableKeyFor` (a heading and the first block beneath it always collided, and a heading's ordinal encoded the previous section's length) is resolved — headings now key into a separate `#H<n>` numberspace (`headingKeyFor` in `cko/blockProvenance.ts`) counting only headings, so they can neither collide with a content key nor drift when content is inserted/removed. `applyProvenance` falls back to the pre-fix key so bundles already exported still round-trip (Rule 3, additive). 297/297 frontend tests pass. | Resequencing: these fields have no dependency on the HTTP store, so they land while IndexedDB is still authoritative |
 | P3-3 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4) |
 
 ### Open spec questions
@@ -2003,11 +2003,22 @@ This is live today, independent of regeneration: `extractProvenance`/
 `applyProvenance` use these as map keys and `embedFramesAndProvenance`'s
 `MATCHABLE_TYPES` includes `heading1/2/3`, so a heading carrying provenance and
 the block after it **silently overwrite each other on a markdown export/import
-round trip** (P2-5, AC-8). **Not fixed here** — changing the format changes the
-companion-JSON keys of every bundle already exported, which is a migration and a
-decision, and P2-5's behaviour is a Rule 2 boundary. Pinned by two `[FINDING]`
-tests in `identity.test.ts` so the fix is a visible diff. **P3-5 cannot match
-blocks by key alone until this is resolved.**
+round trip** (P2-5, AC-8). Pinned by two `[FINDING]` tests in `identity.test.ts`
+so the fix would be a visible diff.
+
+**Fixed, 2026-08-09 (same day, follow-up).** A heading now keys through
+`headingKeyFor` (`cko/blockProvenance.ts`) into its own `#H<n>` numberspace,
+`n` counting only headings before it. Content keys' ordinals are always plain
+digits, so `#H<n>` can never collide with one, and `n` is unaffected by
+content insertions/removals, fixing (a) and (b) at once. The migration
+concern that deferred the fix is resolved additively rather than by a data
+migration: `stableKeyFor` (extraction, going forward) computes the fixed key;
+`applyProvenance` (re-attachment) tries the fixed key first and falls back to
+the pre-fix key (`legacyStableKeyFor`, kept verbatim) on a miss, so a
+companion JSON exported before this fix still round-trips unchanged — no
+Rule 2 violation, no bundle re-export required. The two `[FINDING]` tests now
+assert the fixed values instead of pinning the bug; 297/297 frontend tests
+pass. **P3-5 can now match blocks by key alone** (previously blocked).
 
 **Implementation.** `generation/sha256.ts` (sync FIPS 180-4) and
 `generation/identity.ts` (capture only — nothing here classifies, merges or
