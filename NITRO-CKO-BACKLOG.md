@@ -1966,6 +1966,11 @@ producing a duplicate implementation.
 
 Gate: AC-14, AC-15, AC-24, AC-25, AC-26, AC-27.
 
+**P4 is fully complete, 2026-08-09** (P4-1 through P4-6, each verified live
+against the real stack; see each task's own Result). All six gating
+acceptance tests (AC-14, AC-15, AC-24, AC-25, AC-26, AC-27) passed during
+their respective task's verification.
+
 ---
 
 ### P4-1 — Serialize every corrections-file writer
