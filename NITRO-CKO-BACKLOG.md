@@ -623,7 +623,9 @@ video, so it is a change to the video read path, not an isolated addition.
 | P3-2 | **Done, found already satisfied by P3-1's slice** — schema (`folders`/`notes`/`blocks`/`cards`/`chat_turns` + I-NC6/`genHash`/`stableKey`/`sourceStamp` columns), export/import/stats routes, `/reindex_all` isolation, byte-identical + restore-into-empty acceptance test all re-verified live this session (12/12 Python, 7/7 frontend) | `capability_runs` correctly absent — §6.9 doesn't fix its columns and nothing produces a run until P5 exists |
 | P3-2b | **Done, 2026-08-09** — merge keys and stamps captured pre-cutover; five Rule 1 escalations resolved by the operator; `source_etag` byte-identical, verified live on the real 59-source corpus; live `artifacts.db` migrated. **FINDING fixed, 2026-08-09**: the verified defect in shipped P2-5 `stableKeyFor` (a heading and the first block beneath it always collided, and a heading's ordinal encoded the previous section's length) is resolved — headings now key into a separate `#H<n>` numberspace (`headingKeyFor` in `cko/blockProvenance.ts`) counting only headings, so they can neither collide with a content key nor drift when content is inserted/removed. `applyProvenance` falls back to the pre-fix key so bundles already exported still round-trip (Rule 3, additive). 297/297 frontend tests pass. | Resequencing: these fields have no dependency on the HTTP store, so they land while IndexedDB is still authoritative |
 | P3-5 (merge logic only) | **Done, 2026-08-09** — `generation/regenerate.ts`: `classifyBlock` (I-NC18 three-way split), `regenerationNeedsConfirmation` (AC-11), `mergeBlocks` (I-NC10/I-NC18/I-NC19, AC-17/AC-18), `mergeCards` (I-NC9, AC-10, retirement not deletion). 15 new tests plus full suite (312/312 frontend) | Resequenced ahead of P3-3, same rationale as P3-2b: pure functions over `Block[]`/`Flashcard[]`, no HTTP-store dependency. **Not done**: the `MW/server.py` route and UI wiring that actually calls these during a live regeneration — that half needs P3-3's store and stays blocked on it |
-| P3-3, P3-4, rest of P3-5, P6 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4) |
+| P6-1 | **Done, 2026-08-10** — `frontend/docs/chat-ws-contract.md`, verified against the live goclaw container (real round trip, not just read off the source) | None — P6-1 only depends on P0-3, already done |
+| **FINDING: P6 has a circular dependency as written.** P3-3 requires Q-4 resolved; Q-4 requires P6-4; P6-4 requires P6-2; **P6-2's own Dependencies line lists P3-3.** None of these four can go first as spec'd. | **Open, 2026-08-10** | Resolution path (not yet built): ship P6-2 with turns held client-side (IndexedDB/in-memory) rather than through the not-yet-existing P3-3 store — enough for P6-4/Q-4 — and defer "chat turns as durable server-owned artifacts" until after P3-3 lands for real, same resequencing pattern as P3-2b/P3-5 |
+| P3-3, P3-4, rest of P3-5, P6-2 (full/durable), P6-3, P6-4, P7 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4). P6-2/P6-3/P6-4 additionally blocked by the circular-dependency finding above until its resolution is built |
 
 ### Open spec questions
 
@@ -2955,7 +2957,31 @@ it the program has no comparative measure of generated quality.
 | **Acceptance test** | A minimal client written only from the document completes one round trip. |
 | **Spec refs** | §6.11 |
 
----
+**Result — DONE, 2026-08-10.** `frontend/docs/chat-ws-contract.md`, read
+straight from `goclaw/vendor/goclaw/internal/gateway/websocket.go` and
+`server.go` against this repo's live `goclaw.json5` (single agent
+`"default"`, no auth token configured) — not from the SPEC's description or
+memory of similar protocols. Covers: `GET /ws` connect (origin allowlist, no
+bearer auth in this deployment, 1 MiB frame cap, 30 msg/s rate limit),
+the JSON-RPC 2.0 envelope and error codes, `chat.send`'s STREAMED response
+(`text_delta`/`tool_call_start`/`tool_result`/one terminal
+`done`|`error`|`aborted`, all sharing the request's `id`), `chat.abort`,
+the five `session.*` methods and their **per-connection** (not per-user)
+identity semantics, `agent.status`, and reconnect behavior (none at the WS
+layer — no resume token, an in-flight run's tail is lost to a disconnected
+client even though the server persisted it).
+
+**Verified live, not just read off the source**: a Node script written using
+nothing but the document — `session.new` → `chat.send` → wait for `done` —
+completed a real round trip against the running `goclaw` container
+(`ws_p6-1-check`, deleted via `session.clear` after). A first attempt against
+the shared `"ws_default"` session hit a real, useful finding along the way:
+it returned a genuine terminal `error` event (`"...exceeds the available
+context size (32768 tokens)..."`) rather than hanging or a malformed
+response — confirming the terminal-event contract even off the happy path,
+and confirming `chat.send`'s three-way session resolution (explicit key →
+per-connection default → `"ws_default"`) by showing `ws_default` had
+accumulated enough history to overflow first.
 
 ### P6-2 — Chat route in the product surface
 
