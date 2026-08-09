@@ -622,7 +622,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P3-1 | **Done** — migration + rollback path built and exercised; acceptance test passed live (5 cards @ 6 reps, restored == original, key-sets identical); I-NC29 verified against a real 59-source reindex | Pulled a minimal slice of P3-2 forward (schema + the two directions only) because the acceptance test is unsatisfiable without a store. **No cutover: IndexedDB is still authoritative.** Q-4 remains Open and is not resolved by this |
 | P3-2 | **Done, found already satisfied by P3-1's slice** — schema (`folders`/`notes`/`blocks`/`cards`/`chat_turns` + I-NC6/`genHash`/`stableKey`/`sourceStamp` columns), export/import/stats routes, `/reindex_all` isolation, byte-identical + restore-into-empty acceptance test all re-verified live this session (12/12 Python, 7/7 frontend) | `capability_runs` correctly absent — §6.9 doesn't fix its columns and nothing produces a run until P5 exists |
 | P3-2b | **Done, 2026-08-09** — merge keys and stamps captured pre-cutover; five Rule 1 escalations resolved by the operator; `source_etag` byte-identical, verified live on the real 59-source corpus; live `artifacts.db` migrated. **FINDING fixed, 2026-08-09**: the verified defect in shipped P2-5 `stableKeyFor` (a heading and the first block beneath it always collided, and a heading's ordinal encoded the previous section's length) is resolved — headings now key into a separate `#H<n>` numberspace (`headingKeyFor` in `cko/blockProvenance.ts`) counting only headings, so they can neither collide with a content key nor drift when content is inserted/removed. `applyProvenance` falls back to the pre-fix key so bundles already exported still round-trip (Rule 3, additive). 297/297 frontend tests pass. | Resequencing: these fields have no dependency on the HTTP store, so they land while IndexedDB is still authoritative |
-| P3-3 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4) |
+| P3-5 (merge logic only) | **Done, 2026-08-09** — `generation/regenerate.ts`: `classifyBlock` (I-NC18 three-way split), `regenerationNeedsConfirmation` (AC-11), `mergeBlocks` (I-NC10/I-NC18/I-NC19, AC-17/AC-18), `mergeCards` (I-NC9, AC-10, retirement not deletion). 15 new tests plus full suite (312/312 frontend) | Resequenced ahead of P3-3, same rationale as P3-2b: pure functions over `Block[]`/`Flashcard[]`, no HTTP-store dependency. **Not done**: the `MW/server.py` route and UI wiring that actually calls these during a live regeneration — that half needs P3-3's store and stays blocked on it |
+| P3-3, P3-4, rest of P3-5, P6 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4) |
 
 ### Open spec questions
 
@@ -2124,6 +2125,43 @@ changes survive the next recreate.**
 | **Do-not-modify** | Scheduling fields — regeneration reads them and never writes them. Todo state. Any block with no `genHash`, under any confirmation path. The FSRS algorithm. |
 | **Acceptance test** | AC-10: a card reviewed 5× retains its scheduling state through regeneration. AC-17: editing one block then regenerating preserves that block and replaces the others, verified per block. AC-18: a hand-written block survives with no prompt. AC-11: a note with user edits is never overwritten without confirmation. |
 | **Spec refs** | I-NC9, I-NC10, I-NC18, I-NC19, AC-10, AC-11, AC-17, AC-18 |
+
+**Result — merge logic done, 2026-08-09; server route not started.** Split the
+same way P3-1/P3-2b split off P3-3's dependency: the classify/merge/retire
+logic is a pure function over `Block[]`/`Flashcard[]`, needs nothing from the
+HTTP store, and can be built and tested now; the `MW/server.py` route that
+fetches fresh content and actually calls it during a live regeneration needs
+P3-3's store and stays blocked behind Q-4 with it.
+
+**`generation/regenerate.ts`.** `classifyBlock` re-hashes a block's current
+`type`/`text` with `genHashFor` (identity.ts) and compares to its stored
+`genHash`: absent → `user-authored` (I-NC18); equal → `generated-untouched`;
+unequal → `generated-then-edited`. `regenerationNeedsConfirmation` (AC-11)
+fires only on `generated-then-edited` blocks — a purely hand-written block
+never needs a prompt on its own account (AC-18), since `mergeBlocks` protects
+it unconditionally regardless of confirmation.
+
+`mergeBlocks` matches old and new blocks by `blockStableKeyFor` (I-NC19).
+`generated-untouched` matches are replaced by the new block; `generated-then-
+edited`/`user-authored` matches are kept exactly as the user has them, never
+replaced, moved or dropped (I-NC10/I-NC18) — including when a match is
+ambiguous (`duplicateStableKeys` flags the key), which is treated as no match
+rather than a guess, same principle identity.ts already documented for cards.
+A protected old block with no home in the new set is appended at the end,
+in original relative order: I-NC18 requires it survive, not that a full
+regeneration know where to put it.
+
+`mergeCards` matches by `cardStableKeys` (I-NC9's provenance-triple key,
+already built in P3-2b). A matched card takes content fields from the new
+card and `id`/every scheduling field (`due`, `stability`, `difficulty`,
+`reps`, `lapses`, `lastReview`, `state`) from the old one — AC-10. An
+unmatched old card, including one whose triple never resolved (no
+`stableKey`), is retired (`retiredAt` set) rather than deleted; re-matching
+un-retires it.
+
+**Verified with 15 new tests**, each named after the acceptance test or
+defect it exercises (AC-10, AC-11, AC-17, AC-18, the ambiguous-key case) —
+full suite 312/312 frontend, `tsc --noEmit` clean.
 
 ---
 
