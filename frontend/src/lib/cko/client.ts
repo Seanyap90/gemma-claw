@@ -8,6 +8,7 @@
    401s, same as a wrong one would. */
 
 import { loadCkoConfig } from "./config";
+import { uuid } from "../ids";
 
 export type CkoJobState = "queued" | "running" | "succeeded" | "failed" | "already_ingested";
 
@@ -162,6 +163,56 @@ export async function ckoDigest(sourceId: string): Promise<CkoDigest> {
     body: JSON.stringify({ source_id: sourceId }),
   });
   return res.json() as Promise<CkoDigest>;
+}
+
+/* P4-6 (I-NC14, I-NC15, AC-14/AC-15): one tag per browser tab load, not per
+   correction -- "a session version" (I-NC14), the same role a run version
+   plays for the oracle pipeline (server.py's _write_correction_record docstring:
+   "an external oracle pass tags every record it writes with the same version
+   string"). `author` is a fixed "user:app" -- there is no multi-user identity
+   in this app (single operator, per SPEC's own "single user on Tailscale is a
+   deployment fact" framing) -- distinct only in that it starts with "user:",
+   which is the one thing P4-2's server-side enforcement (author.startswith
+   ("user:")) actually checks. Regenerated on reload, which is fine: a
+   "session" ending on reload is the correct granularity here. */
+const CORRECTION_AUTHOR = "user:app";
+const CORRECTION_SESSION_VERSION = `user-session-${uuid()}`;
+
+export interface CkoCorrectResult {
+  status: string;
+  chunk_index: number | null;
+  correction_status?: string;
+  answer: string;
+}
+
+/* Submits a write-back correction (P4-6). Never called for `verbatim: false`
+   content -- that gate lives in the caller (BlockEditor.tsx), per I-NC15's
+   "the user is not asked, and nothing is written": this function issuing no
+   request is what AC-14 asserts at the network layer, so the gate has to be
+   before the call, not inside it. author/version are fixed here, not
+   parameters -- every write-back from this app's note editor is the same
+   "who" (I-NC14: user-initiated, attributed as `user:*`), so there is
+   nothing for a caller to legitimately vary. */
+export async function ckoCorrect(
+  sourceId: string,
+  contentType: string,
+  originalText: string,
+  correctedText: string,
+  reason: string,
+): Promise<CkoCorrectResult> {
+  const res = await ckoFetch("/correct", {
+    method: "POST",
+    body: JSON.stringify({
+      source_id: sourceId,
+      content_type: contentType,
+      original_text: originalText,
+      corrected_text: correctedText,
+      reason,
+      author: CORRECTION_AUTHOR,
+      version: CORRECTION_SESSION_VERSION,
+    }),
+  });
+  return res.json() as Promise<CkoCorrectResult>;
 }
 
 /* Authenticated frame fetch (P2-5): an <img src> can't carry X-API-Key, so

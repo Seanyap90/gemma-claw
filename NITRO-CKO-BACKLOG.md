@@ -2288,6 +2288,58 @@ rebuilt, restarted container.
 | **Acceptance test** | AC-14: editing synthesized prose offers no affordance and issues no request — asserted at the network layer. AC-15: editing a `verbatim: true` artifact and accepting produces a `proposed` record with a `user:` author, and the original chunk is unmodified. |
 | **Spec refs** | I-NC14, I-NC15, AC-14, AC-15 |
 
+**Result — DONE, 2026-08-09.** Two wire details weren't fixed by the SPEC
+and were chosen rather than found, same posture as P4-5's field-name calls —
+recorded, not escalated separately, since both are single-consumer and
+reversible: **`author: "user:app"`** (fixed, not per-user — this app has no
+multi-user identity, matching SPEC's own "single user on Tailscale is a
+deployment fact" framing; the only thing server-side enforcement actually
+checks is the `user:` prefix) and **the fixed `reason` string** `"user edit
+via note editor"` (no separate reason-capturing UI step — I-NC14 doesn't ask
+for one, and `/correct` already requires *some* non-empty reason for every
+caller).
+
+**Where the gate actually lives.** `Row`'s `handleBlur` (`BlockEditor.tsx`)
+checks `block.verbatim === true && sourceId && contentType && chunkIndex !==
+undefined` (not a truthy check on `chunkIndex` — `0` is a real chunk index)
+*before* setting any state that could lead to a request — this is what makes
+AC-14 true structurally, not by convention: for `verbatim: false` (or a
+plain hand-written block with no CKO provenance at all), the confirmation
+component is never mounted, so nothing exists to click and nothing calls
+`ckoCorrect`. The prompt itself (`CorrectionPrompt`) is confirmation-gated
+(I-NC14: "never automatic") — the request fires on **Propose**, never on
+blur alone, and a snapshot of the block's pre-edit text (`editStartText`
+ref, captured when `editing` transitions to `true`) is what lets blur tell
+"the user actually changed this" from "clicked in and back out," so an
+unchanged verbatim block never offers the prompt either.
+
+**`ckoCorrect` (new, `cko/client.ts`)** posts to `/correct` with a fixed
+`author`/session-scoped `version` (one `crypto`-random tag per tab load,
+"a session version" per I-NC14) — both baked in, not parameters, since
+every write-back from this UI is the same "who." Reuses `ckoFetch`
+unmodified — same proxy, same auth, same error shaping already proven live
+across every P4 task this session.
+
+**Verified three ways.** (1) **Unit, network-layer asserted** (new
+`BlockEditor.test.tsx`, 5/5 pass, `ckoCorrect` mocked): AC-14 literally, for
+both `verbatim: false` and no-provenance-at-all blocks — no affordance
+renders, `ckoCorrect` is never called; an unchanged verbatim block also
+offers nothing; AC-15's positive path — Propose calls `ckoCorrect` with the
+pre-edit text as `original_text` and the new text as `corrected_text`, no
+call happens before the click (confirmation is real, not decorative), and
+the success message renders after; Dismiss issues no request. (2) **Live,
+real browser, real stack** — a synthetic isolated source
+(`test-p46-live`), a note seeded directly into IndexedDB with one
+`verbatim: true` block, loaded in the real running app: edited the block,
+the Propose banner appeared, clicking it produced a real `200` `POST
+/correct` through the dev proxy, zero console errors. (3) **Server-side,
+independent of the UI's own success message** — `GET /correct/test-p46-live`
+showed the real written record: `status: "proposed"`, `author: "user:app"`,
+`original_text`/`corrected_text` exactly as edited — and the chunk's stored
+text was re-read directly from `chunks` and confirmed byte-unchanged
+(I-CKO8). Cleaned up after (synthetic chunk + corrections file removed;
+nothing committed). 251/251 frontend tests pass (was 246), typecheck clean.
+
 ---
 
 ## P5 — Capability layer

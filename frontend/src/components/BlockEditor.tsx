@@ -16,7 +16,7 @@ import {
 import { renderMath, renderRichInline } from "../lib/markdown";
 import { uuid } from "../lib/ids";
 import type { Block, BlockType } from "../lib/types";
-import { ckoFrameObjectUrl } from "../lib/cko/client";
+import { ckoCorrect, ckoFrameObjectUrl } from "../lib/cko/client";
 
 /* Custom block editor: click a block to edit its Markdown source; blur to render.
    Typing "/" at the start of a block opens the slash command menu — Turbo's
@@ -193,6 +193,68 @@ function Row({
     }
   }, [focus, clearFocus]);
 
+  // P4-6 (I-NC14, I-NC15, AC-14/AC-15): snapshot the block's text the moment
+  // editing starts, so a blur can tell "the user changed this" from "the
+  // user clicked in and out without editing" -- only the former is ever
+  // correction-worthy. Only meaningful for verbatim:true, CKO-backed blocks;
+  // captured unconditionally (cheap) so the eligibility check at blur time
+  // has real data regardless of type.
+  const editStartText = useRef(block.text);
+  useEffect(() => {
+    if (editing) editStartText.current = block.text;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+
+  const [correction, setCorrection] = useState<{ original: string; corrected: string } | null>(
+    null,
+  );
+  const [correctionState, setCorrectionState] = useState<
+    "idle" | "submitting" | "done" | "error"
+  >("idle");
+  const [correctionError, setCorrectionError] = useState<string | null>(null);
+
+  function handleBlur() {
+    // I-NC15: no affordance, no request, for anything but a verbatim:true
+    // CKO-backed block -- checked here, before any state that could lead to
+    // a request is even set, which is what makes AC-14's "issues no
+    // correction request" true structurally rather than by UI discipline.
+    const eligible =
+      block.verbatim === true &&
+      !!block.sourceId &&
+      !!block.contentType &&
+      block.chunkIndex !== undefined;
+    const changed = block.text.trim() !== editStartText.current.trim();
+    if (eligible && changed && block.text.trim() !== "") {
+      setCorrection({ original: editStartText.current, corrected: block.text });
+      setCorrectionState("idle");
+      setCorrectionError(null);
+    }
+    onBlur();
+  }
+
+  async function submitCorrection() {
+    if (!correction || !block.sourceId || !block.contentType) return;
+    setCorrectionState("submitting");
+    try {
+      const res = await ckoCorrect(
+        block.sourceId,
+        block.contentType,
+        correction.original,
+        correction.corrected,
+        "user edit via note editor",
+      );
+      if (res.status === "ok") {
+        setCorrectionState("done");
+      } else {
+        setCorrectionState("error");
+        setCorrectionError(res.answer || res.status);
+      }
+    } catch (e) {
+      setCorrectionState("error");
+      setCorrectionError(e instanceof Error ? e.message : "request failed");
+    }
+  }
+
   const filtered = useMemo(
     () =>
       slashQuery === null
@@ -225,7 +287,7 @@ function Row({
             e.target.style.height = "auto";
             e.target.style.height = `${e.target.scrollHeight}px`;
           }}
-          onBlur={onBlur}
+          onBlur={handleBlur}
           onKeyDown={(e) => {
             if (slashQuery !== null && filtered.length && e.key === "Enter") {
               e.preventDefault();
@@ -281,6 +343,7 @@ function Row({
 
   const clickToEdit = { onClick: onEdit, className: "cursor-text" };
 
+  const readView = (() => {
   switch (block.type) {
     case "heading1":
       return <h1 {...clickToEdit} className="cursor-text pt-4 pb-1 font-display text-3xl font-bold tracking-tight">{inner}</h1>;
@@ -375,6 +438,78 @@ function Row({
     default:
       return <p {...clickToEdit} className="cursor-text">{inner}</p>;
   }
+  })();
+
+  return (
+    <>
+      {readView}
+      {correction && (
+        <CorrectionPrompt
+          state={correctionState}
+          error={correctionError}
+          onPropose={submitCorrection}
+          onDismiss={() => setCorrection(null)}
+        />
+      )}
+    </>
+  );
+}
+
+/* P4-6 (I-NC14, I-NC15, AC-14/AC-15): the write-back affordance itself.
+ * Rendered ONLY when Row already decided the edit was to a verbatim:true,
+ * CKO-backed block AND the text actually changed -- never for anything
+ * else, which is what makes AC-14 ("no affordance ... no request") true
+ * for verbatim:false content: this component is simply never mounted for
+ * it, not hidden or disabled. Confirmation-gated (I-NC14: "never
+ * automatic") -- the request fires on Propose, never on blur alone. */
+function CorrectionPrompt({
+  state,
+  error,
+  onPropose,
+  onDismiss,
+}: {
+  state: "idle" | "submitting" | "done" | "error";
+  error: string | null;
+  onPropose: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div className="my-1 flex items-center gap-2 rounded-lg border border-edge bg-panel px-3 py-2 text-xs">
+      {state === "done" ? (
+        <span className="text-ink-dim">Correction proposed for review.</span>
+      ) : state === "error" ? (
+        <>
+          <span className="text-danger-ink">Couldn't propose correction: {error}</span>
+          <button
+            onClick={onDismiss}
+            className="ml-auto rounded-md px-2 py-1 text-ink-faint hover:bg-card-hover hover:text-ink"
+          >
+            Dismiss
+          </button>
+        </>
+      ) : (
+        <>
+          <span className="text-ink-dim">
+            This text is quoted from the source. Propose your edit as a correction?
+          </span>
+          <button
+            onClick={onPropose}
+            disabled={state === "submitting"}
+            className="ml-auto shrink-0 rounded-md bg-accent px-2.5 py-1 font-semibold text-white hover:bg-accent-hover disabled:opacity-60"
+          >
+            {state === "submitting" ? "Proposing…" : "Propose"}
+          </button>
+          <button
+            onClick={onDismiss}
+            disabled={state === "submitting"}
+            className="shrink-0 rounded-md px-2 py-1 text-ink-faint hover:bg-card-hover hover:text-ink"
+          >
+            Dismiss
+          </button>
+        </>
+      )}
+    </div>
+  );
 }
 
 /* P2-5: fetches a CKO frame image through the authenticated /frames route
