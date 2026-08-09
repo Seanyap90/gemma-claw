@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS notes (
   updated_at INTEGER NOT NULL,
   last_opened_at INTEGER NOT NULL,
   source_stamp TEXT,
+  source_stamp_parts TEXT,
   raw_json TEXT NOT NULL
 );
 
@@ -119,6 +120,7 @@ CREATE TABLE IF NOT EXISTS cards (
   frame_path TEXT,
   verbatim INTEGER,
   stable_key TEXT,
+  retired_at INTEGER,
   raw_json TEXT NOT NULL
 );
 
@@ -169,11 +171,40 @@ def connect():
     return conn
 
 
+# P3-2b: columns added to tables that already exist in the wild. CREATE TABLE
+# IF NOT EXISTS is a no-op against a live artifacts.db, so a column added to
+# SCHEMA above reaches a fresh install and NEVER reaches the one database that
+# actually holds the operator's library. Every entry here must therefore also
+# be present in SCHEMA -- SCHEMA builds new databases, this upgrades old ones,
+# and the round-trip test asserts the two agree.
+ADDED_COLUMNS = (
+    ("notes", "source_stamp_parts", "TEXT"),
+    ("cards", "retired_at", "INTEGER"),
+)
+
+
+def _migrate(conn):
+    """Add any column in ADDED_COLUMNS that this database does not have yet.
+
+    Additive only, by construction: SQLite's ALTER TABLE ADD COLUMN cannot
+    rewrite or drop existing data, and every added column is nullable with no
+    default, so an existing row reads back exactly as before with the new field
+    NULL. NULL is the correct starting value for both -- an unstamped note and
+    a card that was never retired -- and matches how absence is already handled
+    everywhere else here (I-NC18: absence is a state, never fabricated).
+    """
+    for table, column, decl in ADDED_COLUMNS:
+        existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
 def init_db():
-    """Idempotent (IF NOT EXISTS throughout); safe on every boot."""
+    """Idempotent (IF NOT EXISTS throughout, plus _migrate); safe on every boot."""
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()
@@ -193,6 +224,15 @@ def _i(value):
     """SQLite integer <- optional int. `chunk_index: 0` is a real chunk, so
     this must not use truthiness either."""
     return None if value is None else int(value)
+
+
+def _j(value):
+    """SQLite TEXT <- optional JSON-serializable value (P3-2b).
+
+    None stays NULL rather than becoming the string "null", so "this note was
+    never stamped" and "this note was stamped with nothing" stay distinguishable
+    -- the same absent/falsy split _b and _i exist to protect."""
+    return None if value is None else json.dumps(value)
 
 
 def import_snapshot(snapshot):
@@ -240,8 +280,9 @@ def import_snapshot(snapshot):
                 conn.execute(
                     """INSERT INTO notes
                        (id, title, source_kind, source_id, folder_id,
-                        created_at, updated_at, last_opened_at, source_stamp, raw_json)
-                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                        created_at, updated_at, last_opened_at, source_stamp,
+                        source_stamp_parts, raw_json)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         n["id"],
                         n.get("title", ""),
@@ -252,6 +293,15 @@ def import_snapshot(snapshot):
                         _i(n.get("updatedAt")) or 0,
                         _i(n.get("lastOpenedAt")) or 0,
                         n.get("sourceStamp"),
+                        # P3-2b: stored as JSON text rather than four more
+                        # columns. The parts are read as a unit (compare stamp
+                        # to current, classify which member moved) and never
+                        # queried individually, so columns would buy nothing
+                        # and would have to be migrated again if I-NC20's
+                        # inputs change -- which they already did once, under
+                        # F-18. NULL, not "{}", when absent: an unstamped note
+                        # is a real state (every note generated before P3-2b).
+                        _j(n.get("sourceStampParts")),
                         json.dumps(note_only),
                     ),
                 )
@@ -284,8 +334,8 @@ def import_snapshot(snapshot):
                     """INSERT INTO cards
                        (id, note_id, due, stability, difficulty, reps, lapses,
                         last_review, state, source_id, content_type, chunk_index,
-                        frame_path, verbatim, stable_key, raw_json)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        frame_path, verbatim, stable_key, retired_at, raw_json)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         c["id"],
                         c.get("noteId", ""),
@@ -302,6 +352,13 @@ def import_snapshot(snapshot):
                         c.get("framePath"),
                         _b(c.get("verbatim")),
                         c.get("stableKey"),
+                        # P3-2b (I-NC9): retirement is its own nullable column,
+                        # NOT a fifth value in `state`. `state` is the FSRS
+                        # enum and P3-5's do-not-modify list names the FSRS
+                        # algorithm; overloading it would both reach into that
+                        # boundary and destroy the scheduling state a retired
+                        # card has to keep in order to be un-retired.
+                        _i(c.get("retiredAt")),
                         json.dumps(c),
                     ),
                 )

@@ -1193,7 +1193,18 @@ attempts, chat turns, folders and capability run records. Requirements:
   the user-authored signal and must be preserved as absent.
 - **Scheduling fields are never written by regeneration** (I-NC9).
 - **`sourceStamp`** is stored per generated artifact and is the ETag captured at
-  generation (I-NC20).
+  generation (I-NC20). **[AMENDED — P3-2b.]** A companion `sourceStampParts`
+  is stored alongside it, holding the four inputs the ETag hashes (manifest,
+  corrections and sidecar content digests, plus the projection generation
+  counter). `sourceStamp` itself is unchanged and is still exactly the ETag.
+  *Why:* the hash answers "did anything change" and cannot answer "what
+  changed". `/reindex_all` bumps the generation counter for every source, so on
+  the ETag alone the documented CKO recovery procedure marks the entire library
+  stale and invites a full regeneration — 88-267 s of model time per note — for
+  a change that moved no manifest, correction or sidecar byte. With the parts, a
+  generation-only delta is identifiable as "frames may have moved" and is
+  answered by re-running frame enrichment. Absence of both fields means
+  *unknown*, never *stale*.
 - Never touched by `/reindex_all`; own export/restore (§7.3).
 
 ### 6.7 `visual_status` — fixed thresholds

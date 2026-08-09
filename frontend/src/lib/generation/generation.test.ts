@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Engine,
   EngineCapabilities,
@@ -19,14 +19,46 @@ import {
 import { createNoteFromSources, generateFlashcardsJob } from "./pipeline";
 import type { CkoIngestResult } from "../cko/ingest";
 import { ingestCkoSource } from "../cko/ingest";
-import type { CkoDigest } from "../cko/client";
-import { ckoDigest } from "../cko/client";
+import type { CkoDigest, CkoSource } from "../cko/client";
+import { ckoDigest, ckoGetSource } from "../cko/client";
 
 vi.mock("../cko/ingest", () => ({ ingestCkoSource: vi.fn() }));
 const mockIngestCkoSource = vi.mocked(ingestCkoSource);
 
-vi.mock("../cko/client", () => ({ ckoDigest: vi.fn() }));
+/* P3-2b: `ckoGetSource` joins `ckoDigest` as a mocked network call -- the CKO
+   branch now reads the source's ETag before generating, to stamp the note
+   (I-NC20). `sourceStampFrom` is deliberately NOT mocked: it is a pure
+   snake_case -> camelCase mapper, and stubbing it would make these tests pass
+   against a stamp shape the server never sends. importOriginal keeps the real
+   one. */
+vi.mock("../cko/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cko/client")>()),
+  ckoDigest: vi.fn(),
+  ckoGetSource: vi.fn(),
+}));
 const mockCkoDigest = vi.mocked(ckoDigest);
+const mockCkoGetSource = vi.mocked(ckoGetSource);
+
+/* The shape media-worker actually returns from GET /source/{sid}, including
+   P3-2b's additive `etag`/`etag_parts`. */
+const sourceResponse = (over: Partial<CkoSource> = {}): CkoSource => ({
+  source_id: "abc123XYZ_-",
+  manifest: {} as CkoSource["manifest"],
+  corrections: { count: 0, active: 0, proposed: 0 },
+  visual_status: "complete",
+  etag: '"stamp-etag-1"',
+  etag_parts: {
+    manifest_digest: "m1",
+    corrections_digest: "c1",
+    sidecar_digest: "s1",
+    generation: 3,
+  },
+  ...over,
+});
+
+beforeEach(() => {
+  mockCkoGetSource.mockResolvedValue(sourceResponse());
+});
 const windowedDigest = (over: Partial<CkoDigest> = {}): CkoDigest => ({
   source_id: "abc123XYZ_-",
   chunks: [],
@@ -282,6 +314,95 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
     expect(note!.blocks.length).toBeGreaterThan(0);
     expect(mockCkoDigest).toHaveBeenCalledWith("abc123XYZ_-");
     expect(engine.completeCalls).toBeGreaterThan(0);
+  });
+
+  /* ---- P3-2b: merge-key and stamp capture ------------------------------ */
+
+  it("stamps the note with the source ETag and its parts (I-NC20)", async () => {
+    mockIngestCkoSource.mockResolvedValueOnce(okResult());
+    mockCkoDigest.mockResolvedValueOnce(windowedDigest());
+    const repo = new Repo(memoryStore());
+    const id = await createNoteFromSources({
+      repo,
+      engine: new FakeEngine(),
+      inputs: [{ kind: "youtube", url: "https://youtu.be/abc123XYZ_-" }],
+    });
+    const note = await repo.getNote(id);
+    expect(note!.sourceStamp).toBe('"stamp-etag-1"');
+    expect(note!.sourceStampParts).toEqual({
+      manifestDigest: "m1",
+      correctionsDigest: "c1",
+      sidecarDigest: "s1",
+      generation: 3,
+    });
+  });
+
+  it("reads the stamp BEFORE the digest it generates from", async () => {
+    // Ordering is the correctness property, not an implementation detail: a
+    // stamp taken after generation would claim the note reflects a version of
+    // the source it was never shown, and the note would look current forever.
+    const order: string[] = [];
+    mockIngestCkoSource.mockResolvedValueOnce(okResult());
+    mockCkoGetSource.mockImplementationOnce(async () => {
+      order.push("stamp");
+      return sourceResponse();
+    });
+    mockCkoDigest.mockImplementationOnce(async () => {
+      order.push("digest");
+      return windowedDigest();
+    });
+    await createNoteFromSources({
+      repo: new Repo(memoryStore()),
+      engine: new FakeEngine(),
+      inputs: [{ kind: "youtube", url: "https://youtu.be/abc123XYZ_-" }],
+    });
+    expect(order).toEqual(["stamp", "digest"]);
+  });
+
+  it("stamps every generated block with genHash and stableKey (I-NC18/I-NC19)", async () => {
+    mockIngestCkoSource.mockResolvedValueOnce(okResult());
+    mockCkoDigest.mockResolvedValueOnce(windowedDigest());
+    const repo = new Repo(memoryStore());
+    const id = await createNoteFromSources({
+      repo,
+      engine: new FakeEngine(),
+      inputs: [{ kind: "youtube", url: "https://youtu.be/abc123XYZ_-" }],
+    });
+    const note = await repo.getNote(id);
+    expect(note!.blocks.length).toBeGreaterThan(0);
+    expect(note!.blocks.every((b) => /^[0-9a-f]{64}$/.test(b.genHash ?? ""))).toBe(true);
+    expect(note!.blocks.every((b) => !!b.stableKey)).toBe(true);
+  });
+
+  it("still stamps blocks when the stamp read fails (I-NC18 must not misfire)", async () => {
+    // The failure mode this guards: an unstamped block is genHash-absent, and
+    // I-NC18 reads that as user-authored and exempts it from regeneration
+    // FOREVER. A transient media-worker blip must not silently freeze a note.
+    mockIngestCkoSource.mockResolvedValueOnce(okResult());
+    mockCkoGetSource.mockRejectedValueOnce(new Error("media-worker unreachable"));
+    mockCkoDigest.mockResolvedValueOnce(windowedDigest());
+    const repo = new Repo(memoryStore());
+    const id = await createNoteFromSources({
+      repo,
+      engine: new FakeEngine(),
+      inputs: [{ kind: "youtube", url: "https://youtu.be/abc123XYZ_-" }],
+    });
+    const note = await repo.getNote(id);
+    expect(note!.blocks.every((b) => !!b.genHash)).toBe(true);
+    // ...and the stamp is absent rather than fabricated ("unknown", not stale).
+    expect(note).not.toHaveProperty("sourceStamp");
+  });
+
+  it("stamps blocks of a non-CKO note too, but gives it no sourceStamp", async () => {
+    const repo = new Repo(memoryStore());
+    const id = await createNoteFromSources({
+      repo,
+      engine: new FakeEngine(),
+      inputs: [{ kind: "text", text: "Plants convert light into energy." }],
+    });
+    const note = await repo.getNote(id);
+    expect(note!.blocks.every((b) => !!b.genHash && !!b.stableKey)).toBe(true);
+    expect(note).not.toHaveProperty("sourceStamp");
   });
 
   it("flags a degraded (absent/unknown visual) source instead of accepting it silently", async () => {

@@ -538,6 +538,49 @@ class SourceEtagTests(unittest.TestCase):
         e2 = server.source_etag("abc123", self.db)
         self.assertNotEqual(e1, e2)
 
+    def test_parts_hash_to_exactly_the_etag(self):
+        """P3-2b: source_etag is now expressed via source_etag_parts. If the two
+        ever diverge, every stamp already stored becomes uncomparable."""
+        self._write("abc123-manifest.json", '{"a":1}')
+        parts = server.source_etag_parts("abc123", self.db)
+        self.assertEqual(server._etag_from_parts(parts),
+                         server.source_etag("abc123", self.db))
+
+    def test_parts_expose_the_four_documented_inputs(self):
+        self._write("abc123-manifest.json", '{"a":1}')
+        parts = server.source_etag_parts("abc123", self.db)
+        self.assertEqual(set(parts), {"manifest_digest", "corrections_digest",
+                                      "sidecar_digest", "generation"})
+
+    def test_a_reindex_moves_ONLY_the_generation_part(self):
+        """The finding P3-2b exists for. /reindex_all bumps every source's
+        generation, so on the opaque ETag alone a routine corpus rebuild marks
+        the whole library stale and offers to regenerate every note at 88-267 s
+        each. With the parts, this delta is identifiable as frames-only."""
+        self._write("abc123-manifest.json", '{"a":1}')
+        before = server.source_etag_parts("abc123", self.db)
+        self.db.execute(
+            "INSERT INTO projection_generation(source_id, generation) VALUES (?, ?)",
+            ("abc123", 1))
+        after = server.source_etag_parts("abc123", self.db)
+
+        self.assertNotEqual(server._etag_from_parts(before),
+                            server._etag_from_parts(after))
+        self.assertNotEqual(before["generation"], after["generation"])
+        for key in ("manifest_digest", "corrections_digest", "sidecar_digest"):
+            self.assertEqual(before[key], after[key], key)
+
+    def test_a_correction_moves_the_corrections_part_not_the_generation(self):
+        """The other direction: a real content change P3-4 must NOT dismiss as
+        a reindex (AC-19)."""
+        self._write("abc123-manifest.json", '{"a":1}')
+        before = server.source_etag_parts("abc123", self.db)
+        self._write("abc123-corrections.json", '{"records":[{"x":1}]}')
+        after = server.source_etag_parts("abc123", self.db)
+        self.assertNotEqual(before["corrections_digest"], after["corrections_digest"])
+        self.assertEqual(before["generation"], after["generation"])
+        self.assertEqual(before["manifest_digest"], after["manifest_digest"])
+
     def test_etag_unaffected_by_unrelated_source(self):
         self._write("abc123-manifest.json", '{"a":1}')
         e1 = server.source_etag("abc123", self.db)

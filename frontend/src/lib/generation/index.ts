@@ -9,6 +9,7 @@ import { newCardState } from "../study/fsrs";
 import { capTokens } from "./chunk";
 import { generateNoteMarkdown } from "./noteMarkdown";
 import { provenanceForCards } from "../cko/provenance";
+import { stampGeneratedCards } from "./identity";
 import {
   chatSystem,
   flashcardsSchema,
@@ -110,7 +111,11 @@ export async function generateFlashcards(
   if (!note.sourceId) return base;
   try {
     const provenance = await provenanceForCards(note.sourceId, base);
-    return base.map((card, i) => ({ ...card, ...provenance[i] }));
+    // P3-2b (I-NC9): stableKey is stamped here, after provenance, because it
+    // IS the provenance triple plus an ordinal -- there is nothing to key on
+    // before this point. Cards whose triple didn't resolve keep no key, which
+    // is what makes P3-5 retire them rather than guess.
+    return stampGeneratedCards(base.map((card, i) => ({ ...card, ...provenance[i] })));
   } catch {
     // Digest unavailable: cards are grounded on the note body, independent
     // of the digest, so a provenance-lookup failure degrades to "not yet

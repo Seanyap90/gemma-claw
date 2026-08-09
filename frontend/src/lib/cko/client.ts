@@ -9,6 +9,7 @@
 
 import { loadCkoConfig } from "./config";
 import { uuid } from "../ids";
+import type { SourceStampParts } from "../types";
 
 export type CkoJobState = "queued" | "running" | "succeeded" | "failed" | "already_ingested";
 
@@ -40,11 +41,29 @@ export interface CkoManifest {
   [key: string]: unknown;
 }
 
+/* P3-2b: the ETag's four inputs, as media-worker sends them (snake_case wire
+   shape, like every other type in this file). `sourceStampFrom` maps this to
+   the camelCase SourceStampParts that gets stored on a Note. */
+export interface CkoEtagParts {
+  manifest_digest: string;
+  corrections_digest: string;
+  sidecar_digest: string;
+  generation: number;
+}
+
 export interface CkoSource {
   source_id: string;
   manifest: CkoManifest;
   corrections: { count: number; active: number; proposed: number };
   visual_status: VisualStatus;
+  /* P3-2b, additive. Optional because this client may be talking to a
+     media-worker that predates the field -- absent then means "no stamp
+     available", which is exactly the absence a Note records. The ETag is a
+     response header too, but the P2-2 dev CORS bridge sets no
+     Access-Control-Expose-Headers, so cross-origin JS cannot read it there;
+     the body is the only route that works in every deployment. */
+  etag?: string;
+  etag_parts?: CkoEtagParts;
 }
 
 export interface CkoDigestChunk {
@@ -144,9 +163,35 @@ export async function ckoGetSource(sourceId: string): Promise<CkoSource> {
 export interface CkoSourceSummary {
   source_id: string;
   etag: string;
+  etag_parts?: CkoEtagParts; // P3-2b, additive -- see CkoSource
   visual_status: VisualStatus;
   chunk_counts: { total: number; [contentType: string]: number };
   ingest_timestamp: string | null;
+}
+
+/** P3-2b: the (sourceStamp, sourceStampParts) pair a generated Note records,
+ *  built from whichever of the two source reads the caller already made --
+ *  `/source/{sid}` or a `/sources` row. Neither is fetched specially for this;
+ *  every generation path already reads one of them.
+ *
+ *  Returns undefined unless BOTH halves are present. A stamp without its parts
+ *  would be a stamp P3-4 cannot classify, which is the entire problem the
+ *  parts exist to solve -- better absent (= "unknown", never stale) than
+ *  present-but-uninterpretable. */
+export function sourceStampFrom(
+  source: Pick<CkoSource, "etag" | "etag_parts">,
+): { sourceStamp: string; sourceStampParts: SourceStampParts } | undefined {
+  if (!source.etag || !source.etag_parts) return undefined;
+  const p = source.etag_parts;
+  return {
+    sourceStamp: source.etag,
+    sourceStampParts: {
+      manifestDigest: p.manifest_digest,
+      correctionsDigest: p.corrections_digest,
+      sidecarDigest: p.sidecar_digest,
+      generation: p.generation,
+    },
+  };
 }
 
 /* Side-effect-free and authenticated -- used by Settings to validate a

@@ -621,6 +621,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | P3-0 | **Substantially done already** (via P2-4/P2-5, undocumented until now); export-wiring gap closed 2026-08-06 | `genHash`/stored `stableKey` deferred to P4 (`artifacts.db`)/regeneration (I-NC9/I-NC10), same as P2-5 already deferred them |
 | P3-1 | **Done** — migration + rollback path built and exercised; acceptance test passed live (5 cards @ 6 reps, restored == original, key-sets identical); I-NC29 verified against a real 59-source reindex | Pulled a minimal slice of P3-2 forward (schema + the two directions only) because the acceptance test is unsatisfiable without a store. **No cutover: IndexedDB is still authoritative.** Q-4 remains Open and is not resolved by this |
 | P3-2 | **Done, found already satisfied by P3-1's slice** — schema (`folders`/`notes`/`blocks`/`cards`/`chat_turns` + I-NC6/`genHash`/`stableKey`/`sourceStamp` columns), export/import/stats routes, `/reindex_all` isolation, byte-identical + restore-into-empty acceptance test all re-verified live this session (12/12 Python, 7/7 frontend) | `capability_runs` correctly absent — §6.9 doesn't fix its columns and nothing produces a run until P5 exists |
+| P3-2b | **Done, 2026-08-09** — merge keys and stamps captured pre-cutover; five Rule 1 escalations resolved by the operator; `source_etag` byte-identical, verified live on the real 59-source corpus; live `artifacts.db` migrated. **FINDING: a verified defect in shipped P2-5 `stableKeyFor`** — a heading and the first block beneath it always collide, and a heading's ordinal encodes the previous section's length. Corrupts the P2-5 companion provenance map on a markdown round trip (AC-8) today, and blocks P3-5's key-based merge. Pinned by `[FINDING]` tests, not fixed (Rule 2: changing the format changes every exported bundle's keys) | Resequencing: these fields have no dependency on the HTTP store, so they land while IndexedDB is still authoritative |
 | P3-3 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4) |
 
 ### Open spec questions
@@ -1914,6 +1915,159 @@ shape.
 exists and is tested; the work here was verifying that claim independently
 (Rule 1: check, don't assume "done" from a prior write-up either) rather than
 producing a duplicate implementation.
+
+---
+
+### P3-2b — Merge keys and stamps, captured before the cutover
+
+| | |
+|---|---|
+| **Objective** | Write `genHash`, `stableKey`, `sourceStamp` and card retirement into the model **while IndexedDB is still authoritative**, so the identity functions P3-4 and P3-5 depend on are exercised before the point of no return rather than after it. |
+| **Inputs** | SPEC §6.6; I-NC9, I-NC18, I-NC19, I-NC20. |
+| **Outputs** | The four fields on `Note`/`Block`/`Flashcard`; capture at every generation path; `source_stamp_parts` + `retired_at` columns with a migration for live databases; `etag_parts` additively on `GET /source/{sid}` and `GET /sources`. |
+| **Dependencies** | P3-2 |
+| **Files touched** | `MW/server.py`, `MW/artifacts.py`, `KO/src/lib/types.ts`, `KO/src/lib/generation/**`, `KO/src/lib/cko/{client,backfill}.ts` |
+| **Do-not-modify** | `source_etag`'s output bytes. `stableKeyFor`'s key format (P2-5's companion-map keys). Scheduling fields. The FSRS `state` enum. |
+| **Acceptance test** | The four fields round-trip through `artifacts.db` with absence preserved as absence; a database created before these columns migrates without touching a row; `source_etag` is byte-identical after the refactor. |
+| **Spec refs** | I-NC9, I-NC18, I-NC19, I-NC20, §6.6 |
+
+**Why this task exists (resequencing finding).** P3-4's Inputs say "`sourceStamp`
+captured at generation" and P3-5's say "`genHash` and `stableKey` from P3-2".
+Checked rather than assumed: **none of the three were produced anywhere.**
+`artifacts.py` had columns for all of them and P3-1's acceptance test verified
+that "absence survived as absence" — correctly, because every value was absent.
+They are computed in the browser at generation time and have no dependency on
+the HTTP store, so capturing them after P3-3 would mean migrating identity
+functions on the user's only copy. Landed here instead, where a mistake costs a
+regeneration.
+
+**Four Rule 1 escalations, all resolved by the operator before any code.**
+
+1. **`sourceStamp` shape.** §6.6 fixes it as "the ETag captured at generation" —
+   one opaque hash. That is exactly what makes a `/reindex_all` unclassifiable:
+   `index_source` bumps `projection_generation` for every source, so every ETag
+   moves and the whole library reads stale after the *documented recovery
+   procedure*, offering 59 regenerations at 88-267 s each. **Chosen:** keep
+   `sourceStamp` as the ETag, exactly as §6.6 fixes it, and add
+   `sourceStampParts` alongside. Additive (Rule 3); §6.6's sentence stays
+   literally true. **Recorded as an I-NC20 amendment**, which already carries
+   `[AMENDED — F-18]` precedent.
+2. **`genHash` input.** Not fixed anywhere. **Chosen:** `type` + `text`.
+   `checked` is excluded because I-NC10 makes todo state user state — hashing it
+   would make ticking a checkbox read as a content edit. Provenance is excluded
+   because frame enrichment recomputes it against the live digest, so including
+   it would let a reindex look like a user edit and freeze the block under
+   I-NC18. Accepted limitation: editing a table cell or a code block's language
+   reads as untouched.
+3. **Card `stableKey`.** I-NC9 says "derived from content and provenance", which
+   is a sentence, not a formula. Content cannot be in it: regeneration re-runs a
+   nondeterministic model, so a content-derived key never matches, every card
+   retires, and AC-10 fails by construction rather than by bug. **Chosen:** the
+   provenance triple + an ordinal. Absent when the triple did not resolve, and
+   an absent key retires rather than matches — losing history is recoverable,
+   misattributing it is invisible.
+4. **Retirement.** I-NC9 says "retired, not deleted"; no field is fixed.
+   **Chosen:** `retiredAt?: number` and a `retired_at` column, NOT a fifth
+   `state` value — `state` is the FSRS enum, P3-5's do-not-modify list names the
+   FSRS algorithm, and overloading it would discard the scheduling state
+   retirement exists to preserve.
+
+**A fifth escalation, found while implementing: `crypto.subtle` is not
+available in production.** It is defined only in a secure context. This app is
+served by `vite preview --host` over Tailscale — `http://100.x.y.z:4173` — which
+is not one, while `localhost` is. A WebCrypto `genHash` would therefore pass
+every dev run and every vitest run and be `undefined` on the only deployment
+that exists. That failure would also be silent and permanent: an absent genHash
+is not "no hash yet", it is I-NC18's "never regenerated under any confirmation
+path", so the whole library would freeze while looking correct. **Chosen:** a
+synchronous SHA-256 (`generation/sha256.ts`), an implementation of FIPS 180-4
+rather than an invented algorithm, checked against the published NIST vectors
+and independently against Python's `hashlib` (6/6 identical).
+
+**FINDING — a verified defect in shipped P2-5 code, not a hypothetical.** The
+new `duplicateStableKeys` detector failed on its first run, against
+`cko/blockProvenance.ts`'s `stableKeyFor`. Probed directly:
+
+```
+h1=Overview#0   p1=Overview#0   p2=Overview#1   h2=Details#2   p3=Details#0
+```
+
+Two separate bugs. **(a)** A heading and the first block beneath it always get
+the same key — `headingPathFor` resolves a heading to itself and both ordinal
+loops terminate immediately. Systematic: once per heading, in every note.
+**(b)** A heading's own ordinal counts back to the *previous* heading, so it
+encodes the previous section's length — inserting one paragraph in section 1
+renames section 2's heading key.
+
+This is live today, independent of regeneration: `extractProvenance`/
+`applyProvenance` use these as map keys and `embedFramesAndProvenance`'s
+`MATCHABLE_TYPES` includes `heading1/2/3`, so a heading carrying provenance and
+the block after it **silently overwrite each other on a markdown export/import
+round trip** (P2-5, AC-8). **Not fixed here** — changing the format changes the
+companion-JSON keys of every bundle already exported, which is a migration and a
+decision, and P2-5's behaviour is a Rule 2 boundary. Pinned by two `[FINDING]`
+tests in `identity.test.ts` so the fix is a visible diff. **P3-5 cannot match
+blocks by key alone until this is resolved.**
+
+**Implementation.** `generation/sha256.ts` (sync FIPS 180-4) and
+`generation/identity.ts` (capture only — nothing here classifies, merges or
+retires; that is P3-5). Stamping runs **after** frame enrichment, since
+`stableKey`'s verbatim branch reads the provenance enrichment attaches, but
+**outside** its try/catch, because enrichment is non-fatal by design and an
+unstamped block is an unregenerable one. The stamp is read **before** the digest
+it generates from: a stamp taken first is older than the note, so a changed
+source reads as stale and is regenerated — the harmless direction; taken
+afterwards it would assert the note reflects a source version it was never
+shown. Wired into all three generation paths (`pipeline.ts` CKO branch,
+`pipeline.ts` non-CKO merged note, `cko/backfill.ts`). `backfill.ts` stamps only
+when an engine actually generated a body — stamping an empty-bodied stub would
+claim currency for content that was never generated.
+
+`artifacts.py` gains `_migrate`/`ADDED_COLUMNS`: `CREATE TABLE IF NOT EXISTS` is
+a no-op against a live database, so a column added to `SCHEMA` reaches a fresh
+install and never reaches the one database holding the operator's library.
+`server.py` gains `source_etag_parts` and `_etag_from_parts`, with `source_etag`
+re-expressed through them so the two cannot drift.
+
+**`etag` is in the response body, not only the header, for a specific reason.**
+The P2-2 dev CORS bridge sets `Access-Control-Allow-{Origin,Headers,Methods}`
+but **no `Access-Control-Expose-Headers`**, so cross-origin JS cannot read the
+`ETag` header at all. Widening the exposed-header set would loosen the
+P0-6/I-NC34 boundary for a value we already control the body of.
+
+**Verified live against the real stack** (real media-worker, real 59-source
+corpus, real `artifacts.db` on its own volume, real HTTP):
+
+| check | result |
+|---|---|
+| `source_etag` byte-identical after the refactor | **yes** — body == header == independently recomputed pre-refactor formula |
+| `/sources` over the real corpus | 59/59 carry `etag_parts`; 0 malformed |
+| conditional GET still intact | `304` on matching `If-None-Match`, `200` on stale |
+| a reindex moves ONLY `generation` | verified by unit test; the three digests unchanged |
+| a correction moves `corrections_digest`, not `generation` | verified |
+| live `artifacts.db` migrated | both columns present, **appended last** — the ALTER path, not a fresh CREATE |
+| live import→export round trip with the new fields | **full canonical deep equality** |
+| generated block keeps `genHash`; hand-written block has none (I-NC18) | **both** |
+| retired card keeps reps/lapses/stability/state | **exact**, incl. `4.400000000000002` |
+| never-retired card has no `retiredAt` key | **absent, not null** |
+| store returned to the empty state it was found in | verified via `/artifacts/stats` |
+
+**Tests:** 36 new frontend (`sha256.test.ts` 10 incl. NIST vectors and the
+55/56-byte padding boundary, `identity.test.ts` 26 incl. the two `[FINDING]`
+tests), 5 new frontend in `sourceStamp.test.ts`, 14 new Python in
+`test_artifacts_units.py` (migration from a genuinely pre-P3-2b schema, row
+preservation, idempotent re-boot, NULL-vs-`"null"`, absence survival), 4 new
+Python in `test_retrieval_units.py`. **297/297 frontend**, **26/26** artifacts
+Python, **106/106** retrieval Python (in-container), typecheck and build clean.
+
+**Operational note.** `media-worker` has no source bind-mount — code is baked
+into the image — so verifying live required `docker cp` of `server.py`/
+`artifacts.py` into the running container plus a restart. The container's env
+was preserved (same container, not recreated); it currently runs the compose
+defaults `CKO_WRITER=goclaw`, `MEDIA_WORKER_REQUIRE_AUTH=1`,
+`MEDIA_WORKER_DEV_CORS_ORIGIN=` (empty), which is **not** the operating
+configuration P3-1 recorded. **The image still needs rebuilding to make these
+changes survive the next recreate.**
 
 ---
 

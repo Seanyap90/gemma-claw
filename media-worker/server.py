@@ -1952,6 +1952,47 @@ def _projection_generation(sid: str, db) -> int:
     return row[0] if row else 0
 
 
+def source_etag_parts(sid: str, db) -> dict:
+    """P3-2b (NITRO-CKO-BACKLOG.md): the four inputs source_etag hashes, exposed
+    as themselves so a consumer can tell WHICH one moved.
+
+    Why this exists. I-NC20 makes the ETag a hash, and a hash is exactly right
+    for its own job -- "did anything change" in one comparison. But it is
+    one-way, and P3-4's staleness sweep needs a question the hash cannot answer:
+    a `/reindex_all` bumps `generation` for EVERY source (index_source, above),
+    so every ETag changes and the whole library reads as stale even though no
+    manifest, correction or sidecar byte moved. Regenerating a note costs 88-267
+    s of model time (SPEC 3.1); doing that for 59 notes because the operator ran
+    the documented recovery procedure is the failure this exists to prevent.
+
+    With the parts, a generation-only delta is identifiable as "frames may have
+    moved" -- re-run frame enrichment, not the model.
+
+    ADDITIVE, not a replacement (backlog Rule 3). source_etag below still
+    returns exactly the bytes it always did, over exactly the same four inputs
+    in exactly the same order; it is now expressed in terms of this function so
+    the two can never drift apart.
+    """
+    return {
+        "manifest_digest": _content_digest(f"{ENTRIES}/{sid}-manifest.json"),
+        "corrections_digest": _content_digest(f"{ENTRIES}/{sid}-corrections.json"),
+        "sidecar_digest": _content_digest(f"{ENTRIES}/{sid}-sidecar.json"),
+        "generation": _projection_generation(sid, db),
+    }
+
+
+def _etag_from_parts(parts: dict) -> str:
+    """The hash half of source_etag, split out so source_etag_parts and the
+    ETag are computed from one expression. Concatenation order and encoding are
+    load-bearing: every ETag ever handed to a client came from this exact
+    string, and changing it by one byte invalidates them all."""
+    combined = (
+        f"{parts['manifest_digest']}|{parts['corrections_digest']}"
+        f"|{parts['sidecar_digest']}|{parts['generation']}"
+    )
+    return '"' + hashlib.sha256(combined.encode()).hexdigest() + '"'
+
+
 def source_etag(sid: str, db) -> str:
     """P1-6 (I-NC20): a STRONG ETag (no `W/` prefix -- exact content, not
     semantic equivalence) over the content digests of the manifest, the
@@ -1961,12 +2002,7 @@ def source_etag(sid: str, db) -> str:
     (ingest_timestamp, corrections_count, latest_correction_created) is
     rejected per I-NC20: it misses sidecar changes, reindex-driven frame_path
     changes, and `created` has one-second resolution."""
-    manifest_digest = _content_digest(f"{ENTRIES}/{sid}-manifest.json")
-    corrections_digest = _content_digest(f"{ENTRIES}/{sid}-corrections.json")
-    sidecar_digest = _content_digest(f"{ENTRIES}/{sid}-sidecar.json")
-    generation = _projection_generation(sid, db)
-    combined = f"{manifest_digest}|{corrections_digest}|{sidecar_digest}|{generation}"
-    return '"' + hashlib.sha256(combined.encode()).hexdigest() + '"'
+    return _etag_from_parts(source_etag_parts(sid, db))
 
 
 def _render_entry(vid, wtype, kind, idx, title, channel, url, upload_date,
@@ -2457,15 +2493,28 @@ def get_source(sid):
     if not os.path.exists(manifest_path):
         return jsonify(error="source not found"), 404
     db = get_db()
-    etag = source_etag(sid, db)
+    parts = source_etag_parts(sid, db)
+    etag = _etag_from_parts(parts)
     if request.headers.get("If-None-Match") == etag:
         db.close()
         return Response(status=304, headers={"ETag": etag})
     with open(manifest_path, encoding="utf-8") as fh:
         manifest = json.load(fh)
+    # P3-2b: `etag` and `etag_parts` are additive body fields (Rule 3 -- nothing
+    # renamed, reordered or removed). The ETag is ALSO still a header, and the
+    # header remains the one `If-None-Match` speaks to.
+    #
+    # It is in the body as well because a browser cannot read it from the
+    # header in the one deployment that matters: the P2-2 dev CORS bridge sets
+    # Access-Control-Allow-{Origin,Headers,Methods} but NOT
+    # Access-Control-Expose-Headers, so cross-origin JS sees no ETag at all.
+    # Widening the exposed-header set would loosen the P0-6/I-NC34 trust
+    # boundary for the sake of a value we already control the body of; putting
+    # it in the body costs 71 bytes and changes no security property.
     resp = jsonify(source_id=sid, manifest=manifest,
                    corrections=_corrections_summary(sid),
-                   visual_status=visual_status_for(manifest))
+                   visual_status=visual_status_for(manifest),
+                   etag=etag, etag_parts=parts)
     resp.headers["ETag"] = etag
     db.close()
     return resp
@@ -2484,9 +2533,14 @@ def get_sources():
         type_counts = dict(db.execute(
             "SELECT content_type, COUNT(*) FROM chunks WHERE source_id=? "
             "GROUP BY content_type", (sid,)).fetchall())
+        # P3-2b: computed once and reused for the ETag, rather than calling
+        # source_etag separately -- this loop already reads three files per
+        # source, and AC-20 makes it the whole library in one request.
+        parts = source_etag_parts(sid, db)
         rows.append({
             "source_id": sid,
-            "etag": source_etag(sid, db),
+            "etag": _etag_from_parts(parts),
+            "etag_parts": parts,  # additive (Rule 3); see source_etag_parts
             "visual_status": visual_status_for(manifest),
             "chunk_counts": {"total": sum(type_counts.values()), **type_counts},
             "ingest_timestamp": manifest.get("ingest_timestamp"),

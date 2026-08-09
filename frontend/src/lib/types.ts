@@ -40,6 +40,31 @@ export interface Note {
   createdAt: number;
   updatedAt: number;
   lastOpenedAt: number;
+  /* P3-2b (I-NC20, SPEC §6.6): the source's ETag as it stood at the moment
+     this note's body was generated. SPEC §6.6 fixes it as exactly that -- "the
+     ETag captured at generation". Absent for non-CKO notes (nothing to be
+     stale against) and for every note generated before P3-2b existed; absence
+     means "unknown", never "stale" -- fabricating a stamp from today's ETag
+     would assert the note is current when nobody checked. */
+  sourceStamp?: string;
+  sourceStampParts?: SourceStampParts;
+}
+
+/* P3-2b: the four inputs media-worker hashes into the ETag, captured alongside
+   it. The hash alone answers "did anything change"; it cannot answer "what
+   changed", and the difference is expensive. `/reindex_all` bumps `generation`
+   for every source, so on the ETag alone a routine corpus rebuild marks the
+   entire library stale and offers to regenerate 59 notes at 88-267 s each.
+   With the parts, a generation-only delta is recognisable as "frames may have
+   moved" and can be answered by re-running frame enrichment instead of the
+   model. Kept as a nested object, not four flat fields, because it is always
+   read as a unit and is versioned as a unit by I-NC20 (already amended once,
+   under F-18). */
+export interface SourceStampParts {
+  manifestDigest: string;
+  correctionsDigest: string;
+  sidecarDigest: string;
+  generation: number;
 }
 
 export type BlockType =
@@ -84,6 +109,28 @@ export interface Block {
   contentType?: string;
   chunkIndex?: number;
   verbatim?: boolean;
+  /* P3-2b (I-NC18, SPEC §6.6): a hash of this block's content as it was
+     GENERATED, written once at generation and never rewritten afterwards --
+     including when the user edits the block. That is what makes it useful:
+     comparing it to a hash of the block's current content is what separates
+     generated-untouched from generated-then-edited (P3-5's three-way
+     classification).
+
+     ABSENCE IS LOAD-BEARING AND IRREVERSIBLE IN EFFECT. I-NC18: "a block with
+     no generation hash was never generated, and is never replaced, moved or
+     deleted by regeneration under any confirmation path." So an absent
+     genHash permanently exempts a block from regeneration. It must never be
+     fabricated for a block whose provenance is merely unknown, and equally it
+     must never be dropped by a code path that rewrites blocks -- a markdown
+     round trip that loses it silently converts a generated block into an
+     untouchable one. See markdown.ts's companion-map handling. */
+  genHash?: string;
+  /* P3-2b (I-NC19): the merge key regeneration matches on, independent of
+     `id` -- ids are regenerated on every markdown parse. Formula fixed by
+     I-NC19: the provenance triple when `verbatim: true`, else heading-path +
+     ordinal. Stored rather than recomputed (SPEC §6.6) because the heading
+     path it derives from can itself be edited by the user. */
+  stableKey?: string;
 }
 
 export interface Folder {
@@ -120,6 +167,30 @@ export interface Flashcard {
   chunkIndex?: number;
   framePath?: string | null;
   verbatim?: boolean;
+  /* P3-2b (I-NC9, SPEC §6.6): the merge key regeneration matches cards on.
+     I-NC9 asks for "a stable identity derived from content and provenance",
+     and the operative word is *stable*: regeneration re-runs a nondeterministic
+     model, so any key derived from the card's wording will not survive a
+     rerun, every card would come back unmatched, and the FSRS history of a
+     card reviewed five times would retire with it (AC-10 would fail by
+     construction rather than by bug). This is therefore the provenance triple
+     plus an ordinal disambiguating multiple cards drawn from one chunk.
+
+     Absent when the triple did not resolve -- a non-CKO note, or a card whose
+     text matched no chunk verbatim (I-NC6 makes that a valid absent state).
+     An absent key never auto-matches, so such a card is retired rather than
+     replaced; losing history is recoverable, silently attaching one card's
+     history to another card's content is not. */
+  stableKey?: string;
+  /* P3-2b (I-NC9): "unmatched old cards are retired, not deleted, until the
+     user confirms." Epoch ms of retirement; absent means not retired.
+
+     Deliberately NOT a fifth value in `state` above: that enum belongs to
+     FSRS, which P3-5's do-not-modify list protects, and overwriting it would
+     discard the very scheduling state retirement is meant to preserve. As a
+     separate field the row keeps `due`/`stability`/`reps`/`lapses` intact, so
+     un-retiring restores a card whole. */
+  retiredAt?: number;
 }
 
 /* ---- Chat --------------------------------------------------------------- */

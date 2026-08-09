@@ -242,6 +242,221 @@ class ArtifactsRoundTripTests(unittest.TestCase):
                          ([], [], [], []))
 
 
+class P3_2b_MigrationTests(unittest.TestCase):
+    """P3-2b: the columns added to tables that already exist in the wild.
+
+    The failure this guards is specific and silent. `CREATE TABLE IF NOT
+    EXISTS` is a no-op against a database that already has the table, so a
+    column added to SCHEMA reaches a fresh install and never reaches the one
+    database that holds the operator's library -- and the first write that
+    names it fails at runtime, in production, long after the tests passed.
+    """
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+
+    def _columns(self, table):
+        conn = artifacts.connect()
+        try:
+            return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        finally:
+            conn.close()
+
+    def test_fresh_install_has_the_new_columns(self):
+        artifacts.init_db()
+        self.assertIn("source_stamp_parts", self._columns("notes"))
+        self.assertIn("retired_at", self._columns("cards"))
+
+    def test_every_added_column_is_also_in_schema(self):
+        """ADDED_COLUMNS upgrades old databases; SCHEMA builds new ones. If the
+        two disagree, one class of install silently lacks the column."""
+        artifacts.init_db()
+        for table, column, _decl in artifacts.ADDED_COLUMNS:
+            self.assertIn(column, self._columns(table),
+                          f"{table}.{column} is in ADDED_COLUMNS but not in SCHEMA")
+
+    def test_migrates_a_database_created_before_the_columns_existed(self):
+        # Build the PRE-P3-2b schema exactly: same DDL with the two columns
+        # stripped, so this is a real old database rather than a simulated one.
+        old = artifacts.SCHEMA.replace("  source_stamp_parts TEXT,\n", "")
+        old = old.replace("  retired_at INTEGER,\n", "")
+        self.assertNotIn("source_stamp_parts", old)
+        self.assertNotIn("retired_at", old)
+        conn = artifacts.connect()
+        try:
+            conn.executescript(old)
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertNotIn("source_stamp_parts", self._columns("notes"))
+
+        artifacts.init_db()  # the upgrade path
+
+        self.assertIn("source_stamp_parts", self._columns("notes"))
+        self.assertIn("retired_at", self._columns("cards"))
+
+    def test_migration_preserves_existing_rows(self):
+        """ALTER TABLE ADD COLUMN cannot rewrite data -- proven, not assumed,
+        because this runs against the operator's real library."""
+        old = artifacts.SCHEMA.replace("  source_stamp_parts TEXT,\n", "")
+        old = old.replace("  retired_at INTEGER,\n", "")
+        conn = artifacts.connect()
+        try:
+            conn.executescript(old)
+            conn.commit()
+        finally:
+            conn.close()
+        artifacts.init_db()
+        artifacts.import_snapshot(library_snapshot())
+        before = artifacts.export_snapshot()
+
+        artifacts.init_db()  # idempotent: a second boot must change nothing
+
+        self.assertEqual(artifacts.export_snapshot(), before)
+
+    def test_init_db_is_idempotent_over_repeated_boots(self):
+        artifacts.init_db()
+        artifacts.init_db()
+        artifacts.init_db()
+        self.assertIn("retired_at", self._columns("cards"))
+
+
+class P3_2b_FieldTests(unittest.TestCase):
+    """The new fields survive the round trip and keep absence distinguishable
+    from a falsy value -- the same trap _b and _i already exist to protect."""
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        artifacts.init_db()
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+
+    def _snapshot_with(self, note_extra=None, card_extra=None):
+        snap = library_snapshot()
+        if note_extra:
+            snap["notes"][0].update(note_extra)
+        if card_extra:
+            snap["cards"][0].update(card_extra)
+        return snap
+
+    def test_source_stamp_and_parts_round_trip(self):
+        parts = {"manifestDigest": "m1", "correctionsDigest": "c1",
+                 "sidecarDigest": "s1", "generation": 3}
+        snap = self._snapshot_with(note_extra={
+            "sourceStamp": '"etag-1"', "sourceStampParts": parts})
+        artifacts.import_snapshot(snap)
+        note = artifacts.export_snapshot()["notes"][0]
+        self.assertEqual(note["sourceStamp"], '"etag-1"')
+        self.assertEqual(note["sourceStampParts"], parts)
+
+    def test_source_stamp_parts_is_queryable_as_a_column(self):
+        """P3-4's sweep reads it; raw_json fidelity alone is not enough."""
+        parts = {"manifestDigest": "m1", "correctionsDigest": "c1",
+                 "sidecarDigest": "s1", "generation": 3}
+        artifacts.import_snapshot(self._snapshot_with(note_extra={
+            "sourceStamp": '"etag-1"', "sourceStampParts": parts}))
+        conn = artifacts.connect()
+        try:
+            row = conn.execute(
+                "SELECT source_stamp, source_stamp_parts FROM notes WHERE id=?",
+                ("note-1",)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["source_stamp"], '"etag-1"')
+        self.assertEqual(json.loads(row["source_stamp_parts"]), parts)
+
+    def test_an_unstamped_note_stores_NULL_not_the_string_null(self):
+        """Absence means 'unknown', and P3-4 must never read it as 'stale'.
+        json.dumps(None) would put the TEXT 'null' in the column, which is
+        truthy in SQL and would make every legacy note look stamped."""
+        artifacts.import_snapshot(library_snapshot())
+        conn = artifacts.connect()
+        try:
+            row = conn.execute(
+                "SELECT source_stamp, source_stamp_parts FROM notes WHERE id=?",
+                ("note-1",)).fetchone()
+            n_null = conn.execute(
+                "SELECT COUNT(*) AS n FROM notes WHERE source_stamp_parts IS NULL"
+            ).fetchone()["n"]
+        finally:
+            conn.close()
+        self.assertIsNone(row["source_stamp"])
+        self.assertIsNone(row["source_stamp_parts"])
+        self.assertEqual(n_null, 2)
+
+    def test_absent_stamp_fields_stay_absent_after_a_round_trip(self):
+        """I-NC18/I-NC6 discipline: absence survives as absence, never
+        materialising as an explicit null the app would have to special-case."""
+        artifacts.import_snapshot(library_snapshot())
+        for note in artifacts.export_snapshot()["notes"]:
+            self.assertNotIn("sourceStamp", note)
+            self.assertNotIn("sourceStampParts", note)
+
+    def test_retired_at_round_trips_and_is_queryable(self):
+        artifacts.import_snapshot(self._snapshot_with(card_extra={"retiredAt": 1700000009999}))
+        card = next(c for c in artifacts.export_snapshot()["cards"] if c["id"] == "card-1")
+        self.assertEqual(card["retiredAt"], 1700000009999)
+        conn = artifacts.connect()
+        try:
+            row = conn.execute("SELECT retired_at, reps, stability FROM cards WHERE id=?",
+                               ("card-1",)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["retired_at"], 1700000009999)
+
+    def test_a_retired_card_keeps_its_scheduling_state(self):
+        """I-NC9: retirement is reversible precisely because it does not touch
+        the FSRS fields. This is why retiredAt is its own column rather than a
+        fifth value in `state`."""
+        snap = library_snapshot()
+        original = copy.deepcopy(snap["cards"][0])
+        snap["cards"][0]["retiredAt"] = 1700000009999
+        artifacts.import_snapshot(snap)
+        card = next(c for c in artifacts.export_snapshot()["cards"] if c["id"] == "card-1")
+        for field in ("due", "stability", "difficulty", "reps", "lapses", "state"):
+            self.assertEqual(card[field], original[field], field)
+
+    def test_a_never_retired_card_has_no_retiredAt(self):
+        artifacts.import_snapshot(library_snapshot())
+        for card in artifacts.export_snapshot()["cards"]:
+            self.assertNotIn("retiredAt", card)
+
+    def test_block_gen_hash_and_stable_key_are_stored_as_columns(self):
+        snap = library_snapshot()
+        snap["notes"][0]["blocks"][0]["genHash"] = "deadbeef"
+        snap["notes"][0]["blocks"][0]["stableKey"] = "Overview#0"
+        artifacts.import_snapshot(snap)
+        conn = artifacts.connect()
+        try:
+            row = conn.execute(
+                "SELECT gen_hash, stable_key FROM blocks WHERE id=?",
+                (snap["notes"][0]["blocks"][0]["id"],)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["gen_hash"], "deadbeef")
+        self.assertEqual(row["stable_key"], "Overview#0")
+
+    def test_card_stable_key_is_stored_as_a_column(self):
+        artifacts.import_snapshot(self._snapshot_with(
+            card_extra={"stableKey": "abc:transcript:7#0"}))
+        conn = artifacts.connect()
+        try:
+            row = conn.execute("SELECT stable_key FROM cards WHERE id=?",
+                               ("card-1",)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["stable_key"], "abc:transcript:7#0")
+
+
+
 def by_rows(note):
     return next(b for b in note["blocks"] if b["id"] == "b6")["rows"]
 

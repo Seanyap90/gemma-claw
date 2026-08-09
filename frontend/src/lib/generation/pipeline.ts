@@ -11,6 +11,8 @@ import { uuid, now } from "../ids";
 import { ingest, type IngestInput } from "../ingest";
 import { generateFlashcards, generateNoteBody, generateTitle } from "./index";
 import { ingestCkoSource } from "../cko/ingest";
+import { ckoGetSource, sourceStampFrom } from "../cko/client";
+import { stampGeneratedBlocks } from "./identity";
 import { ckoDigestContent } from "../cko/content";
 import { embedFramesAndProvenance } from "../cko/embedFrames";
 import { ckoStageToJobStage, ckoStateToJobStatus } from "../cko/job";
@@ -159,6 +161,17 @@ export async function createNoteFromSources(
           // digest) is an explicit error, same as an ingest failure — no
           // Note is persisted, no silent fallback (I-NC8).
           await emit({ stage: "notes", message: "Writing your notes…" });
+          // P3-2b (I-NC20): the stamp is read BEFORE the digest this note is
+          // generated from, not after. If the source changes mid-generation,
+          // a stamp taken first is older than the note, so P3-4's sweep flags
+          // it stale and the user regenerates -- the harmless direction. A
+          // stamp taken afterwards would assert the note reflects a version of
+          // the source it was never shown, and the note would look current
+          // forever. Non-fatal: a stamp we couldn't read is recorded as
+          // absent ("unknown"), never fabricated from a later read.
+          const stamp = await ckoGetSource(result.sourceId)
+            .then(sourceStampFrom)
+            .catch(() => undefined);
           const content = await ckoDigestContent(result.sourceId);
           let blocks = await generateNoteBody(engine, content, language);
           // P2-5: frames + provenance are enrichment layered on top of an
@@ -170,6 +183,12 @@ export async function createNoteFromSources(
           } catch {
             /* keep the plain generated blocks */
           }
+          // P3-2b (I-NC18/I-NC19): stamped after enrichment, since stableKey's
+          // verbatim branch reads the provenance enrichment attaches -- but
+          // OUTSIDE the try, so a digest outage cannot leave blocks unstamped.
+          // Unstamped means genHash-absent, and I-NC18 reads that as
+          // user-authored and exempts the block from regeneration forever.
+          blocks = stampGeneratedBlocks(blocks);
 
           const note: Note = {
             id: uuid(),
@@ -182,6 +201,7 @@ export async function createNoteFromSources(
             createdAt: now(),
             updatedAt: now(),
             lastOpenedAt: now(),
+            ...stamp,
           };
           await repo.putNote(note);
           ckoNotes.push(note);
@@ -224,6 +244,12 @@ export async function createNoteFromSources(
     if (!isBlank) {
       await emit({ stage: "notes", message: "Writing your notes…", progress: 0.75 });
       blocks = await generateNoteBody(engine, combined, language);
+      // P3-2b: a non-CKO note gets genHash/stableKey too. It has no sourceId
+      // so it is never stale and never regenerated from a source (P3-4's
+      // do-not-modify) -- but I-NC18's "absence means user-authored" is a
+      // property of the block, not of the note's origin, and a blank library
+      // note the user typed must stay distinguishable from a generated one.
+      blocks = stampGeneratedBlocks(blocks);
     }
 
     await emit({ stage: "title", message: "Naming the note…", progress: 0.92 });

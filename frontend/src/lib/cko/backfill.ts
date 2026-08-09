@@ -18,10 +18,11 @@ import type { Repo } from "../db";
 import type { Note } from "../types";
 import type { Engine } from "../engine/types";
 import { uuid } from "../ids";
-import { ckoGetSource, ckoGetSources } from "./client";
+import { ckoGetSource, ckoGetSources, sourceStampFrom } from "./client";
 import { ckoDigestContent } from "./content";
 import { embedFramesAndProvenance } from "./embedFrames";
 import { generateNoteBody } from "../generation";
+import { stampGeneratedBlocks } from "../generation/identity";
 
 export interface BackfillResult {
   total: number;
@@ -66,7 +67,16 @@ export async function backfillCkoNotes(
           } catch {
             /* keep the plain generated blocks */
           }
+          // P3-2b: outside the try, for the reason pipeline.ts gives -- an
+          // unstamped block is an unregenerable block under I-NC18.
+          blocks = stampGeneratedBlocks(blocks);
         }
+        // P3-2b: only a note that was actually generated from the digest gets
+        // a stamp. Without an engine this backfill creates an empty-bodied
+        // note (blocks = []); stamping that would claim a body was generated
+        // against this ETag when none was generated at all, and P3-4 would
+        // then report it as up to date forever.
+        const stamp = engine ? sourceStampFrom(source) : undefined;
         const note: Note = {
           id: uuid(),
           title: source.manifest.title || summary.source_id,
@@ -78,6 +88,7 @@ export async function backfillCkoNotes(
           createdAt,
           updatedAt: createdAt,
           lastOpenedAt: createdAt,
+          ...stamp,
         };
         await repo.putNote(note);
         result.created++;
