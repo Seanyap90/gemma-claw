@@ -2187,6 +2187,92 @@ rebuilt, restarted container.
 | **Acceptance test** | AC-27: a user `proposed` record followed by a unanimous-tier oracle agreement promotes to `active` and takes effect in the read path; the proposed record remains present and attributable; promoting twice is a no-op; absent an oracle pass the record stays `proposed` and does not affect the read path. Majority-tier evidence does **not** promote. |
 | **Spec refs** | I-NC22, ADR-5, §6.5, AC-27 |
 
+**Result — DONE, 2026-08-09.** Two field-name choices weren't fixed anywhere
+in the SPEC and had to be made rather than found — recorded rather than
+silently picked, per Rule 1's spirit, but not escalated as a separate
+question: both are internal, additive, single-consumer JSON keys with no
+product/UX/architecture surface (unlike, say, P3-1's storage-volume choice),
+reversible by construction (nothing else reads them yet). **`promoted_from`**
+on the new `active` record holds the superseded proposed record's `created`
+timestamp — the citation §6.5's "Effect" clause requires, chosen because
+this schema has no record `id`, so `(source_id, content_type, chunk_index,
+created)` is the natural key. **`tier`** on `/correct/promote`'s request body
+names the gate input directly (`"unanimous"`/`"majority"`), reusing the
+aggregator's own vocabulary rather than overloading `status`, which already
+means something else on a correction record.
+
+**Normalization "declared once" means one algorithm, not one function
+across two languages.** `_normalize_correction_text` (`server.py`) is
+byte-identical to `eval/oracle/aggregate_audit.py`'s existing `norm()`
+(strip, then collapse internal whitespace runs) — kept as two
+implementations because the aggregator is a host-side script with no import
+path into media-worker's module, the same "schema is the contract, not the
+script" posture P4-1 already established for the two corrections writers.
+
+**`GET /correct/<sid>` (new, read-only)** — added because `aggregate_audit.py`
+runs on the host and `goclaw-memory` is a named Docker volume, not a host
+bind mount: F-7's literal finding was "aggregate_audit.py ... never reads
+`${sid}-corrections.json`", and there was no HTTP surface for it to do so
+short of the count-only `_corrections_summary` `GET /source/{sid}` already
+returns. Raw records, not a summary — a promotion candidate needs a
+specific record's `chunk_index`/text/`created`/`author`, not a count.
+
+**`POST /correct/promote`** validates input, gates on `tier == "unanimous"`
+(majority is a well-formed non-error outcome, `200 not_promotable`, same
+"request was fine, doesn't apply" convention `/correct` itself already
+uses for `snapshot_not_found`), matches the target `proposed` record by
+`(content_type, chunk_index, normalize(original_text),
+normalize(corrected_text))`, checks idempotency by scanning for an existing
+`active` record whose `promoted_from` already cites the target, and — only
+then — appends via `_write_correction_record` (extended with the new
+optional `promoted_from` kwarg, same additive pattern as `version`/`author`).
+**No auto-promotion, structurally**: the endpoint never computes agreement
+itself, only trusts a caller-declared `tier`/`version` — the same trust
+model `/correct` already applies to caller-declared `author`.
+
+**`aggregate_audit.py` changes are additive, not a rewrite of its gating.**
+`MIN_SURVIVE`, the three-tier classification and the agreement counting are
+byte-for-byte untouched (do-not-modify, verified by diff). New:
+`fetch_proposed()` (mirrors `fetch_chunks()`'s own `docker exec goclaw curl`
+pattern) builds a lookup of existing `proposed` records by the shared match
+key; inside the existing per-candidate loop, a `status == "active"`
+(unanimous) finding whose key is in that lookup becomes a `promotions`
+list entry — new top-level array in `audit-plan.json`, alongside the
+untouched `plan` array — carrying exactly what `/correct/promote` needs.
+`version` is deliberately absent from a promotion entry, the same
+convention `plan` entries already use: supplied at apply time, not baked
+into the plan.
+
+**Verified live against the real stack, the full AC-27 scenario, real
+HTTP — not mocked.** Synthetic isolated source (`test-p45-promote`, cleaned
+up after): (1) a `user:`-authored correction submitted via `/correct` →
+`proposed`, confirmed via the new `GET /correct/<sid>`. (2) Promotion
+attempted at `tier: "majority"` → `200 not_promotable`; `/digest` confirmed
+still uncorrected — AC-27's "majority-tier evidence does not promote" and
+"absent [a qualifying] pass the record stays proposed and does not affect
+the read path", both literally. (3) Promotion at `tier: "unanimous"` →
+`200 ok`, `correction_status: "active"`. `/digest` now shows the correction
+applied (read-path effect). `GET /correct/<sid>` shows **both** records: the
+original `proposed` one untouched, plus a new `active` one carrying
+`promoted_from` pointing at it — "the proposed record remains present and
+attributable," literally 2 records, not 1 rewritten. (4) The identical
+promotion request repeated → `200 already_promoted`, record count
+unchanged at 2 — "promoting twice is a no-op."
+
+**`aggregate_audit.py` itself re-run, not just its logic re-derived.** A
+second synthetic source + two matching synthetic `audit-run{1,2}.json` files
+(K=2, unanimous) plus one pre-existing `proposed` record from a real
+`/correct` call: `python3 eval/oracle/aggregate_audit.py test-p45-agg --k 2`
+produced an `audit-plan.json` with a `promotions` entry carrying the exact
+`chunk_index`, `original_text`/`corrected_text`, and the proposed record's
+own `created`/`author` — the real script, the real subprocess-to-`docker
+exec goclaw curl` path, not a re-implementation exercised in isolation.
+Cleaned up after (`eval/runs/oracle/test-p45-agg/` removed; nothing
+committed).
+
+102/102 existing Python tests (`test_retrieval_units.py`) pass against the
+rebuilt, restarted container.
+
 ---
 
 ### P4-6 — Write-back affordance in the UI

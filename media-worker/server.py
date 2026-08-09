@@ -238,6 +238,22 @@ def facts_for_source(sid):
         return []
 
 
+def _normalize_correction_text(s):
+    """P4-5 (I-NC22, ADR-5, §6.5): the ONE normalization declaration §6.5
+    requires, applied identically by both sides of the promotion match key
+    (content_type, chunk_index, normalize(original_text),
+    normalize(corrected_text)). eval/oracle/aggregate_audit.py's `norm()` is
+    the same rule (strip, then collapse internal whitespace runs to one
+    space) -- kept as two implementations because the aggregator is a
+    separate host-side process with no import path into this module, not
+    because the algorithm differs; per P4-1's own precedent (`_write_correction.sh`
+    and `_write_correction_record` share a schema, not a module), the SCHEMA
+    (here, the algorithm) is the contract, not the code. If this ever
+    changes, `aggregate_audit.py`'s `norm()` must change with it -- F-7 found
+    these two definitions drifting apart once already."""
+    return re.sub(r"\s+", " ", (s or "").strip())
+
+
 def corrections_for_source(sid):
     """CKO Phase E / E3: load the corrections overlay for a source, keyed by
     the same stable (source_id, content_type, chunk_index) as facts (I-CKO2).
@@ -2982,7 +2998,8 @@ def reinspect():
 
 
 def _write_correction_record(source_id, content_type, chunk_index, original_text,
-                              corrected_text, reason, status, version=None, author=None):
+                              corrected_text, reason, status, version=None, author=None,
+                              promoted_from=None):
     """CKO Phase E / E2: append one correction record, atomically. Mirrors
     goclaw/tools/_write_correction.sh's exact JSON schema and append-without-
     rewrite semantics (E1) -- reimplemented here in Python because /correct
@@ -3001,6 +3018,16 @@ def _write_correction_record(source_id, content_type, chunk_index, original_text
     a record written by the chat-facing /correct flow (goclaw's
     correction.sh, which never sends these) has the exact pre-existing shape
     -- no empty/null version or author key added where none existed before.
+
+    promoted_from (P4-5, ADR-5, §6.5): set ONLY on a record written by
+    /correct/promote -- the `created` timestamp of the proposed record this
+    one supersedes, the citation §6.5's "Effect" clause requires. There is no
+    record id in this schema, so (source_id, content_type, chunk_index,
+    created) is the natural key a reader would use to find the record this
+    cites; `created` is included here as a self-contained pointer rather
+    than making a reader reconstruct the rest from context. The proposed
+    record itself is never touched (ADR-5: promotion appends, never rewrites
+    history) -- this field lives only on the NEW active record.
 
     P4-1 (I-NC27, AC-25): the read-modify-write is wrapped in an exclusive
     flock, held across read, merge AND the rename -- not just the write --
@@ -3043,6 +3070,8 @@ def _write_correction_record(source_id, content_type, chunk_index, original_text
                 record["version"] = version
             if author:
                 record["author"] = author
+            if promoted_from:
+                record["promoted_from"] = promoted_from
             payload = {"source_id": source_id, "records": existing + [record]}
             fd, tmp_path = tempfile.mkstemp(dir=ENTRIES, prefix=f".stage-corr-{source_id}-")
             try:
@@ -3219,6 +3248,106 @@ def correct():
     return jsonify(status="ok", chunk_index=chunk_index, correction_status=correction_status,
                    answer=f"correction recorded for chunk {chunk_index} "
                           f"(status={correction_status})"), 200
+
+
+@app.get("/correct/<sid>")
+def get_corrections(sid):
+    """P4-5: read-only, added so eval/oracle/aggregate_audit.py (a host-side
+    script with no filesystem path into the goclaw-memory volume -- it is a
+    named Docker volume, reached only from inside a container) can see
+    EXISTING records, including `proposed` ones, to find promotion
+    candidates (F-7: today it never reads this file at all). Raw records,
+    not the count-only shape _corrections_summary gives GET /source/{sid} --
+    a promotion candidate needs each record's chunk_index and original/
+    corrected text, not just how many there are."""
+    return jsonify(source_id=sid, records=corrections_for_source(sid))
+
+
+@app.post("/correct/promote")
+def promote_correction():
+    """P4-5 (I-NC22, ADR-5, §6.5): the promotion mechanism -- explicit
+    machinery, not a side effect of anything else (F-7). Trusts the caller's
+    declared tier/version as the "oracle evidence" §6.5 requires as input;
+    this endpoint does not itself run or re-derive agreement -- that stays
+    the audit aggregator's job (do-not-modify: its gating, including
+    MIN_SURVIVE, is reused unchanged), matching the same trust model
+    /correct already uses for a caller-declared `author`/`version`."""
+    body = request.get_json(force=True, silent=True) or {}
+    source_id = (body.get("source_id") or "").strip()
+    content_type = (body.get("content_type") or "").strip()
+    chunk_index = body.get("chunk_index")
+    original_text = body.get("original_text") or ""
+    corrected_text = body.get("corrected_text") or ""
+    tier = (body.get("tier") or "").strip()
+    version = (body.get("version") or "").strip()
+    reason = (body.get("reason") or "").strip()
+
+    if (not source_id or not content_type or chunk_index is None
+            or not original_text or not corrected_text or not version):
+        return jsonify(status="bad_request", chunk_index=None,
+                       answer="source_id, content_type, chunk_index, original_text, "
+                              "corrected_text, and version are all required"), 400
+    if content_type not in ("transcript", "visual"):
+        return jsonify(status="bad_request", chunk_index=None,
+                       answer=f"content_type must be 'transcript' or 'visual', "
+                              f"got {content_type!r}"), 400
+    if isinstance(chunk_index, bool) or not isinstance(chunk_index, int) or chunk_index < 0:
+        return jsonify(status="bad_request", chunk_index=None,
+                       answer="chunk_index must be a non-negative integer"), 400
+    if tier not in ("unanimous", "majority"):
+        return jsonify(status="bad_request", chunk_index=chunk_index,
+                       answer="tier must be 'unanimous' or 'majority'"), 400
+
+    # Gate (§6.5): only the unanimous tier promotes. Majority evidence is a
+    # well-formed, expected outcome -- AC-27 -- not an error, so this is 200
+    # with a status, the same "request was fine, doesn't apply" convention
+    # /correct itself already uses for snapshot_not_found/ambiguous_unresolvable.
+    if tier != "unanimous":
+        return jsonify(status="not_promotable", chunk_index=chunk_index,
+                       answer="majority-tier evidence does not promote; "
+                              "the record stays proposed"), 200
+
+    norm_orig = _normalize_correction_text(original_text)
+    norm_corr = _normalize_correction_text(corrected_text)
+
+    def matches(r):
+        return (r.get("content_type") == content_type and r.get("chunk_index") == chunk_index
+                and _normalize_correction_text(r.get("original_text")) == norm_orig
+                and _normalize_correction_text(r.get("corrected_text")) == norm_corr)
+
+    records = corrections_for_source(source_id)
+    proposed = [r for r in records if r.get("status") == "proposed" and matches(r)]
+    if not proposed:
+        return jsonify(status="not_found", chunk_index=chunk_index,
+                       answer="no proposed record matches (content_type, chunk_index, "
+                              "normalized original_text, normalized corrected_text)"), 200
+    # The freshest matching proposed submission is the one being promoted;
+    # any earlier duplicates are untouched (append-only -- ADR-5).
+    target = max(proposed, key=lambda r: r.get("created") or "")
+
+    # Idempotency (§6.5): promoting an already-promoted record is a no-op
+    # success, not an error -- a caller re-running an apply script after a
+    # partial failure must be able to retry safely.
+    already = any(r.get("status") == "active" and r.get("promoted_from") == target.get("created")
+                 for r in records)
+    if already:
+        return jsonify(status="already_promoted", chunk_index=chunk_index,
+                       answer="this proposed record was already promoted"), 200
+
+    try:
+        _write_correction_record(
+            source_id, content_type, chunk_index, target["original_text"],
+            target["corrected_text"], reason or target.get("reason") or "oracle promotion",
+            "active", version=version, author="gemini-oracle",
+            promoted_from=target.get("created"))
+    except Exception as e:
+        app.logger.warning("promotion write failed for %s: %s", source_id, e)
+        return jsonify(status="write_failed", chunk_index=chunk_index,
+                       answer=f"failed to write promotion: {e}"), 500
+
+    return jsonify(status="ok", chunk_index=chunk_index, correction_status="active",
+                   promoted_from=target.get("created"),
+                   answer=f"promoted proposed record from chunk {chunk_index} to active"), 200
 
 
 # ── artifacts.db — P3-1 (NITRO-CKO-BACKLOG.md, ADR-4, I-NC29, §6.6, §7.6) ───
