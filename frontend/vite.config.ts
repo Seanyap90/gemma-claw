@@ -21,6 +21,17 @@ const CKO_PREFIX = "/cko";
  * comment), so unlike ckoProxy() this attaches no header. */
 const LLAMA_PREFIX = "/llm";
 
+/* Same reasoning again, for goclaw's runtime WS (P6-2, NITRO-CKO-BACKLOG.md).
+ * goclaw's own origin checker (goclaw.json5's gateway.allowedOrigins) is a
+ * strict allowlist that does NOT include the Vite dev server's origin
+ * (localhost:5173, or a Tailscale IP:5173 from another device) -- only
+ * goclaw's own published ports. A same-origin proxy sidesteps that (the
+ * upgrade request's Origin is rewritten below to one of the allowed values,
+ * server-side, same as ckoProxy attaches the API key server-side) rather
+ * than widening goclaw's allowlist to every device this app might be
+ * reached from. */
+const GOCLAW_PREFIX = "/agent";
+
 /* Why a proxy rather than direct browser -> :9000 calls:
  *
  * 1. CORS. media-worker only echoes Access-Control-Allow-Origin for origins
@@ -47,6 +58,9 @@ function ckoProxy(mode: string): Record<string, ProxyOptions> {
   const apiKey = env.MEDIA_WORKER_API_KEY ?? "";
 
   const llamaTarget = env.LLAMA_SERVER_URL || "http://localhost:8080";
+  const goclawTarget = env.GOCLAW_URL || "http://localhost:18789";
+  // Must be a literal entry in goclaw.json5's gateway.allowedOrigins.
+  const goclawOrigin = env.GOCLAW_ORIGIN || "http://localhost:18789";
 
   return {
     [CKO_PREFIX]: {
@@ -66,6 +80,17 @@ function ckoProxy(mode: string): Record<string, ProxyOptions> {
       target: llamaTarget,
       changeOrigin: true,
       rewrite: (path) => path.slice(LLAMA_PREFIX.length) || "/",
+    },
+    [GOCLAW_PREFIX]: {
+      target: goclawTarget,
+      ws: true,
+      changeOrigin: true,
+      rewrite: (path) => path.slice(GOCLAW_PREFIX.length) || "/",
+      configure: (proxy) => {
+        proxy.on("proxyReqWs", (proxyReq) => {
+          proxyReq.setHeader("origin", goclawOrigin);
+        });
+      },
     },
   };
 }

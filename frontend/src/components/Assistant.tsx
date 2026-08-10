@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Paperclip, X } from "lucide-react";
 import { useApp } from "../lib/app";
 import { chatAnswer } from "../lib/generation";
+import { GoclawClient } from "../lib/chat/goclawClient";
+import { askAboutSource } from "../lib/chat/noteChat";
 import { ingest } from "../lib/ingest";
 import { renderMarkdown } from "../lib/markdown";
 import { uuid, now } from "../lib/ids";
@@ -43,6 +45,22 @@ export default function Assistant({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Lazily connected, one connection reused across sends for this note's
+  // lifetime -- only CKO-backed notes (note.sourceId set) ever touch this;
+  // a non-CKO note keeps using `engine` exactly as before (P6-2,
+  // NITRO-CKO-BACKLOG.md: goclaw's tools are CKO-specific, so routing a
+  // blank/PDF/DOCX note's chat through the agent loop would have nothing
+  // useful to ground on).
+  const goclawRef = useRef<GoclawClient | null>(null);
+  async function getGoclawClient(): Promise<GoclawClient> {
+    if (!goclawRef.current) {
+      const c = new GoclawClient();
+      await c.connect();
+      goclawRef.current = c;
+    }
+    return goclawRef.current;
+  }
+  useEffect(() => () => goclawRef.current?.close(), []);
 
   useEffect(() => {
     repo?.chatFor(note.id).then(setTurns);
@@ -55,7 +73,10 @@ export default function Assistant({
   async function send(question: string, attachments: Attachment[] = []) {
     if (!question.trim() || busy) return;
     setErr(null);
-    if (!engine) {
+    // A CKO-backed note answers over goclaw's runtime (askAboutSource
+    // below), which needs no `engine` at all -- only a non-CKO note falls
+    // through to the plain completion call, which does.
+    if (!note.sourceId && !engine) {
       setErr("Set up your engine in Settings first (pick Local or add a key).");
       return;
     }
@@ -82,16 +103,33 @@ export default function Assistant({
     setBusy(true);
     setStreaming("");
     try {
-      let acc = "";
-      const full = await chatAnswer(engine, note, history, modelQuestion, (d) => {
-        acc += d;
-        setStreaming(acc);
-      });
+      let full: string;
+      if (note.sourceId) {
+        // Grounded over the CKO via goclaw's agent loop (P6-2). Not
+        // streamed token-by-token: a run classified "degraded" (I-NC11 --
+        // every retrieval attempt failed) discards whatever prose the model
+        // produced and substitutes a stated-outage message instead, so
+        // streaming that prose live would show the user text this contract
+        // explicitly promises they'll never see.
+        const client = await getGoclawClient();
+        const result = await askAboutSource(client, note.sourceId, note.id, modelQuestion);
+        full = result.text;
+      } else {
+        // Guaranteed non-null: the guard above returns early for a non-CKO
+        // note (note.sourceId absent) when engine is unset.
+        if (!engine) throw new Error("Set up your engine in Settings first (pick Local or add a key).");
+        let acc = "";
+        full = await chatAnswer(engine, note, history, modelQuestion, (d) => {
+          acc += d;
+          setStreaming(acc);
+        });
+        full = full || acc;
+      }
       const asst: ChatTurn = {
         id: uuid(),
         noteId: note.id,
         role: "assistant",
-        content: full || acc,
+        content: full,
         at: now(),
       };
       await repo?.putChat(asst);

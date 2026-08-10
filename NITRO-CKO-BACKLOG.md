@@ -624,8 +624,9 @@ video, so it is a change to the video read path, not an isolated addition.
 | P3-2b | **Done, 2026-08-09** — merge keys and stamps captured pre-cutover; five Rule 1 escalations resolved by the operator; `source_etag` byte-identical, verified live on the real 59-source corpus; live `artifacts.db` migrated. **FINDING fixed, 2026-08-09**: the verified defect in shipped P2-5 `stableKeyFor` (a heading and the first block beneath it always collided, and a heading's ordinal encoded the previous section's length) is resolved — headings now key into a separate `#H<n>` numberspace (`headingKeyFor` in `cko/blockProvenance.ts`) counting only headings, so they can neither collide with a content key nor drift when content is inserted/removed. `applyProvenance` falls back to the pre-fix key so bundles already exported still round-trip (Rule 3, additive). 297/297 frontend tests pass. | Resequencing: these fields have no dependency on the HTTP store, so they land while IndexedDB is still authoritative |
 | P3-5 (merge logic only) | **Done, 2026-08-09** — `generation/regenerate.ts`: `classifyBlock` (I-NC18 three-way split), `regenerationNeedsConfirmation` (AC-11), `mergeBlocks` (I-NC10/I-NC18/I-NC19, AC-17/AC-18), `mergeCards` (I-NC9, AC-10, retirement not deletion). 15 new tests plus full suite (312/312 frontend) | Resequenced ahead of P3-3, same rationale as P3-2b: pure functions over `Block[]`/`Flashcard[]`, no HTTP-store dependency. **Not done**: the `MW/server.py` route and UI wiring that actually calls these during a live regeneration — that half needs P3-3's store and stays blocked on it |
 | P6-1 | **Done, 2026-08-10** — `frontend/docs/chat-ws-contract.md`, verified against the live goclaw container (real round trip, not just read off the source) | None — P6-1 only depends on P0-3, already done |
-| **FINDING: P6 has a circular dependency as written.** P3-3 requires Q-4 resolved; Q-4 requires P6-4; P6-4 requires P6-2; **P6-2's own Dependencies line lists P3-3.** None of these four can go first as spec'd. | **Open, 2026-08-10** | Resolution path (not yet built): ship P6-2 with turns held client-side (IndexedDB/in-memory) rather than through the not-yet-existing P3-3 store — enough for P6-4/Q-4 — and defer "chat turns as durable server-owned artifacts" until after P3-3 lands for real, same resequencing pattern as P3-2b/P3-5 |
-| P3-3, P3-4, rest of P3-5, P6-2 (full/durable), P6-3, P6-4, P7 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4). P6-2/P6-3/P6-4 additionally blocked by the circular-dependency finding above until its resolution is built |
+| **FINDING: P6 has a circular dependency as written.** P3-3 requires Q-4 resolved; Q-4 requires P6-4; P6-4 requires P6-2; **P6-2's own Dependencies line lists P3-3.** None of these four can go first as spec'd. | **Resolved by resequencing, 2026-08-10** | The proposed resolution shipped: P6-2's note-scoped slice (below) holds turns client-side and depends on neither P0-5 nor P3-3 |
+| P6-2 (note-scoped slice) | **Done, 2026-08-10** — `lib/chat/goclawClient.ts` + `lib/chat/noteChat.ts`, wired into `Assistant.tsx` for CKO-backed notes; 19 new tests, verified live through the dev-server proxy (a real default-URL bug caught only by the live check, fixed and pinned). Corpus-scoped chat, the real reverse proxy (P0-5), and durable server-owned persistence (P3-3) are NOT part of this slice | Unblocks P6-4/Q-4's need for a chat route to exist; the durable/corpus-scoped remainder still waits on P0-5/P3-3 |
+| P3-3, P3-4, rest of P3-5, P6-2 (corpus-scoped + durable), P6-3, P6-4, P7 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4). P6-4 can now proceed against the note-scoped P6-2 slice without waiting on P3-3 |
 
 ### Open spec questions
 
@@ -2995,6 +2996,73 @@ accumulated enough history to overflow first.
 | **Do-not-modify** | Chat turns, which are never regenerated. The runtime's session history semantics. |
 | **Acceptance test** | A note-scoped question is answered with retrieval grounding and its turns persist. Grounding degrades retrieve → digest → stated outage, and **never** to the generated summary. |
 | **Spec refs** | I-NC11, I-NC33, §6.11, §7.4 |
+
+**Result — note-scoped slice done, 2026-08-10; corpus-scoped and P0-5/P3-3
+not started.** Resequenced per the circular-dependency finding above:
+`Dependencies` as written (P0-5, P3-3) would make this task unbuildable
+until both land, so this slice depends on neither — turns persist via the
+existing `repo.putChat` (IndexedDB), same as today, not through the
+not-yet-built `/api/cko/artifacts/*`. P0-5's real reverse proxy is still
+substituted by a dev-only same-origin proxy, same pattern as P2-2's CKO
+bridge and the `/llm` local-engine proxy.
+
+**Built.** `lib/chat/goclawClient.ts` — a JSON-RPC client over goclaw's `/ws`
+built strictly from P6-1's contract doc (request/response correlation,
+`chat.send`'s multi-message stream terminated by exactly one of
+done/error/aborted, connection-loss handling that rejects pending calls and
+synthesizes a terminal `error` for any in-flight stream rather than hanging
+them). `lib/chat/noteChat.ts` — ties that to a specific CKO-backed note: a
+per-note session key (`note-<id>`) so history round-trips, and a grounding
+instruction naming the note's `source_id`. `vite.config.ts` gains a same-
+origin `/agent` WS proxy (mirrors `CKO_PREFIX`/`LLAMA_PREFIX`), rewriting the
+upgrade request's `Origin` header server-side to a literal entry in
+`goclaw.json5`'s `allowedOrigins` — goclaw's own allowlist has no
+localhost/Tailscale fallback once any origin is configured (same fact P6-1's
+contract doc records), so the dev server's real origin would otherwise be
+rejected outright. `Assistant.tsx` routes a CKO-backed note's chat through
+`askAboutSource` instead of the plain `chatAnswer` completion call; a
+non-CKO note is untouched (goclaw's only tool is CKO-specific, nothing to
+ground a blank/PDF/DOCX note on).
+
+**I-NC11's "never falls back to the generated summary", read literally.**
+The agent's single tool is `bash` (`goclaw/vendor/goclaw/internal/tools/
+bash.go`) — `retrieve.sh`/`digest.sh` are exec-allowlisted SCRIPT names
+inside a command string, not separate tools, so grounding is detected by
+inspecting `tool_result.input.command` for those names, not by tool name.
+Degraded is defined as "retrieval attempted at least once and every attempt
+failed" (a later `digest.sh` success after a failed `retrieve.sh` is NOT
+degraded — tested). On a degraded run, `askAboutSource` discards the
+model's streamed text entirely and returns a stated-outage message instead —
+consequently the run is NOT streamed token-by-token into the UI (unlike the
+plain-engine path), since showing prose live that might get discarded once
+`done` arrives would itself violate "never," even briefly.
+
+**Known gap, stated rather than silently accepted:** this only catches "the
+model tried to ground and failed." It cannot detect "the model never tried
+to ground at all" — that requires knowing an answer *should* have used
+retrieval, which is intent resolution (P7, not built). Not claimed as solved.
+
+**Verified.** 19 new unit tests (`goclawClient.test.ts`,
+`noteChat.test.ts`) — connection correlation, concurrent streams not
+crossing, the degrade/no-degrade matrix above. A real bug caught only by
+live testing, not by the unit tests (a fake socket accepts any URL): the
+client's default URL was `/agent` — correct-looking, but the proxy only
+strips the prefix and forwards the rest, and goclaw's route is `/ws`, so it
+silently hit goclaw's `/` (a 302 to `/chat`, not a WS upgrade) and only
+surfaced as a connect timeout. Found via a live round trip against the
+running `goclaw` container through the dev-server proxy, fixed to
+`/agent/ws`, and pinned with a regression test (`FakeSocket` accepts any URL,
+so the test asserts the literal default rather than relying on a live
+failure to catch a regression). Re-verified live after the fix (`session.new`
+→ `chat.send` → `done` through the proxy, not just directly against goclaw).
+Full suite 330/330 frontend, `tsc --noEmit` clean, production build clean.
+
+**Not verified: the actual React UI in a browser.** No browser-automation
+tool was available in this session to click through `Assistant.tsx` and
+watch a real conversation render — the WS protocol, the proxy, and the
+grounding/degrade logic are all verified live; the component wiring itself
+is only typechecked and build-clean, not click-tested. Flagged per this
+repo's own convention rather than claimed as fully verified.
 
 ---
 
