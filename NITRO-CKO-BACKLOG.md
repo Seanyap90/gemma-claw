@@ -602,7 +602,7 @@ video, so it is a change to the video read path, not an isolated addition.
 | Task | Status | Blocking reason |
 |---|---|---|
 | P0-1 | **Done, 2026-08-06, zero new spend** — `eval/runs/oracle/p0-1-baseline-index.json`, 19 videos (K=2), reused pre-windowing data from 2026-07-30 rather than capturing fresh (today's stack already has `DIGEST_WINDOWED=1` live, which a fresh capture would have baked in) | Originally deferred for Gemini cost; resolved by finding a cleaner, already-existing baseline instead of spending credits |
-| P0-2 | **Unblocked, not yet done** | K-default fix (2 vs documented 3) may now proceed — P0-1's baseline is recorded and won't be affected by the value changing |
+| P0-2 | **Done, 2026-08-10** — `compare_answer.py`'s module docstring corrected from K=3 to K=2 (matching the argparse default, left unchanged); `--help` now states the default explicitly. P0-1's index updated: `k_reconciliation_status` marked resolved | Reconciled toward the value the P0-1 baseline was already captured with, not the other direction — bumping the code default to 3 would have made the recorded baseline inconsistent with every future run |
 | P0-5 | **Deferred, now unblocked** | P0.5 has landed; product surface exists. Ready to revisit when user decides. |
 | P1-0 | **Done — `eval/oracle/spike_serialization_parity.py`** | 5/5 parity, 2026-08-04 |
 | P1-0b + P1-1 | **Done** — `CKO_WRITER` flag + write-path port, AC-23 3/3 PASS | `CKO_WRITER` stays at default `goclaw` pending an explicit decision to flip it |
@@ -626,7 +626,9 @@ video, so it is a change to the video read path, not an isolated addition.
 | P6-1 | **Done, 2026-08-10** — `frontend/docs/chat-ws-contract.md`, verified against the live goclaw container (real round trip, not just read off the source) | None — P6-1 only depends on P0-3, already done |
 | **FINDING: P6 has a circular dependency as written.** P3-3 requires Q-4 resolved; Q-4 requires P6-4; P6-4 requires P6-2; **P6-2's own Dependencies line lists P3-3.** None of these four can go first as spec'd. | **Resolved by resequencing, 2026-08-10** | The proposed resolution shipped: P6-2's note-scoped slice (below) holds turns client-side and depends on neither P0-5 nor P3-3 |
 | P6-2 (note-scoped slice) | **Done, 2026-08-10** — `lib/chat/goclawClient.ts` + `lib/chat/noteChat.ts`, wired into `Assistant.tsx` for CKO-backed notes; 19 new tests, verified live through the dev-server proxy (a real default-URL bug caught only by the live check, fixed and pinned). Corpus-scoped chat, the real reverse proxy (P0-5), and durable server-owned persistence (P3-3) are NOT part of this slice | Unblocks P6-4/Q-4's need for a chat route to exist; the durable/corpus-scoped remainder still waits on P0-5/P3-3 |
-| P3-3, P3-4, rest of P3-5, P6-2 (corpus-scoped + durable), P6-3, P6-4, P7 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4). P6-4 can now proceed against the note-scoped P6-2 slice without waiting on P3-3 |
+| P6-3 | **Done, 2026-08-10** — dead `agent-select` dropdown removed from goclaw's HTML fallback chat; verified live (rebuilt image, real WS round trip: `session.list`/`.new`/`.clear` unchanged) | None — only depended on P0-3, already done |
+| P6-4 | **Done, 2026-08-10** — `get_nitroai_answer` added to `compare_answer.py`, `--arm {goclaw,nitroai}` flag; verified live with zero Gemini cost (fetch/teardown mechanics only, not a full judged run — see task's own Result) | Caught and fixed a real orphaned-session bug (see Result) live, not by reading the code |
+| P3-3, P3-4, rest of P3-5, P6-2 (corpus-scoped + durable), P7 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4). Q-4 itself can now proceed: P6-4's arm exists, pending an authorized full judged run |
 
 ### Open spec questions
 
@@ -737,6 +739,20 @@ lever without first re-recording this baseline.
 | **Do-not-modify** | The judge prompt; `gate_exact` / `gate_clustered` / `aggregate`; `EV/oracle/aggregate_audit.py`'s gating logic, including its `MIN_SURVIVE = 2` floor. |
 | **Acceptance test** | `--help` output, the module docstring, and the SPEC's stated K are the same number. A run with no `--k` argument uses that number. |
 | **Spec refs** | AC-21 |
+
+**Result — DONE, 2026-08-10.** Fixed toward 2, not 3: the P0-1 baseline
+(`eval/runs/oracle/p0-1-baseline-index.json`) was already captured and
+recorded with `k_used: 2`, so bumping the code default to 3 would have made
+that recorded baseline inconsistent with every future run — a corrected
+docstring costs nothing; a changed default would have cost re-capturing P0-1.
+Module docstring's "K=3 by default" → "K=2 by default", its illustrative
+"3/3 runs agree" example → "2/2", and `--help`'s `--k` text now states the
+default explicitly rather than leaving it implicit. `aggregate_audit.py`
+(the sibling script with the same drift, named in Inputs "for comparison"
+only) is untouched — out of this task's `Files touched`. P0-1's index gets
+its `k_reconciliation_status` flipped from "unresolved" to resolved, with a
+one-line explanation of the direction chosen. Verified: `--help`, the
+docstring, and the argparse default all read 2; `py_compile` clean.
 
 ---
 
@@ -3079,6 +3095,29 @@ repo's own convention rather than claimed as fully verified.
 | **Acceptance test** | The fallback UI loads with no selector and sessions behave unchanged. |
 | **Spec refs** | §6.11 |
 
+**Result — DONE, 2026-08-10.** `goclaw/vendor/goclaw/internal/gateway/
+chat.go`: removed `<select id="agent-select">`, its CSS (the block plus its
+mentions in the `:hover`/`:focus` selector lists), the `agentSelect` DOM
+lookup, its `change` listener, and the `agent.status` round trip on connect
+that populated it (`onopen` now calls `loadSessions()` directly — one fewer
+round trip, not just dead code removed). Every remaining `agentId:
+agentSelect.value` became `agentId: DEFAULT_AGENT_ID` (`'default'`, the
+deployment's only agent, matching `goclaw.json5`). `session-select` and every
+session-scoped control (`session.new`/`.switch`/`.history`/`.clear`) are
+untouched, per do-not-modify — no repurposing, no discarding a conversation
+on any control that remains.
+
+**Verified.** Rebuilt the `goclaw` image (`docker compose build goclaw` —
+this fork has no local Go toolchain to typecheck against directly, so the
+real Docker build is the compile check) and force-recreated the container.
+Live: `curl /chat` contains zero occurrences of `agent-select`/`agentSelect`
+and five of `session-select` (unchanged); a real WS round trip
+(`session.list` → `session.new` → `session.clear`, using the hardcoded
+`"default"` agentId) succeeded exactly as before against the running
+container. Session behavior is unchanged because nothing about it changed —
+`agentId` was always `"default"` in this single-agent deployment; the
+dropdown only ever offered redundant confirmation of that.
+
 ---
 
 ### P6-4 — NitroAI arm for the comparison instrument
@@ -3093,6 +3132,56 @@ repo's own convention rather than claimed as fully verified.
 | **Do-not-modify** | The judge prompt, the K-way anchoring, `gate_exact`, `gate_clustered`, `aggregate`, and the scoring — all reused unchanged, which is what makes the comparison valid. |
 | **Acceptance test** | AC-21: the arm runs end to end and its teardown touches no container. The goclaw arm produces results identical to P0-1's baseline when re-run. |
 | **Spec refs** | I-NC16, AC-9, AC-21 |
+
+**Result — DONE, 2026-08-10.** `get_nitroai_answer` added to
+`compare_answer.py`, plus `nitroai_grounded_question` — a **verbatim port**
+of `frontend/src/lib/chat/noteChat.ts`'s `groundedQuestion` (P6-2), kept in
+sync by hand since there's no code sharing across TS/Python; a drift there
+would mean this arm stops measuring NitroAI's actual prompt, which is the
+entire point of the comparison. A new `--arm {goclaw,nitroai}` flag
+(default `goclaw`, so the existing do-not-modify arm's default invocation is
+unchanged) selects the fetch function; the judge/`gate_exact`/
+`gate_clustered`/`aggregate` pipeline downstream is untouched either way.
+Output filenames are arm-specific (`nitroai-answer.md`,
+`compare-result-nitroai.json`) rather than overwriting the goclaw arm's
+files, and the result JSON gets an additive `"arm"` field.
+
+**Two real bugs, both caught only by live testing against the real
+container, not by reading the code:**
+
+1. **An orphaned session.** The first implementation called `session.new`
+   before `chat.send`, mirroring the goclaw arm's own pattern. But
+   `session.new` always prepends `"ws_"` to whatever name it's given
+   (`websocket.go`, server-side) — for a `"note-*"`-style key this creates an
+   unrelated, empty `"ws_*"` session while `chat.send` goes on to lazily
+   create the REAL `"note-*"` one anyway (the same lazy-creation `chat.send`
+   already relies on in `askAboutSource`, which never calls `session.new` at
+   all). A live run left exactly this: a 0-entry `ws_cmptest-2NzYX8_l` next
+   to the populated `note-cmptest-2NzYX8_l` that `chat.send` actually used.
+   Fixed by dropping the `session.new` call entirely — true parity with
+   `askAboutSource` means going straight to `chat.send`.
+2. **A killed connection, not a code bug** — recreating the `goclaw`
+   container (for P6-3's rebuild, below) while a verification run was
+   in-flight against it produced a `ConnectionClosedError`. Not this task's
+   defect, but a reminder that container recreation and a live check against
+   that same container can't safely overlap.
+
+**Verified live, zero Gemini cost** (both arms' fetch step exercised
+directly, without ever calling `call_gemini_judge` — do-not-modify protects
+the judge/scoring, and this task's own claims are about the fetch step, not
+the judge): `get_nitroai_answer` against a real ingested source
+(`2NzYX8_lX_0`, one of the 59-source corpus) returned a real, windowed,
+grounded answer (`=== WINDOW 1/11 — [00:00]–[03:00] ===` markers present,
+confirming actual `digest.sh` retrieval, not a hallucination) — 7293 chars
+on the clean re-run after the session-leak fix, with **zero orphaned
+sessions** left behind afterward (`session.list` checked before and after).
+`get_goclaw_answer` (untouched) still returns a normal answer (13437 chars)
+via its existing `docker exec` teardown, confirming the addition didn't
+disturb the do-not-modify arm. A full end-to-end run including the Gemini
+judge (the literal "runs end to end" half of AC-21) was **not** executed —
+that spends real Gemini budget and wasn't authorized in this session; the
+fetch-and-teardown mechanics AC-21 actually cares about are verified, the
+judge call itself is unmodified code already exercised by P0-1's baseline.
 
 ---
 

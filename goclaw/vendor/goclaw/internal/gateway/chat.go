@@ -104,7 +104,7 @@ html.light #header .logo {
 	color: var(--text);
 	transition: border-color 0.3s;
 }
-#theme-btn:hover, #clear-btn:hover, #toggle-tools-btn:hover, #agent-select:hover, #session-select:hover, #new-session-btn:hover { border-color: var(--accent); }
+#theme-btn:hover, #clear-btn:hover, #toggle-tools-btn:hover, #session-select:hover, #new-session-btn:hover { border-color: var(--accent); }
 #toggle-tools-btn {
 	background: none;
 	border: 1px solid var(--border);
@@ -120,19 +120,7 @@ html.light #header .logo {
 	border-color: var(--accent);
 	color: var(--accent);
 }
-#agent-select {
-	background: var(--bg-input);
-	border: 1px solid var(--border);
-	border-radius: 6px;
-	padding: 0.3rem 0.5rem;
-	font-size: 0.85rem;
-	color: var(--text);
-	font-family: inherit;
-	outline: none;
-	cursor: pointer;
-	transition: background 0.3s, border-color 0.3s, color 0.3s;
-}
-#agent-select:focus, #session-select:focus { border-color: var(--accent); }
+#session-select:focus { border-color: var(--accent); }
 #session-select {
 	background: var(--bg-input);
 	border: 1px solid var(--border);
@@ -383,7 +371,6 @@ html.light #header .logo {
 <body>
 <div id="header">
 	<h1>GoClaw</h1>
-	<select id="agent-select" title="Select agent"></select>
 	<select id="session-select" title="Select session"></select>
 	<button id="new-session-btn" title="New session">+ New</button>
 	<span class="spacer"></span>
@@ -411,7 +398,12 @@ html.light #header .logo {
 	var themeBtn = document.getElementById('theme-btn');
 	var clearBtn = document.getElementById('clear-btn');
 	var stopBtn = document.getElementById('stop-btn');
-	var agentSelect = document.getElementById('agent-select');
+	// P6-3 (NITRO-CKO-BACKLOG.md): the deployed configuration declares
+	// exactly one agent (goclaw.json5), so a selector was dead UI --
+	// removed rather than repurposed as a worker selector (do-not-modify:
+	// switching worker mid-thread must not discard the conversation, and
+	// there is no such control here to accidentally wire that way).
+	var DEFAULT_AGENT_ID = 'default';
 	var sessionSelect = document.getElementById('session-select');
 	var newSessionBtn = document.getElementById('new-session-btn');
 	var toggleToolsBtn = document.getElementById('toggle-tools-btn');
@@ -461,21 +453,12 @@ html.light #header .logo {
 		ws.send(JSON.stringify({
 			jsonrpc: '2.0',
 			method: 'session.clear',
-			params: { agentId: agentSelect.value, sessionKey: sessionSelect.value },
+			params: { agentId: DEFAULT_AGENT_ID, sessionKey: sessionSelect.value },
 			id: 'clear'
 		}));
 		messagesEl.innerHTML = '';
 		currentAssistant = null;
 		toolEls = {};
-		loadSessions();
-	});
-
-	agentSelect.addEventListener('change', function() {
-		messagesEl.innerHTML = '';
-		currentAssistant = null;
-		toolEls = {};
-		if (!ws || ws.readyState !== WebSocket.OPEN) return;
-		// Load sessions for the new agent
 		loadSessions();
 	});
 
@@ -485,7 +468,7 @@ html.light #header .logo {
 		ws.send(JSON.stringify({
 			jsonrpc: '2.0',
 			method: 'session.switch',
-			params: { agentId: agentSelect.value, sessionKey: sessionSelect.value },
+			params: { agentId: DEFAULT_AGENT_ID, sessionKey: sessionSelect.value },
 			id: 'session-switch'
 		}));
 		messagesEl.innerHTML = '';
@@ -494,7 +477,7 @@ html.light #header .logo {
 		ws.send(JSON.stringify({
 			jsonrpc: '2.0',
 			method: 'session.history',
-			params: { agentId: agentSelect.value, sessionKey: sessionSelect.value },
+			params: { agentId: DEFAULT_AGENT_ID, sessionKey: sessionSelect.value },
 			id: 'history'
 		}));
 	});
@@ -506,7 +489,7 @@ html.light #header .logo {
 		ws.send(JSON.stringify({
 			jsonrpc: '2.0',
 			method: 'session.new',
-			params: { agentId: agentSelect.value, name: name || '' },
+			params: { agentId: DEFAULT_AGENT_ID, name: name || '' },
 			id: 'session-new'
 		}));
 	});
@@ -516,7 +499,7 @@ html.light #header .logo {
 		ws.send(JSON.stringify({
 			jsonrpc: '2.0',
 			method: 'session.list',
-			params: { agentId: agentSelect.value },
+			params: { agentId: DEFAULT_AGENT_ID },
 			id: 'sessions'
 		}));
 	}
@@ -733,13 +716,7 @@ html.light #header .logo {
 				clearTimeout(reconnectTimer);
 				reconnectTimer = null;
 			}
-			// Fetch available agents first, then load history
-			ws.send(JSON.stringify({
-				jsonrpc: '2.0',
-				method: 'agent.status',
-				params: {},
-				id: 'agents'
-			}));
+			loadSessions();
 		};
 
 		ws.onclose = function() {
@@ -763,27 +740,6 @@ html.light #header .logo {
 					return;
 				}
 				if (!resp.result) return;
-
-				// Handle agent.status response
-				if (resp.id === 'agents') {
-					var agents = resp.result.agents || [];
-					agentSelect.innerHTML = '';
-					for (var i = 0; i < agents.length; i++) {
-						var opt = document.createElement('option');
-						opt.value = agents[i].id;
-						opt.textContent = agents[i].name || agents[i].id;
-						agentSelect.appendChild(opt);
-					}
-					if (agents.length === 0) {
-						var opt = document.createElement('option');
-						opt.value = 'default';
-						opt.textContent = 'default';
-						agentSelect.appendChild(opt);
-					}
-					// Load sessions for the selected agent
-					loadSessions();
-					return;
-				}
 
 				// Handle session.list response
 				if (resp.id === 'sessions') {
@@ -815,7 +771,7 @@ html.light #header .logo {
 					ws.send(JSON.stringify({
 						jsonrpc: '2.0',
 						method: 'session.switch',
-						params: { agentId: agentSelect.value, sessionKey: sessionSelect.value },
+						params: { agentId: DEFAULT_AGENT_ID, sessionKey: sessionSelect.value },
 						id: 'session-restore'
 					}));
 					messagesEl.innerHTML = '';
@@ -824,7 +780,7 @@ html.light #header .logo {
 					ws.send(JSON.stringify({
 						jsonrpc: '2.0',
 						method: 'session.history',
-						params: { agentId: agentSelect.value, sessionKey: sessionSelect.value },
+						params: { agentId: DEFAULT_AGENT_ID, sessionKey: sessionSelect.value },
 						id: 'history'
 					}));
 					return;
@@ -1100,7 +1056,7 @@ html.light #header .logo {
 		ws.send(JSON.stringify({
 			jsonrpc: '2.0',
 			method: 'chat.send',
-			params: { agentId: agentSelect.value, text: text, sessionKey: sessionSelect.value },
+			params: { agentId: DEFAULT_AGENT_ID, text: text, sessionKey: sessionSelect.value },
 			id: msgId
 		}));
 

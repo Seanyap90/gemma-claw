@@ -16,12 +16,16 @@ omissions), rather than us trying to match Gemini's separately-generated bullet
 points against goclaw-gemma's freeform prose, which would need a fuzzy semantic
 matcher for little extra signal.
 
-K=3 by default (matches the audit arm's rigor): the goclaw answer is fixed
-across all K judge calls, so K samples the JUDGE's non-determinism, not the
-underlying answer. Findings are aggregated with the same agreement gate as
-aggregate_audit.py -- unanimous (K/K) / majority (>=ceil(K/2)) / fluke (dropped)
--- so a report backed by "3/3 runs agree" is distinguishable from "1/3, possibly
-a judge hallucination". factual_errors match on normalized `answer_span` (an
+K=2 by default (P0-2, NITRO-CKO-BACKLOG.md: reconciled to match both the
+`--k` argument's actual default and the K the P0-1 baseline was already
+captured and recorded with -- previously this docstring claimed K=3 while
+the argument default was 2, F-9/AC-21's documented drift): the goclaw answer
+is fixed across all K judge calls, so K samples the JUDGE's non-determinism,
+not the underlying answer. Findings are aggregated with the same agreement
+gate as aggregate_audit.py -- unanimous (K/K) / majority (>=ceil(K/2)) / fluke
+(dropped) -- so a report backed by "2/2 runs agree" is distinguishable from
+"1/2, possibly a judge hallucination". factual_errors match on normalized
+`answer_span` (an
 exact substring of the FIXED goclaw text, so it should reproduce verbatim
 across judge runs if the judge is finding "the same" error); omissions match on
 normalized `missing_content`, which is weaker -- the judge describes content
@@ -155,6 +159,95 @@ async def get_goclaw_answer(video_id, session_key):
         return full_text
 
 
+# P6-4 (NITRO-CKO-BACKLOG.md): a verbatim port of frontend/src/lib/chat/
+# noteChat.ts's groundedQuestion -- kept in sync by hand (no code sharing
+# across TS/Python). A drift here means this arm stops measuring NitroAI's
+# ACTUAL prompt, which is the entire point of the comparison (AC-35: same
+# instrument, same K, answer-fetch step substituted).
+def nitroai_grounded_question(source_id, question):
+    return (
+        f'This conversation is about a specific ingested source (source_id: "{source_id}"). '
+        "Use retrieve.sh or digest.sh, scoped to that source_id, to ground your answer in the "
+        "actual transcript/visual content -- never answer from assumption or general knowledge. "
+        "If retrieval fails or returns nothing usable, say so explicitly rather than guessing.\n\n"
+        f"Question: {question}"
+    )
+
+
+RETRIEVAL_SCRIPTS = ("retrieve.sh", "digest.sh")
+
+
+async def get_nitroai_answer(video_id, session_key):
+    """P6-4: the NitroAI answer-fetch arm. Talks to the SAME runtime the
+    goclaw arm above does (goclaw's own /ws) -- the CKO's source_id IS the
+    video_id (aggregate_audit.py/gemini_oracle.py already assume this same
+    identity), so no separate mapping exists to look up. The measured
+    difference from the goclaw arm is NitroAI's OWN grounding instruction
+    (askAboutSource's groundedQuestion, ported above), not a different
+    backend or model.
+
+    Teardown is `session.clear` over THIS SAME websocket connection, never
+    `docker exec` -- AC-21: this arm's teardown touches no container. The
+    goclaw arm's own `cleanup_session()` above is untouched (do-not-modify:
+    it must keep reproducing P0-1's baseline exactly).
+
+    Deliberately NO `session.new` call, unlike the goclaw arm above: real
+    parity with askAboutSource (noteChat.ts) means going straight to
+    `chat.send`, which lazily creates the session on first use (P6-1's
+    contract doc). `session.new` always prepends "ws_" to whatever name it's
+    given server-side (websocket.go), so calling it with a "note-*" key
+    creates an unrelated, orphaned "ws_*" session while chat.send goes on to
+    lazily create the REAL "note-*" one anyway -- caught live: a real run
+    left exactly such an orphan (0-entry "ws_cmptest-..." next to the
+    populated "note-cmptest-..." chat.send actually used)."""
+    async with websockets.connect(WS_URL, max_size=None) as ws:
+        msg_id = "msg1"
+        question = nitroai_grounded_question(video_id, f"summary and deep dive of {video_id}")
+        await ws.send(json.dumps({
+            "jsonrpc": "2.0", "method": "chat.send",
+            "params": {"agentId": "default", "sessionKey": session_key, "text": question},
+            "id": msg_id}))
+
+        full_text = ""
+        retrieval_attempted = False
+        retrieval_succeeded = False
+        last_retrieval_error = None
+        while True:
+            resp = json.loads(await ws.recv())
+            if resp.get("id") != msg_id:
+                continue
+            r = resp.get("result", {})
+            t = r.get("type")
+            if t == "text_delta":
+                full_text += r.get("text", "")
+            elif t == "tool_result":
+                command = (r.get("input") or {}).get("command", "")
+                if isinstance(command, str) and any(s in command for s in RETRIEVAL_SCRIPTS):
+                    retrieval_attempted = True
+                    if r.get("error"):
+                        last_retrieval_error = r["error"]
+                    else:
+                        retrieval_succeeded = True
+            elif t in ("done", "aborted", "error"):
+                break
+
+        # session.clear over the SAME connection, per AC-21 -- no docker exec.
+        await ws.send(json.dumps({"jsonrpc": "2.0", "method": "session.clear",
+                                   "params": {"agentId": "default", "sessionKey": session_key},
+                                   "id": "clear"}))
+        await ws.recv()
+
+        if retrieval_attempted and not retrieval_succeeded:
+            # Mirrors askAboutSource's degrade branch (I-NC11, §7.4): never
+            # surface the model's text once every retrieval attempt failed --
+            # the judge must never score a hallucinated summary as if it
+            # were grounded.
+            note = f" ({last_retrieval_error})" if last_retrieval_error else ""
+            return (f"I couldn't ground this answer in the source -- retrieval failed{note}. "
+                    "This is a stated outage, not a guess; try again once the CKO is reachable.")
+        return full_text
+
+
 def norm(s):
     return re.sub(r"\s+", " ", (s or "").strip()).lower()
 
@@ -277,25 +370,38 @@ def cleanup_session(session_key):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("video_id")
-    ap.add_argument("--k", type=int, default=2, help="judge samples, agreement-gated")
+    ap.add_argument("--k", type=int, default=2,
+                     help="judge samples, agreement-gated (default: 2 -- see P0-2, NITRO-CKO-BACKLOG.md)")
     ap.add_argument("--session-key", default=None)
+    # P6-4: which answer-fetch path the instrument measures. "goclaw" is the
+    # existing, do-not-modify arm P0-1's baseline was captured with; "nitroai"
+    # is the new one (AC-35's "answer-fetch step substituted").
+    ap.add_argument("--arm", choices=["goclaw", "nitroai"], default="goclaw",
+                     help="which answer-fetch path to measure (default: goclaw)")
     args = ap.parse_args()
-    session_key = args.session_key or f"ws_cmptest_{args.video_id[:8]}"
 
-    print(f"[1/2] fetching goclaw-gemma's live answer for {args.video_id}...")
-    goclaw_answer = asyncio.run(get_goclaw_answer(args.video_id, session_key))
-    cleanup_session(session_key)
-    print(f"      got {len(goclaw_answer)} chars\n")
+    if args.arm == "nitroai":
+        session_key = args.session_key or f"note-cmptest-{args.video_id[:8]}"
+        print(f"[1/2] fetching NitroAI's live answer for {args.video_id}...")
+        answer = asyncio.run(get_nitroai_answer(args.video_id, session_key))
+        answer_filename = "nitroai-answer.md"
+    else:
+        session_key = args.session_key or f"ws_cmptest_{args.video_id[:8]}"
+        print(f"[1/2] fetching goclaw-gemma's live answer for {args.video_id}...")
+        answer = asyncio.run(get_goclaw_answer(args.video_id, session_key))
+        cleanup_session(session_key)
+        answer_filename = "goclaw-answer.md"
+    print(f"      got {len(answer)} chars\n")
 
     out_dir = RUNS_DIR / args.video_id
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "goclaw-answer.md").write_text(goclaw_answer)
+    (out_dir / answer_filename).write_text(answer)
 
     print(f"[2/2] Gemini judging against the real video (K={args.k})...")
     judgments = []
     usages = []  # was dropped entirely before -- run_playlist.py's cost estimate
     for k in range(1, args.k + 1):  # had to SCALE audit's cost as a result; now measured.
-        parsed, usage = call_gemini_judge(args.video_id, goclaw_answer)
+        parsed, usage = call_gemini_judge(args.video_id, answer)
         judgments.append(parsed)
         usages.append(usage)
         n_err = len(parsed.get("factual_errors", []))
@@ -305,10 +411,18 @@ def main():
 
     errors, omissions = aggregate(judgments)
 
-    result = {"video_id": args.video_id, "k": args.k,
-              "goclaw_answer_chars": len(goclaw_answer), "judgments": judgments,
+    # "goclaw_answer_chars" kept as the literal key for the goclaw arm
+    # (do-not-modify: this arm's output shape must stay identical to P0-1's
+    # baseline); the nitroai arm gets its own key rather than overloading it.
+    result = {"video_id": args.video_id, "k": args.k, "arm": args.arm,
+              "judgments": judgments,
               "usages": usages, "errors_gated": errors, "omissions_gated": omissions}
-    (out_dir / "compare-result.json").write_text(json.dumps(result, indent=2))
+    if args.arm == "nitroai":
+        result["nitroai_answer_chars"] = len(answer)
+    else:
+        result["goclaw_answer_chars"] = len(answer)
+    result_filename = "compare-result.json" if args.arm == "goclaw" else "compare-result-nitroai.json"
+    (out_dir / result_filename).write_text(json.dumps(result, indent=2))
 
     def show(label, rows, text_key, extra_key=None):
         print(f"\n{label} ({len(rows)} unique across K={args.k}):")
@@ -328,7 +442,7 @@ def main():
     kept_om = [o for o in omissions if o["status"] != "dropped"]
     print(f"\n{len(kept_errors)}/{len(errors)} errors and {len(kept_om)}/{len(omissions)} "
           f"omissions survive the agreement gate (unanimous or majority)")
-    print(f"\nwrote {out_dir/'compare-result.json'} and {out_dir/'goclaw-answer.md'}")
+    print(f"\nwrote {out_dir/result_filename} and {out_dir/answer_filename}")
 
 
 if __name__ == "__main__":
