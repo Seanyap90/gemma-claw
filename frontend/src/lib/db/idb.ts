@@ -5,7 +5,15 @@
 import { openDB, type IDBPDatabase } from "idb";
 import { COLLECTIONS, type Store } from "./index";
 
-const DB_VERSION = 1;
+// v2 (P3-3c): adds the `pendingNoteWrites` object store. openDB's `upgrade`
+// callback only runs when the requested version exceeds what an existing
+// database already has, so this bump is what makes an already-migrated
+// installation actually gain the new store -- the loop below is generic
+// over COLLECTIONS and would silently do nothing for existing installs
+// without it. Additive only: every existing store and its data are
+// untouched (IndexedDB upgrades never drop a store this callback doesn't
+// touch).
+const DB_VERSION = 2;
 
 // "nitroai" locates every existing installation's IndexedDB database --
 // notes, cards, FSRS history. It must NOT change with the KnowledgeOS

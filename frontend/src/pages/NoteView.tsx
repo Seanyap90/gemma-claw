@@ -28,6 +28,7 @@ import {
   printPdf,
 } from "../lib/export";
 import { now } from "../lib/ids";
+import { queueNoteSave, subscribeQueueStatus } from "../lib/db/offlineQueue";
 import type { Block, Note } from "../lib/types";
 
 /* P1-4/AC-4: a CKO source that landed "absent" or "unknown" visual coverage
@@ -223,27 +224,35 @@ function EditorView({
      If-Match landed -- harmless while every PUT always succeeded
      unconditionally, but a 412 (two devices editing the same note) or a
      plain outage now rejects, and the edit is only ever applied to local
-     React state (`onNote(next)` above), never actually persisted. This
-     state exists so that failure is visible rather than silently
-     indistinguishable from "saved" -- no merge/retry logic, just telling
-     the user. Cleared optimistically on the next successful save. */
-  const [saveError, setSaveError] = useState<string | null>(null);
+     React state (`onNote(next)` above), never actually persisted.
+     P3-3c's queueNoteSave (lib/db/offlineQueue.ts) buffers a failed save
+     and retries with backoff instead of just failing once; this state
+     mirrors its reported status so the failure is visible rather than
+     silently indistinguishable from "saved". "queued" means it will keep
+     retrying automatically; "conflict" means it won't (someone else wrote
+     to this note while offline -- no generic merge exists, see the queue's
+     own comment). */
+  const [saveStatus, setSaveStatus] = useState<{
+    kind: "queued" | "conflict";
+    detail?: string;
+  } | null>(null);
 
   useEffect(() => setPanelOpen(isDesktop), [isDesktop]);
+
+  useEffect(() => {
+    if (!repo) return;
+    return subscribeQueueStatus(note.id, (status, detail) => {
+      if (status === "saved") setSaveStatus(null);
+      else setSaveStatus({ kind: status, detail });
+    });
+  }, [repo, note.id]);
 
   function persist(patch: Partial<Note>) {
     const next = { ...note, ...patch, updatedAt: now() };
     onNote(next);
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      repo
-        ?.putNote(next)
-        .then(() => setSaveError(null))
-        .catch((e) =>
-          setSaveError(
-            e instanceof Error ? `Not saved — ${e.message}` : "Not saved — couldn't reach the server.",
-          ),
-        );
+      if (repo) queueNoteSave(repo, next);
     }, 400);
   }
 
@@ -285,9 +294,15 @@ function EditorView({
             anyway rather than silently treated as complete.
           </div>
         )}
-        {saveError && (
+        {saveStatus?.kind === "queued" && (
+          <div className="mx-3 mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-700 lg:mx-6 lg:mb-4">
+            Unsaved — reconnecting… Your latest edit is safe in this browser tab and will save
+            automatically once the connection is back.
+          </div>
+        )}
+        {saveStatus?.kind === "conflict" && (
           <div className="mx-3 mb-3 rounded-xl border border-danger-ink/30 bg-danger-soft px-4 py-2.5 text-sm font-semibold text-danger-ink lg:mx-6 lg:mb-4">
-            {saveError} Your latest edit is only in this browser tab right now.
+            {saveStatus.detail}
           </div>
         )}
         <div className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto rounded-card border border-edge bg-card p-4 shadow-soft lg:mx-6 lg:mb-6 lg:p-8">

@@ -22,6 +22,7 @@ import { detectProvider, loadApiKey } from "./engine/keys";
 import { getEnginePrefs, saveEnginePrefs } from "./prefs";
 import type { EnginePrefs } from "./types";
 import { reconcileJobs } from "./generation/pipeline";
+import { resumePendingNoteWrites } from "./db/offlineQueue";
 
 /* P3-3 store cutover (NITRO-CKO-BACKLOG.md; ADR-4, SPEC §7.6): media-worker's
    artifacts.db is now authoritative for notes/folders/cards/chat. `idbStore`
@@ -119,6 +120,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (async () => {
       const r = await getRepo();
       await reconcileJobs(r).catch(() => {});
+      // P3-3c: pick up any note edit that was queued (network gone, tab
+      // closed) in a previous session, same "resume where we left off"
+      // spirit as reconcileJobs above.
+      await resumePendingNoteWrites(r).catch(() => {});
       const e = await buildEngine().catch(() => null);
       if (!alive) return;
       setRepo(r);

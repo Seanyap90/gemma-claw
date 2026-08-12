@@ -20,6 +20,12 @@ export const COLLECTIONS = {
   flashcards: "flashcards",
   chat: "chat",
   jobs: "jobs",
+  /* P3-3c: NOT part of Repo's vocabulary -- no Repo method touches this.
+     lib/db/offlineQueue.ts opens its own local idbStore() handle (never
+     httpStore) and uses this collection directly, to buffer a note save
+     that failed while offline. Listed here only so idb.ts's per-collection
+     object-store creation picks it up on the DB_VERSION bump. */
+  pendingNoteWrites: "pendingNoteWrites",
 } as const;
 
 /* High-level repository over a Store. This is what generation code and the UI
