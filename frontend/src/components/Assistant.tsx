@@ -62,8 +62,22 @@ export default function Assistant({
   }
   useEffect(() => () => goclawRef.current?.close(), []);
 
+  /* §7.4 (NITRO-CKO-BACKLOG.md): a media-worker outage failing to load past
+     chat history must not read as "no conversation yet" -- the welcome
+     screen below is otherwise indistinguishable from a real empty history.
+     Sending a new message still works even during an outage (chat
+     generation goes through goclaw directly, not artifacts.db); this only
+     covers the history *load*. Kept separate from `err` (send failures),
+     which clears at the start of every send and would hide an outage
+     banner the moment the user tries to use the still-working compose box. */
+  const [outage, setOutage] = useState<string | null>(null);
+
   useEffect(() => {
-    repo?.chatFor(note.id).then(setTurns);
+    setOutage(null);
+    repo
+      ?.chatFor(note.id)
+      .then(setTurns)
+      .catch((e) => setOutage(e instanceof Error ? e.message : "Can't reach the server."));
   }, [repo, note.id]);
 
   useEffect(() => {
@@ -156,6 +170,12 @@ export default function Assistant({
               Ask me anything about the source material.
             </p>
           </div>
+          {outage && (
+            <p className="max-w-md text-center text-xs font-semibold text-danger-ink">
+              Can't reach the server — earlier history for this note couldn't be loaded, but you
+              can still ask a question.
+            </p>
+          )}
           <div className="w-full max-w-2xl">
             <ChatInput onSend={send} busy={busy} />
           </div>
@@ -167,6 +187,12 @@ export default function Assistant({
             <p className="text-ink-dim">
               I can work with you on your doc and answer any questions!
             </p>
+            {outage && (
+              <p className="text-xs font-semibold text-danger-ink">
+                Can't reach the server — earlier history for this note couldn't be loaded, but
+                you can still ask a question.
+              </p>
+            )}
           </div>
           <div className="p-4">
             {err && <p className="mb-2 text-xs font-semibold text-danger-ink">{err}</p>}

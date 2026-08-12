@@ -5,7 +5,19 @@ import type { Note } from "../types";
 import { uuid, now } from "../ids";
 import { backfillCkoNotes } from "./backfill";
 import * as client from "./client";
+import * as artifactsClient from "../artifacts/client";
 import type { CkoSource, CkoSourceSummary, CkoDigest } from "./client";
+
+/* P3-3f: backfill writes through createNoteForSource (POST /artifacts/notes),
+   not Repo.putNote -- so a passing test double must simulate the server's
+   create-or-get response, not IndexedDB/memoryStore. Defaults to "this
+   candidate always wins the race" (created: true, echoing the candidate
+   back), matching a single-device backfill with no concurrent writer. */
+function mockCreateAlwaysWins() {
+  return vi
+    .spyOn(artifactsClient, "createNoteForSource")
+    .mockImplementation(async (note: Note) => ({ note, created: true }));
+}
 import type {
   Engine,
   EngineCapabilities,
@@ -103,15 +115,32 @@ describe("backfillCkoNotes", () => {
     vi.spyOn(client, "ckoGetSource").mockImplementation(async (sid) =>
       source({ source_id: sid, manifest: { source_id: sid, source_type: "youtube_video", title: `Title ${sid}` } }),
     );
+    const createSpy = mockCreateAlwaysWins();
 
     const repo = new Repo(memoryStore());
     const result = await backfillCkoNotes(repo);
 
     expect(result).toMatchObject({ total: 2, created: 2, skipped: 0, failed: [] });
-    const notes = await repo.listNotes();
-    expect(notes).toHaveLength(2);
-    expect(new Set(notes.map((n) => n.sourceId))).toEqual(new Set(["aaa", "bbb"]));
-    expect(notes.every((n) => n.blocks.length === 0 && n.sourceText === "")).toBe(true);
+    const posted = createSpy.mock.calls.map(([n]) => n);
+    expect(new Set(posted.map((n) => n.sourceId))).toEqual(new Set(["aaa", "bbb"]));
+    expect(posted.every((n) => n.blocks.length === 0 && n.sourceText === "")).toBe(true);
+  });
+
+  it("counts a race loss as skipped, not created, and discards the losing candidate", async () => {
+    vi.spyOn(client, "ckoGetSources").mockResolvedValue([summary({ source_id: "aaa" })]);
+    vi.spyOn(client, "ckoGetSource").mockResolvedValue(
+      source({ source_id: "aaa", manifest: { source_id: "aaa", source_type: "youtube_video", title: "t" } }),
+    );
+    const winningNote = existingNote("aaa");
+    vi.spyOn(artifactsClient, "createNoteForSource").mockResolvedValue({
+      note: winningNote,
+      created: false,
+    });
+
+    const repo = new Repo(memoryStore());
+    const result = await backfillCkoNotes(repo);
+
+    expect(result).toMatchObject({ total: 1, created: 0, skipped: 1, failed: [] });
   });
 
   it("is idempotent — skips a source_id that already has a note", async () => {
@@ -137,13 +166,15 @@ describe("backfillCkoNotes", () => {
       if (sid === "aaa") throw new Error("boom");
       return source({ source_id: sid, manifest: { source_id: sid, source_type: "youtube_video", title: "ok" } });
     });
+    const createSpy = mockCreateAlwaysWins();
 
     const repo = new Repo(memoryStore());
     const result = await backfillCkoNotes(repo);
 
     expect(result.created).toBe(1);
     expect(result.failed).toEqual([{ sourceId: "aaa", error: "boom" }]);
-    expect(await repo.listNotes()).toHaveLength(1);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy.mock.calls[0][0].sourceId).toBe("bbb");
   });
 
   it("stamps createdAt/updatedAt/lastOpenedAt from the manifest's ingest_timestamp, not now()", async () => {
@@ -159,10 +190,11 @@ describe("backfillCkoNotes", () => {
         },
       }),
     );
+    const createSpy = mockCreateAlwaysWins();
 
     const repo = new Repo(memoryStore());
     await backfillCkoNotes(repo);
-    const [note] = await repo.listNotes();
+    const [note] = createSpy.mock.calls.map(([n]) => n);
     expect(note.createdAt).toBe(Date.parse("2020-01-01T00:00:00Z"));
     expect(note.updatedAt).toBe(note.createdAt);
     expect(note.lastOpenedAt).toBe(note.createdAt);
@@ -173,10 +205,11 @@ describe("backfillCkoNotes", () => {
     vi.spyOn(client, "ckoGetSource").mockResolvedValue(
       source({ source_id: "aaa", visual_status: "absent", manifest: { source_id: "aaa", source_type: "youtube_video", title: "t" } }),
     );
+    const createSpy = mockCreateAlwaysWins();
 
     const repo = new Repo(memoryStore());
     await backfillCkoNotes(repo);
-    const [note] = await repo.listNotes();
+    const [note] = createSpy.mock.calls.map(([n]) => n);
     expect(note.sourceMeta?.visualStatus).toBe("absent");
   });
 });
@@ -191,13 +224,14 @@ describe("backfillCkoNotes — note bodies from the digest (P2-3, optional engin
       source({ source_id: "aaa", manifest: { source_id: "aaa", source_type: "youtube_video", title: "t" } }),
     );
     vi.spyOn(client, "ckoDigest").mockResolvedValue(windowedDigest());
+    const createSpy = mockCreateAlwaysWins();
 
     const repo = new Repo(memoryStore());
     const engine = new FakeEngine();
     const result = await backfillCkoNotes(repo, undefined, engine);
 
     expect(result).toMatchObject({ created: 1, failed: [] });
-    const [note] = await repo.listNotes();
+    const [note] = createSpy.mock.calls.map(([n]) => n);
     expect(note.blocks.length).toBeGreaterThan(0);
     expect(note.sourceText).toBe("");
     expect(engine.completeCalls).toBeGreaterThan(0);
@@ -209,13 +243,14 @@ describe("backfillCkoNotes — note bodies from the digest (P2-3, optional engin
       source({ source_id: "aaa", manifest: { source_id: "aaa", source_type: "youtube_video", title: "t" } }),
     );
     const ckoDigest = vi.spyOn(client, "ckoDigest");
+    const createSpy = mockCreateAlwaysWins();
 
     const repo = new Repo(memoryStore());
     const result = await backfillCkoNotes(repo);
 
     expect(result).toMatchObject({ created: 1, failed: [] });
     expect(ckoDigest).not.toHaveBeenCalled();
-    const [note] = await repo.listNotes();
+    const [note] = createSpy.mock.calls.map(([n]) => n);
     expect(note.blocks).toHaveLength(0);
   });
 

@@ -50,20 +50,36 @@ export default function NoteView() {
   const { repo } = useApp();
   const [note, setNote] = useState<Note | null>(null);
   const [missing, setMissing] = useState(false);
+  /* §7.4 (NITRO-CKO-BACKLOG.md): a media-worker outage must read as a stated
+     outage, never as an infinite "Loading…" (which looks identical to a slow
+     network) or, worse, as "note not found". httpStore.get rejects on a
+     network/5xx failure rather than resolving undefined, so that failure
+     mode is distinguishable from "this note really doesn't exist" -- caught
+     here rather than left to become an unhandled rejection. */
+  const [outage, setOutage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!repo || !id) return;
     let alive = true;
-    repo.getNote(id).then((n) => {
-      if (!alive) return;
-      if (!n) {
-        setMissing(true);
-        return;
-      }
-      n.lastOpenedAt = now();
-      repo.putNote(n);
-      setNote(n);
-    });
+    setOutage(null);
+    repo
+      .getNote(id)
+      .then((n) => {
+        if (!alive) return;
+        if (!n) {
+          setMissing(true);
+          return;
+        }
+        n.lastOpenedAt = now();
+        // Best-effort touch -- a failed lastOpenedAt bump must not block
+        // opening a note that was just read successfully.
+        repo.putNote(n).catch(() => {});
+        setNote(n);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setOutage(e instanceof Error ? e.message : "Can't reach the server.");
+      });
     return () => {
       alive = false;
     };
@@ -142,10 +158,23 @@ export default function NoteView() {
 
       <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {!note ? (
-          <div className="flex h-full items-center justify-center gap-2.5 text-ink-faint">
-            <Loader2 className="size-5 animate-spin text-accent" />
-            <span>Loading…</span>
-          </div>
+          outage ? (
+            <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
+              <p className="font-display text-lg font-semibold text-ink-dim">
+                Can't reach the server
+              </p>
+              <p className="max-w-sm text-sm text-ink-faint">
+                This note is stored on the server and can't be read while it's
+                unreachable. Your note has not been lost — try again once the
+                connection is back.
+              </p>
+            </div>
+          ) : (
+            <div className="flex h-full items-center justify-center gap-2.5 text-ink-faint">
+              <Loader2 className="size-5 animate-spin text-accent" />
+              <span>Loading…</span>
+            </div>
+          )
         ) : view === "editor" ? (
           <EditorView note={note} onNote={setNote} />
         ) : view === "chat" ? (

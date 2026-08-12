@@ -15,6 +15,7 @@
 import { ckoFetch } from "../cko/client";
 import type { ArtifactsSnapshot, SnapshotCounts } from "./snapshot";
 import { isArtifactsSnapshot } from "./snapshot";
+import type { Note } from "../types";
 
 /** Migrate a full library up into artifacts.db. Replace-all and idempotent:
  *  re-running it re-syncs rather than duplicating. */
@@ -37,6 +38,27 @@ export async function pullSnapshot(): Promise<ArtifactsSnapshot> {
     throw new Error("The server did not return a valid library snapshot.");
   }
   return body;
+}
+
+/** Create-or-get by `note.sourceId` (P3-3f). Deliberately NOT `Repo.putNote`
+ *  / `Store.put`: `Store.put` is an unconditional upsert-by-id, which is
+ *  exactly the check-then-act shape that let two devices backfilling
+ *  concurrently both see "no note for source X" and both insert. This calls
+ *  `POST /artifacts/notes` instead, which resolves the race with a partial
+ *  UNIQUE index server-side (`artifacts.py`'s `create_note_for_source`), not
+ *  with application logic. `created: false` means the candidate this caller
+ *  built (its own id, its own freshly generated blocks) was discarded --
+ *  some other writer's note for this source already won, and the winner is
+ *  returned instead. Callers must not treat that candidate as if it were
+ *  saved. */
+export async function createNoteForSource(
+  note: Note,
+): Promise<{ note: Note; created: boolean }> {
+  const res = await ckoFetch("/artifacts/notes", {
+    method: "POST",
+    body: JSON.stringify(note),
+  });
+  return res.json() as Promise<{ note: Note; created: boolean }>;
 }
 
 export interface ArtifactsStats {

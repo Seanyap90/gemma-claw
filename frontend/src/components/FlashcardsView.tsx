@@ -57,6 +57,16 @@ export default function FlashcardsView({ note }: { note: Note }) {
   // cancellation possible instead of an opaque awaited promise.
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /* §7.4 (NITRO-CKO-BACKLOG.md): "Review cards (FSRS): unavailable" during a
+     media-worker outage must be a stated outage, not an eternal spinner
+     (indistinguishable from a slow load) or, once `loaded` flips without
+     ever getting cards, a "Generate flashcards" prompt that's actively wrong
+     -- it isn't that this note has zero cards, it's that the read failed.
+     Kept separate from `error` (generation-attempt failures) for the same
+     reason Dashboard/NoteView keep their own outage state separate: this
+     effect resets `error` on every note switch, which would silently clear
+     an outage banner set by an unrelated later action. */
+  const [outage, setOutage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const generating = job?.status === "running" || job?.status === "queued";
 
@@ -75,6 +85,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
     let alive = true;
     setLoaded(false);
     setError(null);
+    setOutage(null);
     setJob(null);
     abortRef.current?.abort();
     abortRef.current = null;
@@ -83,11 +94,16 @@ export default function FlashcardsView({ note }: { note: Note }) {
     setCycleIndex(0);
     if (!repo) return;
     (async () => {
-      const cs = await repo.cardsFor(note.id);
-      if (!alive) return;
-      setCards(cs);
-      setSessionTotal(dueQueueOf(cs).length);
-      setLoaded(true);
+      try {
+        const cs = await repo.cardsFor(note.id);
+        if (!alive) return;
+        setCards(cs);
+        setSessionTotal(dueQueueOf(cs).length);
+        setLoaded(true);
+      } catch (e) {
+        if (!alive) return;
+        setOutage(e instanceof Error ? e.message : "Can't reach the server.");
+      }
     })();
     return () => {
       alive = false;
@@ -191,6 +207,17 @@ export default function FlashcardsView({ note }: { note: Note }) {
           <p className="mt-3 pl-8 text-ink-dim">
             Add some notes to your document to generate flashcards. Flashcards
             are created based on the notes in your document.
+          </p>
+        </div>
+      ) : outage ? (
+        <div className="mx-auto mt-16 max-w-md text-center">
+          <p className="font-display text-lg font-semibold text-ink-dim">
+            Can't reach the server
+          </p>
+          <p className="mt-1 text-sm text-ink-faint">
+            This note's flashcards are stored on the server and can't be
+            loaded while it's unreachable. Nothing has been lost — try again
+            once the connection is back.
           </p>
         </div>
       ) : !loaded ? (

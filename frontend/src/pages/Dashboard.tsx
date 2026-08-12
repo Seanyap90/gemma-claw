@@ -101,10 +101,34 @@ export default function Dashboard() {
   const [sort, setSort] = useState<SortKey>(loadSort);
   const [job, setJob] = useState<Job | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  /* §7.4 (NITRO-CKO-BACKLOG.md): a media-worker outage must read as a stated
+     outage, never as an empty library -- listNotes() used to have no
+     .catch() at all, so a rejected fetch left `notes` at its initial `[]`
+     and rendered "No notes yet / Create your first note", which is exactly
+     the "my data is gone" misreading §7.4 exists to prevent. Kept separate
+     from `err` (generation failures) since that state is cleared at the
+     start of every generate attempt and would make an outage banner
+     disappear on an unrelated action. */
+  const [outage, setOutage] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    repo?.listNotes().then(setNotes);
+    if (!repo) return;
+    let alive = true;
+    repo
+      .listNotes()
+      .then((ns) => {
+        if (!alive) return;
+        setNotes(ns);
+        setOutage(null);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setOutage(e instanceof Error ? e.message : "Can't reach the server.");
+      });
+    return () => {
+      alive = false;
+    };
   }, [repo, version]);
 
   useEffect(() => {
@@ -252,6 +276,11 @@ export default function Dashboard() {
         <Empty
           title="Nothing shared with you yet"
           sub="Notes classmates share with you will appear here."
+        />
+      ) : outage ? (
+        <Empty
+          title="Can't reach the server"
+          sub="Your notes are still there — this is a connection problem, not an empty library. Try again once the connection is back."
         />
       ) : filtered.length === 0 ? (
         <Empty
