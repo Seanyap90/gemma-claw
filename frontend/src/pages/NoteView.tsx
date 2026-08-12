@@ -219,6 +219,15 @@ function EditorView({
   const [panelOpen, setPanelOpen] = useState(isDesktop);
   const [title, setTitle] = useState(note.title);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /* The debounced save below had no error handling at all until P3-3b's
+     If-Match landed -- harmless while every PUT always succeeded
+     unconditionally, but a 412 (two devices editing the same note) or a
+     plain outage now rejects, and the edit is only ever applied to local
+     React state (`onNote(next)` above), never actually persisted. This
+     state exists so that failure is visible rather than silently
+     indistinguishable from "saved" -- no merge/retry logic, just telling
+     the user. Cleared optimistically on the next successful save. */
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => setPanelOpen(isDesktop), [isDesktop]);
 
@@ -226,7 +235,16 @@ function EditorView({
     const next = { ...note, ...patch, updatedAt: now() };
     onNote(next);
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => repo?.putNote(next), 400);
+    saveTimer.current = setTimeout(() => {
+      repo
+        ?.putNote(next)
+        .then(() => setSaveError(null))
+        .catch((e) =>
+          setSaveError(
+            e instanceof Error ? `Not saved — ${e.message}` : "Not saved — couldn't reach the server.",
+          ),
+        );
+    }, 400);
   }
 
   function onBlocks(blocks: Block[]) {
@@ -265,6 +283,11 @@ function EditorView({
           <div className="mx-3 mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-700 lg:mx-6 lg:mb-4">
             Limited visual coverage for this source ({note.sourceMeta?.visualStatus}) — ingested
             anyway rather than silently treated as complete.
+          </div>
+        )}
+        {saveError && (
+          <div className="mx-3 mb-3 rounded-xl border border-danger-ink/30 bg-danger-soft px-4 py-2.5 text-sm font-semibold text-danger-ink lg:mx-6 lg:mb-4">
+            {saveError} Your latest edit is only in this browser tab right now.
           </div>
         )}
         <div className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto rounded-card border border-edge bg-card p-4 shadow-soft lg:mx-6 lg:mb-6 lg:p-8">

@@ -17,6 +17,13 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function jsonResponseWithEtag(body: unknown, etag: string, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ETag: etag },
+  });
+}
+
 const localStorageBacking = new Map<string, string>();
 const localStorageStub = {
   getItem: (k: string) => localStorageBacking.get(k) ?? null,
@@ -114,6 +121,88 @@ describe("httpStore -- route mapping", () => {
 
     const store = await httpStore(memoryStore());
     await expect(store.get<Note>(COLLECTIONS.notes, "note-1")).rejects.toThrow();
+  });
+
+  describe("P3-3b's client half -- If-Match on note writes", () => {
+    it("a put() with no prior get() sends no If-Match (new-note insert)", async () => {
+      const note = makeNote();
+      const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: "ok" }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const store = await httpStore(memoryStore());
+      await store.put(COLLECTIONS.notes, note);
+
+      const [, init] = fetchMock.mock.calls[0];
+      expect((init.headers as Record<string, string> | undefined)?.["If-Match"]).toBeUndefined();
+    });
+
+    it("a get() caches the ETag, and the next put() for that id sends it as If-Match", async () => {
+      const note = makeNote();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponseWithEtag(note, '"etag-1"'))
+        .mockResolvedValueOnce(jsonResponse({ status: "ok" }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const store = await httpStore(memoryStore());
+      await store.get<Note>(COLLECTIONS.notes, note.id);
+      await store.put(COLLECTIONS.notes, note);
+
+      const [, putInit] = fetchMock.mock.calls[1];
+      expect((putInit.headers as Record<string, string>)["If-Match"]).toBe('"etag-1"');
+    });
+
+    it("a successful put() updates the cached ETag for the next write", async () => {
+      const note = makeNote();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponseWithEtag(note, '"etag-1"'))
+        .mockResolvedValueOnce(jsonResponseWithEtag({ status: "ok" }, '"etag-2"'))
+        .mockResolvedValueOnce(jsonResponse({ status: "ok" }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const store = await httpStore(memoryStore());
+      await store.get<Note>(COLLECTIONS.notes, note.id);
+      await store.put(COLLECTIONS.notes, note);
+      await store.put(COLLECTIONS.notes, note);
+
+      const [, secondPutInit] = fetchMock.mock.calls[2];
+      expect((secondPutInit.headers as Record<string, string>)["If-Match"]).toBe('"etag-2"');
+    });
+
+    it("a 412 rejects the write instead of silently overwriting", async () => {
+      const note = makeNote();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponseWithEtag(note, '"stale-etag"'))
+        .mockResolvedValueOnce(jsonResponse({ error: "precondition failed" }, 412))
+        // The post-412 refresh re-GETs the note.
+        .mockResolvedValueOnce(jsonResponseWithEtag(note, '"fresh-etag"'));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const store = await httpStore(memoryStore());
+      await store.get<Note>(COLLECTIONS.notes, note.id);
+      await expect(store.put(COLLECTIONS.notes, note)).rejects.toThrow();
+    });
+
+    it("after a 412, the cache is refreshed so the next write uses the current ETag", async () => {
+      const note = makeNote();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponseWithEtag(note, '"stale-etag"')) // initial get()
+        .mockResolvedValueOnce(jsonResponse({ error: "precondition failed" }, 412)) // failed put()
+        .mockResolvedValueOnce(jsonResponseWithEtag(note, '"fresh-etag"')) // internal refresh get()
+        .mockResolvedValueOnce(jsonResponse({ status: "ok" })); // retried put()
+      vi.stubGlobal("fetch", fetchMock);
+
+      const store = await httpStore(memoryStore());
+      await store.get<Note>(COLLECTIONS.notes, note.id);
+      await store.put(COLLECTIONS.notes, note).catch(() => {});
+      await store.put(COLLECTIONS.notes, note);
+
+      const [, retriedPutInit] = fetchMock.mock.calls[3];
+      expect((retriedPutInit.headers as Record<string, string>)["If-Match"]).toBe('"fresh-etag"');
+    });
   });
 
   it("put() PUTs to /artifacts/notes/{id} and resolves to the value written", async () => {

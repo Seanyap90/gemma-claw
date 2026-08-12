@@ -8,6 +8,14 @@
    Reuses ckoFetch (lib/cko/client.ts) rather than a new transport: same
    container, same base URL, same X-API-Key gate, same CkoError shape.
 
+   P3-3b's client half (added after the initial cutover, which shipped
+   without it): note writes carry If-Match, keyed off a per-note ETag cache
+   this Store maintains internally -- see httpStore()'s own comment. A 412
+   rejects the write rather than silently overwriting; nothing here attempts
+   to merge, since there is no generic way to merge two arbitrary Note
+   objects and the one caller that knows how (P3-5's mergeBlocks) isn't
+   wired to anything live yet.
+
    Collection -> route-segment mapping. Not 1:1: `flashcards` (the Store
    collection name, kept for compatibility with idb.ts/memory.ts) maps to the
    server's `/artifacts/cards` routes, because the underlying artifacts.db
@@ -51,25 +59,70 @@ async function getOrUndefined<T>(path: string): Promise<T | undefined> {
 }
 
 export async function httpStore(localJobsStore: Store): Promise<Store> {
+  /* P3-3b's client half: per-note ETag, captured on every successful GET/PUT
+     for `notes` and sent back as If-Match on the next PUT for that id. Only
+     `notes` carries a version at all (artifacts.py's note_etag); cards/chat/
+     folders have no If-Match support server-side, so this map is note-only.
+     A note this HttpStore instance never GET'd (a brand-new note, freshly
+     constructed and PUT directly -- Dashboard.createBlank's path) has no
+     cached ETag and is sent with none, matching artifacts.py's own opt-in
+     posture ("no If-Match sent" = unconditional write, correct for an
+     insert). On a 412 the cache is refreshed from the server's current
+     value (so a caller that retries isn't stuck replaying the same stale
+     ETag forever) and the conflict is rethrown -- this layer has no generic
+     way to merge two arbitrary Note objects; only P3-5's mergeBlocks knows
+     how, and nothing calls it live yet, so a caller must handle the
+     rejection itself rather than have it silently resolved here. */
+  const noteEtags = new Map<string, string>();
+
   async function get<T>(collection: string, id: string): Promise<T | undefined> {
     if (isLocalOnly(collection)) return localJobsStore.get<T>(collection, id);
     const seg = SERVER_COLLECTION[collection];
+    if (collection === COLLECTIONS.notes) {
+      try {
+        const res = await ckoFetch(`/artifacts/${seg}/${encodeURIComponent(id)}`);
+        const etag = res.headers.get("ETag");
+        if (etag) noteEtags.set(id, etag);
+        return (await res.json()) as T;
+      } catch (e) {
+        if (e instanceof CkoError && e.status === 404) return undefined;
+        throw e;
+      }
+    }
     return getOrUndefined<T>(`/artifacts/${seg}/${encodeURIComponent(id)}`);
   }
 
   async function put<T extends { id: string }>(collection: string, value: T): Promise<T> {
     if (isLocalOnly(collection)) return localJobsStore.put<T>(collection, value);
     const seg = SERVER_COLLECTION[collection];
+    if (collection === COLLECTIONS.notes) {
+      const ifMatch = noteEtags.get(value.id);
+      try {
+        const res = await ckoFetch(`/artifacts/${seg}/${encodeURIComponent(value.id)}`, {
+          method: "PUT",
+          body: JSON.stringify(value),
+          ...(ifMatch ? { headers: { "If-Match": ifMatch } } : {}),
+        });
+        const etag = res.headers.get("ETag");
+        if (etag) noteEtags.set(value.id, etag);
+        return value;
+      } catch (e) {
+        if (e instanceof CkoError && e.status === 412) {
+          // Refresh the cache so a caller that retries re-reads first rather
+          // than replaying the same stale If-Match indefinitely.
+          await get<T>(collection, value.id).catch(() => {});
+        }
+        throw e;
+      }
+    }
     await ckoFetch(`/artifacts/${seg}/${encodeURIComponent(value.id)}`, {
       method: "PUT",
       body: JSON.stringify(value),
     });
-    // The note PUT route returns {status:"ok"} (+ an ETag header) rather
-    // than echoing the note -- see the P3-3 design proposal's decision to
-    // ship without If-Match at cutover. Every Store implementation's put()
-    // contract is "resolves to the value that was written", so returning
-    // the input, not a re-fetch, is correct here and avoids an extra round
-    // trip for every write.
+    // Every other collection's PUT route returns the row itself or a bare
+    // {status:"ok"} with no version -- put()'s contract is "resolves to the
+    // value that was written", so returning the input is correct and avoids
+    // an extra round trip.
     return value;
   }
 
