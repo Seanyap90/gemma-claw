@@ -34,6 +34,7 @@ import { ckoDigestContent } from "./content";
 import { embedFramesAndProvenance } from "./embedFrames";
 import { generateNoteBody } from "../generation";
 import { stampGeneratedBlocks } from "../generation/identity";
+import { runPooled } from "../pool";
 
 export interface BackfillResult {
   total: number;
@@ -47,21 +48,6 @@ export interface BackfillResult {
    here means one backfill run can open dozens of simultaneous LLM/digest
    requests. */
 const BACKFILL_CONCURRENCY = 4;
-
-async function runPooled<T>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  async function runNext(): Promise<void> {
-    while (next < items.length) {
-      const item = items[next++];
-      await worker(item);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runNext));
-}
 
 function epochMs(iso: string | null | undefined, fallback: number): number {
   if (!iso) return fallback;

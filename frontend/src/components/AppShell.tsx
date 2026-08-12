@@ -7,14 +7,19 @@ import {
   Menu,
   Palette,
   PenLine,
+  RefreshCw,
   Settings as SettingsIcon,
   X,
 } from "lucide-react";
 import { toggleTheme } from "../lib/theme";
 import { useIsDesktop } from "../lib/useMediaQuery";
+import { useApp } from "../lib/app";
+import { sweepStaleness } from "../lib/cko/staleness";
+import { isDismissed } from "../lib/db/staleDismissals";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: Home },
+  { to: "/stale", label: "Stale Notes", icon: RefreshCw },
   { to: "/settings", label: "Settings", icon: SettingsIcon },
 ];
 
@@ -28,6 +33,34 @@ export default function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const isDesktop = useIsDesktop();
   const { pathname } = useLocation();
+  const { repo } = useApp();
+  /* P3-4: a decorative count only -- "artifacts know when the CKO moved
+     underneath them" (the objective) needs some passive signal, not just an
+     on-demand page nobody thinks to open. Best-effort: silently 0/hidden on
+     failure is not misleading (absence of a badge just means "nothing to
+     report yet", never "your notes are gone"), so this needs none of §7.4's
+     outage handling the way a real data view would. Swept once per app
+     load, not on every navigation -- AC-20 caps a single sweep at one
+     request, but switching tabs within a note is also a route change, and
+     re-sweeping on every one of those would turn "one request" into
+     dozens per session for a purely decorative count. */
+  const [staleCount, setStaleCount] = useState(0);
+
+  useEffect(() => {
+    if (!repo) return;
+    let alive = true;
+    sweepStaleness(repo)
+      .then((items) => {
+        if (!alive) return;
+        setStaleCount(items.filter((i) => !isDismissed(i.note.id, i.currentEtag)).length);
+      })
+      .catch(() => {
+        if (alive) setStaleCount(0);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [repo]);
 
   // Navigating is the drawer's natural dismiss.
   useEffect(() => setDrawerOpen(false), [pathname]);
@@ -111,7 +144,7 @@ export default function AppShell() {
               to={to}
               end={to === "/"}
               className={({ isActive }) =>
-                `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${
+                `relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${
                   isActive
                     ? "bg-card-hover text-ink"
                     : "text-ink-dim hover:bg-card-hover hover:text-ink"
@@ -119,7 +152,19 @@ export default function AppShell() {
               }
             >
               <Icon className="size-4.5 shrink-0" />
-              {!railCollapsed && label}
+              {!railCollapsed && (
+                <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                  <span className="truncate">{label}</span>
+                  {to === "/stale" && staleCount > 0 && (
+                    <span className="shrink-0 rounded-full bg-danger-soft px-2 py-0.5 text-xs font-bold text-danger-ink">
+                      {staleCount}
+                    </span>
+                  )}
+                </span>
+              )}
+              {railCollapsed && to === "/stale" && staleCount > 0 && (
+                <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-danger-ink" />
+              )}
             </NavLink>
           ))}
         </nav>

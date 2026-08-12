@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import AppShell from "./components/AppShell";
 import Dashboard from "./pages/Dashboard";
 import Settings from "./pages/Settings";
+import StaleQueue from "./pages/StaleQueue";
 import NoteView from "./pages/NoteView";
 import { useApp } from "./lib/app";
 
@@ -27,6 +28,7 @@ export default function App() {
     <Routes>
       <Route element={<AppShell />}>
         <Route path="/" element={<Dashboard />} />
+        <Route path="/stale" element={<StaleQueue />} />
         <Route path="/settings" element={<Settings />} />
       </Route>
       <Route path="/notes/:id" element={<Navigate to="editor" replace />} />
