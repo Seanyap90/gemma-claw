@@ -635,7 +635,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | §7.4 outage UI | **Done, 2026-08-12** — `Dashboard.tsx`, `NoteView.tsx`, `FlashcardsView.tsx`, `Assistant.tsx` each had a `Store` read with no `.catch()` at all, so a media-worker outage silently rendered as "No notes yet", an infinite "Loading…" spinner, a wrong "Generate flashcards" prompt, or an empty-looking welcome screen. Each gained a dedicated `outage` state (kept separate from each page's existing error state, which clears on unrelated actions and would hide the banner) | None |
 | P3-3b (client half) | **Done, 2026-08-12** — `httpStore` now caches each note's ETag (from `get()`/`put()` response headers) and sends it as `If-Match` on the next `put()` for that id; a note never `get()`'d by this instance (a brand-new note) is still written unconditionally, matching an insert. A `412` refreshes the cached ETag from the server's current value and rejects the write — no attempt to merge, since there is no generic way to merge two arbitrary `Note` objects and the one caller that knows how (P3-5's `mergeBlocks`) isn't wired to anything live. That newly-possible rejection was invisible in `NoteView`'s debounced autosave (no `.catch()` at all); added a minimal "not saved" indicator. 5 new `httpStore` tests for the ETag/If-Match/412 round trip | Unblocks P3-3c below |
 | P3-3c | **Done, 2026-08-12** — `lib/db/offlineQueue.ts`: a failed note save (any error, not just `412`) is buffered in its own local IndexedDB store (`COLLECTIONS.pendingNoteWrites`, `idb.ts` `DB_VERSION` bumped 1→2, additive) and retried with exponential backoff (1s→30s cap), immediately on an `online` event rather than waiting out the current backoff, and resumed at app startup (`resumePendingNoteWrites`, alongside `reconcileJobs`) so a write queued before the tab closed isn't lost. Deliberately a retry queue, not a second source of truth, per its own do-not-modify: exactly one pending write per note id (a newer edit supersedes, cancels the old retry), and a `412` mid-retry is dropped (not retried forever) and surfaced as a distinct "changed elsewhere" state rather than merged — same reasoning as P3-3b's client half. `NoteView.tsx` wired to `queueNoteSave`/`subscribeQueueStatus`, showing "Unsaved — reconnecting…" while queued. 6 new tests (immediate success, backoff-then-success, `412`-drops-no-retry, newer-edit-supersedes-older, immediate status on reopen, resume-after-reload) | **All six P3-3 sub-tasks plus the core CRUD cutover are now done — P3-3 is fully closed.** |
-| P3-4 + the rest of P3-5 | **Done, 2026-08-12.** A real gap found and escalated before starting: P3-4's own acceptance test (AC-19) requires a working regenerate action to complete, but P3-4's stated dependencies name only P1-6/P3-3, not P3-5 — the merge logic (2026-08-09) had no caller. Operator confirmed building that slice as part of this task rather than shipping a queue with non-functional buttons. `lib/cko/staleness.ts`: `classifyStaleness` (fresh/stale/generation-only/unknown, distinguishing a real content change — AC-19's correction example — from a `/reindex_all`-only generation bump per P3-2b's own reasoning) + `sweepStaleness` (one `GET /sources` call, AC-20; never touches `/digest`; skips non-CKO notes, the do-not-modify). `lib/generation/regenerateNote.ts`: the missing caller for P3-5's `mergeBlocks`/`mergeCards` — entirely client-side, no new server route (the original "MW/server.py" framing predated the store cutover; `repo.putNote`/`putCards` over `httpStore` with If-Match, P3-3b, already makes this safe over HTTP). Cards only regenerate for a note that already has some. `lib/db/staleDismissals.ts`: per-device localStorage dismissal keyed to the etag being dismissed (not a stored field on the note — setting one without regenerating would misrepresent I-NC20's "the ETag captured at generation"). `pages/StaleQueue.tsx` + a nav entry (`AppShell.tsx`, with a decorative, best-effort badge count, swept once per app load not per navigation): one reviewable list (AC-13), select-all/select-subset, one combined confirmation before a batch with edited content rather than a modal per note (mergeBlocks protects edits unconditionally either way — the confirmation is informational, not a safety gate), bounded-concurrency regeneration (`lib/pool.ts`, factored out of `backfill.ts`'s identical primitive). 20 new tests (13 staleness, 7 regenerateNote). 383/383 total, `tsc`, `npm run build` clean | **P3-4 and P3-5 are both done.** Remaining: P6-2 (corpus-scoped + durable chat), P7 … P9 |
+| P3-4 + the rest of P3-5 | **Done, 2026-08-12.** A real gap found and escalated before starting: P3-4's own acceptance test (AC-19) requires a working regenerate action to complete, but P3-4's stated dependencies name only P1-6/P3-3, not P3-5 — the merge logic (2026-08-09) had no caller. Operator confirmed building that slice as part of this task rather than shipping a queue with non-functional buttons. `lib/cko/staleness.ts`: `classifyStaleness` (fresh/stale/generation-only/unknown, distinguishing a real content change — AC-19's correction example — from a `/reindex_all`-only generation bump per P3-2b's own reasoning) + `sweepStaleness` (one `GET /sources` call, AC-20; never touches `/digest`; skips non-CKO notes, the do-not-modify). `lib/generation/regenerateNote.ts`: the missing caller for P3-5's `mergeBlocks`/`mergeCards` — entirely client-side, no new server route (the original "MW/server.py" framing predated the store cutover; `repo.putNote`/`putCards` over `httpStore` with If-Match, P3-3b, already makes this safe over HTTP). Cards only regenerate for a note that already has some. `lib/db/staleDismissals.ts`: per-device localStorage dismissal keyed to the etag being dismissed (not a stored field on the note — setting one without regenerating would misrepresent I-NC20's "the ETag captured at generation"). `pages/StaleQueue.tsx` + a nav entry (`AppShell.tsx`, with a decorative, best-effort badge count, swept once per app load not per navigation): one reviewable list (AC-13), select-all/select-subset, one combined confirmation before a batch with edited content rather than a modal per note (mergeBlocks protects edits unconditionally either way — the confirmation is informational, not a safety gate), bounded-concurrency regeneration (`lib/pool.ts`, factored out of `backfill.ts`'s identical primitive). 20 new tests (13 staleness, 7 regenerateNote). 383/383 total, `tsc`, `npm run build` clean | **P3-4 and P3-5 are both done.** Remaining: P7 … P9 |
+| P6-2 (corpus-scoped + durable) | **Done, 2026-08-12.** Durable persistence for note-scoped chat turned out to already be true (a check, not new work — `Assistant.tsx`'s existing `repo.chatFor`/`repo.putChat` calls went through `httpStore` into `artifacts.db` automatically once P3-3 shipped, no code change). Corpus-scoped chat: a real gap found first (`chat_turns.note_id` is `NOT NULL`, no note for a library-wide conversation to belong to), escalated and confirmed with the operator — session-only, not persisted, since P6-2's acceptance test never required corpus-chat persistence. `retrieve.sh`'s `source_id` argument turned out to already be optional (SPEC §6.11's "cross-source retrieval... plain HTTP on media-worker"), so no CKO/media-worker change was needed. `lib/chat/noteChat.ts` shares one `runGroundedChat` core between `askAboutSource` and the new `askAboutCorpus`; `Bubble`/`ChatInput` extracted to `components/chat/ChatWidgets.tsx`; `pages/LibraryChat.tsx` (`/chat` nav entry) states plainly that its conversation isn't saved. 3 new tests. 386/386 total, `tsc`, `npm run build` clean. Not verified: the actual UI in a browser (no automation tool available, same stated gap as the note-scoped slice) | **P6-2 is now fully done.** |
 
 ### Open spec questions
 
@@ -3269,6 +3270,44 @@ watch a real conversation render — the WS protocol, the proxy, and the
 grounding/degrade logic are all verified live; the component wiring itself
 is only typechecked and build-clean, not click-tested. Flagged per this
 repo's own convention rather than claimed as fully verified.
+
+**Update, 2026-08-12: both remaining halves closed.**
+
+**Durable persistence turned out to already be done** — a check, not new
+work. `Assistant.tsx` already called `repo.chatFor`/`repo.putChat`
+unchanged; once P3-3's cutover shipped, those calls go through `httpStore`
+into `artifacts.db`'s `chat_turns` table automatically (the entire point of
+P3-3's "no call-site changes" acceptance test). Verified by reading the
+code, not re-tested — nothing here changed.
+
+**Corpus-scoped chat, built.** A real gap first: `chat_turns.note_id` is
+`NOT NULL`, and a library-wide conversation has no note to belong to.
+Escalated and confirmed with the operator — session-only, not persisted (no
+schema migration); P6-2's own acceptance test never required corpus-chat
+persistence, only note-scoped. Turned out simpler than expected on the
+grounding side: `retrieve.sh <query> [source_id]`'s second argument is
+already optional, and SPEC §6.11 names exactly this as "cross-source
+retrieval... plain HTTP on media-worker" — no CKO/media-worker change
+needed at all.
+
+`lib/chat/noteChat.ts` refactored to share one `runGroundedChat` core
+between `askAboutSource` (unchanged) and the new `askAboutCorpus` (a fixed
+`CORPUS_SESSION_KEY` session, a grounding instruction naming no `source_id`
+and instructing `retrieve.sh` be called without one). Identical I-NC11
+degrade detection on both paths. `Bubble`/`ChatInput` extracted from
+`Assistant.tsx` into `components/chat/ChatWidgets.tsx` so the new
+`pages/LibraryChat.tsx` (a nav entry, `/chat`) doesn't duplicate ~150 lines
+of chat UI. `LibraryChat.tsx` states in its own header that the
+conversation isn't saved, rather than leaving that silently different from
+note chat.
+
+3 new tests (`askAboutCorpus`), alongside `askAboutSource`'s existing
+coverage (all still passing after the shared-core refactor). 386/386 total,
+`tsc`, `npm run build` clean. **Not verified: the
+actual UI in a browser**, same stated gap as the note-scoped slice above —
+no browser-automation tool available this session either.
+
+**P6-2 is now fully done.**
 
 ---
 

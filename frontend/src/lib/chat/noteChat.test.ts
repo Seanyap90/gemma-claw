@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatSendParams } from "./goclawClient";
-import { askAboutSource, sessionKeyForNote } from "./noteChat";
+import { askAboutCorpus, askAboutSource, CORPUS_SESSION_KEY, sessionKeyForNote } from "./noteChat";
 
 /* A fake with just enough of GoclawClient's surface for chatSend, letting a
    test script the exact event sequence a real run would produce without a
@@ -132,5 +132,47 @@ describe("askAboutSource", () => {
     client.script([{ type: "aborted" }]);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await expect(askAboutSource(client as any, "src-1", "n1", "hi")).rejects.toThrow("Cancelled");
+  });
+});
+
+describe("askAboutCorpus", () => {
+  it("grounds with no source_id and uses the single shared corpus session", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "Across your library..." }, { type: "done" }]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutCorpus(client as any, "What have I learned about Kubernetes?");
+
+    expect(client.lastParams?.sessionKey).toBe(CORPUS_SESSION_KEY);
+    expect(client.lastParams?.sessionKey).not.toMatch(/^note-/);
+    expect(client.lastParams?.text).not.toContain("source_id:");
+    expect(client.lastParams?.text).toContain("NO source_id argument");
+    expect(client.lastParams?.text).toContain("What have I learned about Kubernetes?");
+  });
+
+  it("shares the same degrade detection as askAboutSource (I-NC11)", async () => {
+    const client = new FakeClient();
+    client.script([
+      { type: "tool_result", tool: "bash", id: "t1", input: { command: "retrieve.sh" }, output: "", error: "connection refused" },
+      { type: "text_delta", text: "I think probably..." },
+      { type: "done" },
+    ]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutCorpus(client as any, "hi");
+    expect(result.degraded).toBe(true);
+    expect(result.text).toContain("connection refused");
+    expect(result.text).not.toContain("I think probably");
+  });
+
+  it("every corpus-scoped question uses the same session key, unlike per-note sessions", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "a" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutCorpus(client as any, "first question");
+    const first = client.lastParams?.sessionKey;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutCorpus(client as any, "second question");
+    expect(client.lastParams?.sessionKey).toBe(first);
   });
 });

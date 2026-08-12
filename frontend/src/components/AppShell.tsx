@@ -4,6 +4,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Home,
+  Library,
   Menu,
   Palette,
   PenLine,
@@ -19,6 +20,7 @@ import { isDismissed } from "../lib/db/staleDismissals";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: Home },
+  { to: "/chat", label: "Library Chat", icon: Library },
   { to: "/stale", label: "Stale Notes", icon: RefreshCw },
   { to: "/settings", label: "Settings", icon: SettingsIcon },
 ];
