@@ -456,9 +456,626 @@ class P3_2b_FieldTests(unittest.TestCase):
         self.assertEqual(row["stable_key"], "abc:transcript:7#0")
 
 
+class WriteTransactionConcurrencyTests(unittest.TestCase):
+    """P3-3a (NITRO-CKO-BACKLOG.md). A1: the read-modify-write race, reproduced
+    with real threads and real connections -- not mocked, because the bug
+    lives in SQLite's/Python's actual transaction semantics, and a mock would
+    silently assume away the exact thing being tested. Verified live against
+    this container's Python 3.10.12 / SQLite 3.37.2 before being written down
+    here (NITRO-CKO-P3-3-EXPLAINER.md Sec 5.1).
+
+    The scenario mirrors regeneration: a slow reader-then-writer (standing in
+    for an LLM call between the read and the write) racing a fast
+    reader-then-writer that finishes entirely inside the slow one's wait.
+    """
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        conn = artifacts.connect()
+        try:
+            conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+            conn.execute("INSERT INTO t (id, v) VALUES (1, 'orig')")
+            conn.commit()
+        finally:
+            conn.close()
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+
+    def _run_race(self, slow_writer, fast_writer):
+        """Runs `slow_writer` (starts immediately) and `fast_writer` (starts
+        after a short head start, finishes well before the slow one) as real
+        threads against the same database file, then returns the final
+        value. Timings are generous (1.5s / 0.3s) precisely so this is not a
+        flaky race that depends on scheduling luck -- the fast writer must
+        reliably finish inside the slow writer's sleep for the test to prove
+        anything."""
+        import threading
+        import time
+
+        errors = []
+
+        def run(target, delay):
+            if delay:
+                time.sleep(delay)
+            try:
+                target()
+            except Exception as e:  # noqa: BLE001 -- captured for assertion, not swallowed
+                errors.append(e)
+
+        t_slow = threading.Thread(target=run, args=(slow_writer, 0))
+        t_fast = threading.Thread(target=run, args=(fast_writer, 0.3))
+        t_slow.start()
+        t_fast.start()
+        t_slow.join(timeout=10)
+        t_fast.join(timeout=10)
+
+        conn = artifacts.connect()
+        try:
+            final = conn.execute("SELECT v FROM t WHERE id=1").fetchone()["v"]
+        finally:
+            conn.close()
+        return final, errors
+
+    def test_plain_read_then_write_silently_loses_the_concurrent_update(self):
+        """Pins the CURRENT (broken, pre-P3-3a) behavior of the naive shape
+        this backlog task replaces -- exercises artifacts.connect() directly,
+        the same connection every other read/write route in this module
+        already uses, to prove the bug lives in the naive pattern and not in
+        write_transaction() (which does not exist to be broken yet at this
+        point in the test)."""
+        import time
+
+        def slow():
+            conn = artifacts.connect()
+            row = conn.execute("SELECT v FROM t WHERE id=1").fetchone()
+            time.sleep(1.5)  # stands in for an LLM call between read and write
+            conn.execute("UPDATE t SET v=? WHERE id=1", (row["v"] + "+SLOW",))
+            conn.commit()
+            conn.close()
+
+        def fast():
+            conn = artifacts.connect()
+            row = conn.execute("SELECT v FROM t WHERE id=1").fetchone()
+            conn.execute("UPDATE t SET v=? WHERE id=1", (row["v"] + "+FAST",))
+            conn.commit()
+            conn.close()
+
+        final, errors = self._run_race(slow, fast)
+        self.assertEqual(errors, [], "expected no exceptions -- the loss is silent")
+        # THE BUG: slow's write is computed from a snapshot taken before fast
+        # committed, so slow's commit overwrites fast's -- fast's edit is gone
+        # with no error anywhere. This assertion documents today's actual
+        # (wrong) behavior; it is not what P3-3a code should produce.
+        self.assertEqual(final, "orig+SLOW", "if this fails, the naive race stopped losing updates")
+
+    def test_write_transaction_preserves_both_concurrent_writes(self):
+        """The fix. Must pass; this is what every /artifacts/* read-then-write
+        route has to use instead of connect()."""
+        import time
+
+        def slow():
+            with artifacts.write_transaction() as conn:
+                row = conn.execute("SELECT v FROM t WHERE id=1").fetchone()
+                time.sleep(1.5)
+                conn.execute("UPDATE t SET v=? WHERE id=1", (row["v"] + "+SLOW",))
+
+        def fast():
+            with artifacts.write_transaction() as conn:
+                row = conn.execute("SELECT v FROM t WHERE id=1").fetchone()
+                conn.execute("UPDATE t SET v=? WHERE id=1", (row["v"] + "+FAST",))
+
+        final, errors = self._run_race(slow, fast)
+        self.assertEqual(errors, [], "a competing writer should block, not raise")
+        # Both edits must survive. fast finishes and commits while slow is
+        # still asleep; slow's BEGIN IMMEDIATE (taken before slow's own read)
+        # forces fast to wait for slow, so fast's read -- once it finally
+        # runs -- sees slow's already-committed value.
+        self.assertEqual(final, "orig+SLOW+FAST")
+
+    def test_write_transaction_rolls_back_on_exception(self):
+        with self.assertRaises(ValueError):
+            with artifacts.write_transaction() as conn:
+                conn.execute("UPDATE t SET v='should not stick' WHERE id=1")
+                raise ValueError("simulated failure mid-transaction")
+
+        conn = artifacts.connect()
+        try:
+            row = conn.execute("SELECT v FROM t WHERE id=1").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["v"], "orig", "a raised exception must roll back, not partially commit")
+
+    def test_write_transaction_does_not_hold_the_lock_after_the_with_block(self):
+        """Guards against a leaked lock (e.g. forgetting to close/commit)
+        starving every other writer -- the exact WAL one-writer-at-a-time
+        failure Sec 5.2 warns about."""
+        with artifacts.write_transaction() as conn:
+            conn.execute("UPDATE t SET v='inside' WHERE id=1")
+
+        # A second write_transaction() immediately after must not block --
+        # if it does, this test will hang or fail on the outer timeout.
+        with artifacts.write_transaction() as conn:
+            conn.execute("UPDATE t SET v='after' WHERE id=1")
+
+        conn = artifacts.connect()
+        try:
+            row = conn.execute("SELECT v FROM t WHERE id=1").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["v"], "after")
+
+
+class NoteGetPutTests(unittest.TestCase):
+    """P3-3 core CRUD, first slice (NITRO-CKO-BACKLOG.md): get_note/put_note/
+    note_etag. Exercises P3-3a (write_transaction), P3-3b (If-Match/412) and
+    P3-3d (raw_json coupling) together, since the real PUT handler needs all
+    three at once."""
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        artifacts.init_db()
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+
+    def _note(self, **over):
+        note = copy.deepcopy(library_snapshot()["notes"][0])
+        note.update(over)
+        return note
+
+    def test_get_note_returns_none_for_a_missing_note(self):
+        self.assertIsNone(artifacts.get_note("does-not-exist"))
+
+    def test_note_etag_returns_none_for_a_missing_note(self):
+        self.assertIsNone(artifacts.note_etag("does-not-exist"))
+
+    def test_put_note_creates_a_new_note(self):
+        note = self._note()
+        etag, status = artifacts.put_note(note)
+        self.assertEqual(status, "ok")
+        self.assertIsInstance(etag, str)
+
+        fetched = artifacts.get_note(note["id"])
+        self.assertEqual(fetched["title"], note["title"])
+        self.assertEqual([b["id"] for b in fetched["blocks"]], [b["id"] for b in note["blocks"]])
+
+    def test_put_note_upserts_an_existing_note_and_replaces_its_blocks(self):
+        note = self._note()
+        artifacts.put_note(note)
+
+        updated = copy.deepcopy(note)
+        updated["title"] = "Photosynthesis, revised"
+        updated["blocks"] = [{"id": "new-block", "type": "paragraph", "text": "Only this survives."}]
+        artifacts.put_note(updated)
+
+        fetched = artifacts.get_note(note["id"])
+        self.assertEqual(fetched["title"], "Photosynthesis, revised")
+        self.assertEqual([b["id"] for b in fetched["blocks"]], ["new-block"])
+        self.assertEqual(fetched["blocks"][0]["text"], "Only this survives.")
+
+    def test_raw_json_round_trips_a_field_the_typed_columns_do_not_model(self):
+        """P3-3d, exercised through the real write path this time (A5-style,
+        not just the property tested against import_snapshot)."""
+        note = self._note(sourceMeta={"url": "https://youtu.be/abc123XYZ_-",
+                                       "visualStatus": "complete"})
+        artifacts.put_note(note)
+        fetched = artifacts.get_note(note["id"])
+        self.assertEqual(fetched["sourceMeta"], note["sourceMeta"])
+
+    def test_etag_is_stable_when_nothing_changed_and_changes_when_something_did(self):
+        note = self._note()
+        artifacts.put_note(note)
+        e1 = artifacts.note_etag(note["id"])
+        e2 = artifacts.note_etag(note["id"])
+        self.assertEqual(e1, e2, "reading twice with no write between must not change the ETag")
+
+        changed = copy.deepcopy(note)
+        changed["title"] = "different"
+        artifacts.put_note(changed)
+        e3 = artifacts.note_etag(note["id"])
+        self.assertNotEqual(e1, e3)
+
+    def test_if_match_with_the_current_etag_succeeds(self):
+        note = self._note()
+        etag, _ = artifacts.put_note(note)
+
+        updated = copy.deepcopy(note)
+        updated["title"] = "edited"
+        new_etag, status = artifacts.put_note(updated, if_match=etag)
+        self.assertEqual(status, "ok")
+        self.assertNotEqual(new_etag, etag)
+        self.assertEqual(artifacts.get_note(note["id"])["title"], "edited")
+
+    def test_if_match_with_a_stale_etag_is_rejected_and_writes_nothing(self):
+        """The exact §4.7 scenario, closed: a write computed from a stale
+        read must not silently land."""
+        note = self._note()
+        stale_etag, _ = artifacts.put_note(note)
+
+        # Someone else's edit lands first, advancing the ETag.
+        someone_elses_edit = copy.deepcopy(note)
+        someone_elses_edit["title"] = "someone else's edit"
+        artifacts.put_note(someone_elses_edit)
+
+        # A regeneration computed from the now-stale `stale_etag` tries to land.
+        my_write = copy.deepcopy(note)
+        my_write["title"] = "regenerated from stale data"
+        result_etag, status = artifacts.put_note(my_write, if_match=stale_etag)
+
+        self.assertEqual(status, "precondition_failed")
+        self.assertIsNone(result_etag)
+        # The someone-else edit must survive untouched.
+        self.assertEqual(artifacts.get_note(note["id"])["title"], "someone else's edit")
+
+    def test_if_match_omitted_writes_unconditionally(self):
+        """Same opt-in posture as /correct's own If-Match: a caller that
+        sends none gets today's (unconditional) behavior."""
+        note = self._note()
+        artifacts.put_note(note)
+        updated = copy.deepcopy(note)
+        updated["title"] = "no if-match sent"
+        etag, status = artifacts.put_note(updated, if_match=None)
+        self.assertEqual(status, "ok")
+        self.assertEqual(artifacts.get_note(note["id"])["title"], "no if-match sent")
+
+    def test_concurrent_edit_and_regeneration_via_if_match(self):
+        """The full §4.7 timeline with real concurrency, not just sequential
+        calls: two 'clients' read the same note, one is a slow regeneration
+        (holds a stale ETag across simulated LLM latency), the other is a
+        fast user edit that lands first. The slow one must be rejected, not
+        silently overwrite the edit."""
+        import threading
+        import time
+
+        note = self._note()
+        artifacts.put_note(note)
+        read_etag = artifacts.note_etag(note["id"])
+
+        outcomes = {}
+
+        def slow_regeneration():
+            time.sleep(0.5)  # stands in for the LLM call
+            payload = copy.deepcopy(note)
+            payload["title"] = "regenerated"
+            _, status = artifacts.put_note(payload, if_match=read_etag)
+            outcomes["regen"] = status
+
+        def fast_user_edit():
+            payload = copy.deepcopy(note)
+            payload["title"] = "user edit"
+            _, status = artifacts.put_note(payload, if_match=read_etag)
+            outcomes["edit"] = status
+
+        t1 = threading.Thread(target=slow_regeneration)
+        t2 = threading.Thread(target=fast_user_edit)
+        t1.start(); t2.start()
+        t1.join(timeout=10); t2.join(timeout=10)
+
+        self.assertEqual(outcomes["edit"], "ok")
+        self.assertEqual(outcomes["regen"], "precondition_failed")
+        self.assertEqual(artifacts.get_note(note["id"])["title"], "user edit")
+
+    def test_if_match_race_100_iterations(self):
+        """AC-P3-3b, literally: two clients GET the same note (same ETag),
+        both PUT concurrently -- exactly one 200 and one 412, every time,
+        100 iterations, zero silent overwrites. The two threads above prove
+        the mechanism once with an artificial 0.5s gap; this proves it holds
+        up under real contention with no gap at all, repeatedly -- the kind
+        of intermittent failure a single run can miss."""
+        import threading
+
+        note = self._note()
+
+        for i in range(100):
+            payload = copy.deepcopy(note)
+            payload["title"] = f"iteration {i}"
+            artifacts.put_note(payload)  # unconditional reset each round
+            read_etag = artifacts.note_etag(note["id"])
+
+            outcomes = []
+            lock = threading.Lock()
+
+            def writer(label):
+                p = copy.deepcopy(note)
+                p["title"] = label
+                _, status = artifacts.put_note(p, if_match=read_etag)
+                with lock:
+                    outcomes.append(status)
+
+            ta = threading.Thread(target=writer, args=("writer-a",))
+            tb = threading.Thread(target=writer, args=("writer-b",))
+            ta.start(); tb.start()
+            ta.join(timeout=5); tb.join(timeout=5)
+
+            self.assertEqual(
+                sorted(outcomes), ["ok", "precondition_failed"],
+                f"iteration {i}: expected exactly one winner and one 412, got {outcomes}",
+            )
+            final_title = artifacts.get_note(note["id"])["title"]
+            self.assertIn(final_title, ("writer-a", "writer-b"),
+                          f"iteration {i}: final title {final_title!r} was neither writer's value")
+
+
+class CreateNoteForSourceTests(unittest.TestCase):
+    """P3-3f (NITRO-CKO-BACKLOG.md): one note per CKO source, enforced by the
+    partial UNIQUE index, not by a check-then-act read."""
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        artifacts.init_db()
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+
+    def _candidate(self, note_id, source_id, title="candidate"):
+        return {
+            "id": note_id, "title": title, "sourceKind": "youtube",
+            "sourceId": source_id, "createdAt": 1, "updatedAt": 1,
+            "lastOpenedAt": 1,
+            "blocks": [{"id": f"{note_id}-b1", "type": "paragraph", "text": title}],
+        }
+
+    def test_requires_a_sourceId(self):
+        with self.assertRaises(ValueError):
+            artifacts.create_note_for_source(
+                {"id": "n1", "title": "blank note", "sourceKind": "blank",
+                 "createdAt": 1, "updatedAt": 1, "lastOpenedAt": 1, "blocks": []})
+
+    def test_first_call_creates(self):
+        note, created = artifacts.create_note_for_source(self._candidate("n1", "src-A"))
+        self.assertTrue(created)
+        self.assertEqual(note["id"], "n1")
+        fetched = artifacts.get_note("n1")
+        self.assertEqual(fetched["sourceId"], "src-A")
+        self.assertEqual(len(fetched["blocks"]), 1)
+
+    def test_second_call_for_the_same_source_returns_the_existing_note(self):
+        first, created1 = artifacts.create_note_for_source(self._candidate("n1", "src-A", "first"))
+        self.assertTrue(created1)
+
+        second, created2 = artifacts.create_note_for_source(self._candidate("n2", "src-A", "second"))
+        self.assertFalse(created2)
+        self.assertEqual(second["id"], "n1", "the FIRST note must win, not the caller's own candidate")
+        self.assertEqual(second["title"], "first")
+
+        # The loser's candidate id must never have been inserted at all.
+        self.assertIsNone(artifacts.get_note("n2"))
+        # Exactly one row exists for this source.
+        conn = artifacts.connect()
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM notes WHERE source_id='src-A'").fetchone()["n"]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)
+
+    def test_many_notes_with_no_source_id_coexist(self):
+        # sourceId is required by create_note_for_source (a non-CKO note has
+        # no source to create-or-get against), so this exercises the partial
+        # index itself directly against the schema, not that function.
+        conn = artifacts.connect()
+        try:
+            for i in range(5):
+                conn.execute(
+                    "INSERT INTO notes (id, title, source_kind, source_id, "
+                    "created_at, updated_at, last_opened_at, raw_json) "
+                    "VALUES (?,?,?,NULL,?,?,?,?)",
+                    (f"blank-{i}", f"blank {i}", "blank", 1, 1, 1, "{}"))
+            conn.commit()
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM notes WHERE source_id IS NULL").fetchone()["n"]
+        finally:
+            conn.close()
+        self.assertEqual(count, 5, "multiple NULL source_id notes must coexist")
+
+    def test_concurrent_backfill_from_two_devices_yields_one_note(self):
+        """The exact §3.9 race: two 'devices' both see no note for this
+        source and both call create_note_for_source at the same time.
+        Exactly one note must exist afterward, and the loser's candidate
+        (its own id, its own freshly generated blocks) must be discarded,
+        not partially inserted."""
+        import threading
+
+        results = {}
+
+        def device(label, note_id):
+            note, created = artifacts.create_note_for_source(
+                self._candidate(note_id, "src-race", f"generated by {label}"))
+            results[label] = (note["id"], created)
+
+        t1 = threading.Thread(target=device, args=("laptop", "laptop-note"))
+        t2 = threading.Thread(target=device, args=("phone", "phone-note"))
+        t1.start(); t2.start()
+        t1.join(timeout=10); t2.join(timeout=10)
+
+        winners = [r[1] for r in results.values()]
+        self.assertEqual(sorted(winners), [False, True], "exactly one device must have created")
+
+        conn = artifacts.connect()
+        try:
+            rows = conn.execute(
+                "SELECT id FROM notes WHERE source_id='src-race'").fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(len(rows), 1, "exactly one note must exist for the source")
+
+        # Both devices must agree on which note won.
+        self.assertEqual(results["laptop"][0], results["phone"][0])
+
 
 def by_rows(note):
     return next(b for b in note["blocks"] if b["id"] == "b6")["rows"]
+
+
+class StoreCutoverCrudTests(unittest.TestCase):
+    """P3-3 store cutover (NITRO-CKO-BACKLOG.md): the per-row CRUD that lets
+    HttpStore implement Store's flat get/put/delete/all/where/clear across
+    folders, cards and chat turns -- the three collections P3-3a-f's
+    note-scoped routes never touched."""
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        artifacts.init_db()
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+
+    def _note(self, note_id="note-1"):
+        note = copy.deepcopy(library_snapshot()["notes"][0])
+        note["id"] = note_id
+        note["sourceId"] = f"src-{note_id}"
+        for b in note["blocks"]:
+            b["id"] = f"{note_id}-{b['id']}"
+        return note
+
+    def _card(self, **over):
+        card = copy.deepcopy(library_snapshot()["cards"][0])
+        card.update(over)
+        return card
+
+    def _turn(self, **over):
+        turn = copy.deepcopy(library_snapshot()["chat"][0])
+        turn.update(over)
+        return turn
+
+    # -- list_notes / delete_note --
+
+    def test_list_notes_returns_every_note_with_its_blocks(self):
+        artifacts.put_note(self._note("note-1"))
+        artifacts.put_note(self._note("note-2"))
+        notes = artifacts.list_notes()
+        self.assertEqual(sorted(n["id"] for n in notes), ["note-1", "note-2"])
+        self.assertTrue(all("blocks" in n for n in notes))
+
+    def test_list_notes_empty_store_returns_empty_list(self):
+        self.assertEqual(artifacts.list_notes(), [])
+
+    def test_delete_note_removes_the_note_and_its_blocks(self):
+        artifacts.put_note(self._note("note-1"))
+        artifacts.delete_note("note-1")
+        self.assertIsNone(artifacts.get_note("note-1"))
+        conn = artifacts.connect()
+        try:
+            rows = conn.execute(
+                "SELECT COUNT(*) AS n FROM blocks WHERE note_id='note-1'").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(rows["n"], 0)
+
+    def test_delete_note_missing_is_a_silent_no_op(self):
+        artifacts.delete_note("does-not-exist")  # must not raise
+
+    # -- folders --
+
+    def test_folder_get_put_delete_round_trip(self):
+        self.assertIsNone(artifacts.get_folder("fold-1"))
+        folder = {"id": "fold-1", "name": "Biology", "createdAt": 1700000000000}
+        artifacts.put_folder(folder)
+        self.assertEqual(artifacts.get_folder("fold-1"), folder)
+        self.assertEqual(artifacts.list_folders(), [folder])
+
+        artifacts.delete_folder("fold-1")
+        self.assertIsNone(artifacts.get_folder("fold-1"))
+        self.assertEqual(artifacts.list_folders(), [])
+
+    def test_put_folder_upserts_by_id(self):
+        folder = {"id": "fold-1", "name": "Biology", "createdAt": 1700000000000}
+        artifacts.put_folder(folder)
+        renamed = {"id": "fold-1", "name": "Life Sciences", "createdAt": 1700000000000}
+        artifacts.put_folder(renamed)
+        self.assertEqual(artifacts.list_folders(), [renamed])
+
+    # -- cards --
+
+    def test_card_get_put_delete_round_trip(self):
+        self.assertIsNone(artifacts.get_card("c1"))
+        card = self._card(id="c1", noteId="note-1")
+        artifacts.put_card(card)
+        self.assertEqual(artifacts.get_card("c1"), card)
+
+        artifacts.delete_card("c1")
+        self.assertIsNone(artifacts.get_card("c1"))
+
+    def test_cards_for_note_scopes_by_note_id_only(self):
+        artifacts.put_card(self._card(id="c1", noteId="note-1"))
+        artifacts.put_card(self._card(id="c2", noteId="note-1"))
+        artifacts.put_card(self._card(id="c3", noteId="note-2"))
+
+        for_note_1 = artifacts.cards_for_note("note-1")
+        self.assertEqual(sorted(c["id"] for c in for_note_1), ["c1", "c2"])
+        self.assertEqual([c["id"] for c in artifacts.cards_for_note("note-2")], ["c3"])
+        self.assertEqual(artifacts.cards_for_note("note-3"), [])
+
+    def test_cards_for_note_includes_retired_cards(self):
+        """Retirement filtering is Repo.cardsFor's job, client-side (P3-3e) --
+        the store-layer read must not pre-filter, or allCards' export/import
+        round trip (P3-1) would silently lose retired cards."""
+        artifacts.put_card(self._card(id="c1", noteId="note-1", retiredAt=12345))
+        self.assertEqual([c["id"] for c in artifacts.cards_for_note("note-1")], ["c1"])
+
+    def test_put_card_upserts_by_id_and_preserves_fsrs_fields(self):
+        card = self._card(id="c1", noteId="note-1", due=1000, reps=2)
+        artifacts.put_card(card)
+        reviewed = copy.deepcopy(card)
+        reviewed["due"] = 2000
+        reviewed["reps"] = 3
+        artifacts.put_card(reviewed)
+        fetched = artifacts.get_card("c1")
+        self.assertEqual(fetched["due"], 2000)
+        self.assertEqual(fetched["reps"], 3)
+
+    # -- chat turns --
+
+    def test_chat_turn_get_put_delete_round_trip(self):
+        self.assertIsNone(artifacts.get_chat_turn("t1"))
+        turn = self._turn(id="t1", noteId="note-1")
+        artifacts.put_chat_turn(turn)
+        self.assertEqual(artifacts.get_chat_turn("t1"), turn)
+
+        artifacts.delete_chat_turn("t1")
+        self.assertIsNone(artifacts.get_chat_turn("t1"))
+
+    def test_chat_for_note_scopes_by_note_id_and_orders_by_at(self):
+        artifacts.put_chat_turn(self._turn(id="t2", noteId="note-1", at=2000))
+        artifacts.put_chat_turn(self._turn(id="t1", noteId="note-1", at=1000))
+        artifacts.put_chat_turn(self._turn(id="t3", noteId="note-2", at=1500))
+
+        self.assertEqual([t["id"] for t in artifacts.chat_for_note("note-1")], ["t1", "t2"])
+        self.assertEqual([t["id"] for t in artifacts.chat_for_note("note-2")], ["t3"])
+        self.assertEqual(artifacts.chat_for_note("note-3"), [])
+
+    # -- clear_collection --
+
+    def test_clear_collection_notes_wipes_notes_and_their_blocks(self):
+        artifacts.put_note(self._note("note-1"))
+        artifacts.clear_collection("notes")
+        self.assertEqual(artifacts.list_notes(), [])
+        conn = artifacts.connect()
+        try:
+            n = conn.execute("SELECT COUNT(*) AS n FROM blocks").fetchone()["n"]
+        finally:
+            conn.close()
+        self.assertEqual(n, 0)
+
+    def test_clear_collection_leaves_other_collections_untouched(self):
+        artifacts.put_folder({"id": "fold-1", "name": "Biology", "createdAt": 1})
+        artifacts.put_card(self._card(id="c1", noteId="note-1"))
+        artifacts.clear_collection("folders")
+        self.assertEqual(artifacts.list_folders(), [])
+        self.assertIsNotNone(artifacts.get_card("c1"))
+
+    def test_clear_collection_unknown_collection_raises(self):
+        with self.assertRaises(KeyError):
+            artifacts.clear_collection("jobs")
 
 
 if __name__ == "__main__":

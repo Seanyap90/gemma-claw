@@ -13,6 +13,7 @@ import {
 } from "react";
 import { Repo } from "./db";
 import { idbStore } from "./db/idb";
+import { httpStore } from "./db/http";
 import { memoryStore } from "./db/memory";
 import { createEngine } from "./engine";
 import type { Engine } from "./engine/types";
@@ -22,12 +23,24 @@ import { getEnginePrefs, saveEnginePrefs } from "./prefs";
 import type { EnginePrefs } from "./types";
 import { reconcileJobs } from "./generation/pipeline";
 
+/* P3-3 store cutover (NITRO-CKO-BACKLOG.md; ADR-4, SPEC §7.6): media-worker's
+   artifacts.db is now authoritative for notes/folders/cards/chat. `idbStore`
+   is kept as the backing store for exactly one collection -- `jobs`, which
+   SPEC §2.4 keeps ephemeral and local, never migrated -- and otherwise sits
+   on disk untouched as the rollback artifact (§7.6's "retained read-only").
+   The point of no return named there is this call: anything written to
+   artifacts.db after this ships and lost on a rollback to idbStore is the
+   named, accepted cost. Migration (Settings' "Migrate to server", P3-1) must
+   run, and land real counts, before this is reachable with real data --
+   verified live before this shipped: 59 notes / 4100 blocks / 51 cards / 28
+   chat turns confirmed via GET /artifacts/stats. */
 let repoPromise: Promise<Repo> | null = null;
 export function getRepo(): Promise<Repo> {
   if (!repoPromise) {
     repoPromise = (async () => {
       try {
-        return new Repo(await idbStore());
+        const localJobs = await idbStore();
+        return new Repo(await httpStore(localJobs));
       } catch {
         return new Repo(memoryStore());
       }

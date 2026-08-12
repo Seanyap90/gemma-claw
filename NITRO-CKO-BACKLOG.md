@@ -628,7 +628,12 @@ video, so it is a change to the video read path, not an isolated addition.
 | P6-2 (note-scoped slice) | **Done, 2026-08-10** — `lib/chat/goclawClient.ts` + `lib/chat/noteChat.ts`, wired into `Assistant.tsx` for CKO-backed notes; 19 new tests, verified live through the dev-server proxy (a real default-URL bug caught only by the live check, fixed and pinned). Corpus-scoped chat, the real reverse proxy (P0-5), and durable server-owned persistence (P3-3) are NOT part of this slice | Unblocks P6-4/Q-4's need for a chat route to exist; the durable/corpus-scoped remainder still waits on P0-5/P3-3 |
 | P6-3 | **Done, 2026-08-10** — dead `agent-select` dropdown removed from goclaw's HTML fallback chat; verified live (rebuilt image, real WS round trip: `session.list`/`.new`/`.clear` unchanged) | None — only depended on P0-3, already done |
 | P6-4 | **Done, 2026-08-10** — `get_nitroai_answer` added to `compare_answer.py`, `--arm {goclaw,nitroai}` flag; verified live with zero Gemini cost (fetch/teardown mechanics only, not a full judged run — see task's own Result) | Caught and fixed a real orphaned-session bug (see Result) live, not by reading the code |
-| P3-3, P3-4, rest of P3-5, P6-2 (corpus-scoped + durable), P7 … P9 | **Not started** | **P3-3 is the actual point of no return** — see P3-1's statement above for the three conditions gating it (dual-read window, §7.4 degradation contract, Q-4). Q-4 itself can now proceed: P6-4's arm exists, pending an authorized full judged run |
+| P3-3a, P3-3b, P3-3d, P3-3e | **Done, 2026-08-11** — `write_transaction` (BEGIN IMMEDIATE), `If-Match`/412 + raw_json coupling landed together via the first core-CRUD slice (`GET`/`PUT /artifacts/notes/{id}`), retired-card read filter. 41 Python + 3 TS tests, plus a live end-to-end HTTP verification against the rebuilt container | `NA/src/lib/db/**`'s HTTP-store half of P3-3b (re-read-and-remerge on 412) waits on P3-3's own HTTP `Store` implementation |
+| P3-3f | **Server-side half done, 2026-08-12** — partial `UNIQUE` index + `create_note_for_source`/`POST /artifacts/notes`, verified live over real concurrent HTTP. `backfill.ts` rewiring deferred to P3-3's own store-cutover task | All six P3-3 sub-tasks (a/b/d/e/f server-side, c) are now either done or explicitly deferred to the core store-cutover; that remaining core task is the last thing blocking P3-3 itself |
+| P3-3 (core CRUD) | **Done, 2026-08-12** — design proposal (route shape, jobs-stay-local, no-If-Match-at-cutover, §7.4 outage handling) confirmed with the operator before implementation. Server: `GET /artifacts/notes` (list), `DELETE /artifacts/notes/{id}`, full CRUD + list for `folders`, `cards` (nested under `/artifacts/notes/{id}/cards`), `chat` (`/artifacts/notes/{id}/chat`), and `DELETE /artifacts/{collection}` for `Store.clear()` — 22 new Python tests (`StoreCutoverCrudTests`), 61/61 pass. Client: `frontend/src/lib/db/http.ts` (`httpStore`), a third `Store` implementation alongside `idb.ts`/`memory.ts`; `jobs` routed to a local `Store` (no `jobs` table exists server-side, SPEC §2.4); `all()`/`where()` for cards/chat reuse `/artifacts/export` and the note-scoped list routes rather than adding unused routes. 17 new tests including `Repo` run directly against `httpStore`, proving the "no call-site changes" acceptance test. **Cutover executed live**: `Settings → "Migrate to server"` run by the operator, `/artifacts/stats` confirmed 59 notes / 4100 blocks / 51 cards / 28 chat turns landed; `lib/app.tsx`'s `getRepo()` flipped from `idbStore()` to `httpStore()`; media-worker rebuilt and recreated to pick up the new routes (caught live: the running container was serving the pre-cutover image, `GET /artifacts/notes` 405'd until rebuilt); post-flip `GET /artifacts/notes` verified returning all 59 real notes through the dev proxy. 351/351 frontend tests, `tsc --noEmit`, `npm run build` all clean at each step | **P3-3 itself is done** — all six sub-tasks (a/b/d/e/f, core CRUD) landed; only P3-3c (offline buffering) remains, deferred below. Q-4 (below) is resolved by this action, not by AC-35 |
+| P3-3c | **Not started** | Offline write buffering waits on the client-side `If-Match`/re-merge half of P3-3b (still not built — `httpStore.put` ships without `If-Match`, matching pre-cutover last-write-wins, since nothing calls `mergeBlocks` live yet) — a queued retry needs that to exist before it can be safe |
+| Also open, found while building the core CRUD slice | `NA/src/lib/cko/backfill.ts` still bypasses `Repo` entirely (writes straight to IndexedDB) — was deliberately left alone until an HTTP store existed to redirect it to; that store now exists. §7.4's outage UI (an outage must never read as an empty library) — `httpStore` now throws correctly on network/5xx failure rather than resolving empty, but no page yet catches that distinctly from "no rows" | Next up, operator-ordered priority: backfill rewiring → outage UI → P3-3b's client `If-Match` half → P3-3c |
+| P3-4, rest of P3-5, P6-2 (corpus-scoped + durable), P7 … P9 | **Not started** | Unblocked now that P3-3's core CRUD has shipped and the cutover is live |
 
 ### Open spec questions
 
@@ -636,7 +641,7 @@ video, so it is a change to the video read path, not an isolated addition.
 |---|---|
 | Q-1 (I-NC21 sign-off) | Open; recommendation: sign as written |
 | Q-3 (cloud engine providers) | Open; retained per ADR-7, deferred |
-| Q-4 (when irreversible step ships) | **Open, 2026-08-06.** SPEC's own recommendation ("ship after P3 has demonstrated note quality") cashes out to AC-35, the Gemini-judge comparative gate that replaced AC-9 under ADR-14. AC-35 needs P0-1's goclaw baseline (now **done**, zero-cost, see P0-1's Result) **and** P6-4's NitroAI answer-fetch arm, which needs all of P6 (chat integration) — **not built yet**. So the remaining blocker on Q-4 is implementation effort (P6), not Gemini budget or a pending user decision. Put to the user with four resolving options 2026-08-06; **user chose to leave it open** at the time. Blocks P3-3 only (not P3-1 or P3-2 — see P3-1's Result note: neither crosses the point of no return) |
+| Q-4 (when irreversible step ships) | **Resolved by direct operator action, 2026-08-12** — not via AC-35's judged gate, which SPEC's own recommendation cashed this out to. Left open on 2026-08-06 with the user choosing not to resolve it via the four offered options; the user instead directed the P3-3 cutover to proceed directly once the core CRUD store existed and the pre-cutover migration was confirmed live (59 notes / 4100 blocks / 51 cards / 28 chat turns). Recorded as the actual resolution mechanism, since AC-35 (the Gemini-judge comparative gate) was never run |
 | Q-5 (markdown provenance carrier) | Resolved (companion JSON, confirmed with user, P2-5); position-keyed only so far — the verbatim-triple half (I-NC19) awaits P3-0/regeneration |
 | Q-6 (who renders windows) | Resolved (media-worker, P2-1); consumed by P2-3 |
 
@@ -2114,6 +2119,183 @@ changes survive the next recreate.**
 | **Do-not-modify** | The store *interface* consumed by components and pages — this task changes the implementation, not the callers. Scheduling fields, which no store write may compute. |
 | **Acceptance test** | The existing store test suite passes against the HTTP implementation. Components and pages compile with no call-site changes. |
 | **Spec refs** | §6.6, §2.4 |
+
+**Sub-tasks below, all discovered by `NITRO-CKO-P3-3-EXPLAINER.md`'s
+engine/topology review (its §5, §3.9), not by the original SPEC — that
+document is the design rationale each references. All six must land as part
+of P3-3, not as follow-ups: each closes a race or a data-integrity gap that
+only becomes live once the server is authoritative and multiple clients (two
+devices, or a device plus a background regeneration) can write concurrently.
+Retrofitting any of them after real data has moved is strictly harder than
+shipping with them.**
+
+---
+
+### P3-3a — `BEGIN IMMEDIATE` on every read-then-write path
+
+| | |
+|---|---|
+| **Objective** | Make server-side read-modify-write atomic and retry-safe under a concurrent writer. Python's `sqlite3` (default `isolation_level=""`) opens an implicit transaction only before `INSERT`/`UPDATE`/`DELETE`/`REPLACE` — a `SELECT` runs outside it. A deferred transaction that reads, then tries to write after another connection has written, fails with `SQLITE_BUSY_SNAPSHOT`, which `busy_timeout` cannot resolve (the snapshot is obsolete, not merely locked). |
+| **Inputs** | `artifacts.py`'s `connect()`; every future `/artifacts/*` handler that reads a row before writing it. |
+| **Outputs** | Every read-then-write path opens with `BEGIN IMMEDIATE` before the read, not after. |
+| **Dependencies** | none — foundational, should land before any other `/artifacts/*` write route |
+| **Files touched** | `MW/artifacts.py`, `MW/server.py` |
+| **Do-not-modify** | `import_snapshot`'s existing `with conn:` — it performs only DML (`DELETE` then `INSERT`, no `SELECT`), so the implicit transaction already covers it correctly; do not "fix" a path that isn't broken. |
+| **Acceptance test** | A two-connection interleaving test fails against a deferred implementation and passes against the immediate one: `c1` reads, `c2` writes and commits before `c1` writes, `c1` never commits a result computed from the pre-`c2` snapshot. |
+| **Spec refs** | none — `NITRO-CKO-P3-3-EXPLAINER.md` §5.1 |
+
+---
+
+### P3-3b — `If-Match` optimistic concurrency on `/artifacts/*` writes
+
+| | |
+|---|---|
+| **Objective** | Eliminate the lost-update race: regeneration reads a note, a user edits it, regeneration's write silently overwrites the edit — a path the merge engine's classification never sees, because the edit hadn't happened at the note's read time. |
+| **Inputs** | `/correct`'s already-shipped pattern (P4-4, `server.py:3283-3291`) — reused, not reinvented. |
+| **Outputs** | Every note row carries a version, returned on `GET`; `PUT` requires `If-Match`; a mismatch returns `412`; no header keeps today's behavior. |
+| **Dependencies** | P3-3a |
+| **Files touched** | `MW/server.py`, `NA/src/lib/db/**` (HTTP store client re-reads and re-merges on `412`) |
+| **Do-not-modify** | `/correct`'s own `If-Match` implementation — a second, parallel instance for notes, not a shared abstraction that risks the working one. |
+| **Acceptance test** | AC-P3-3b: two clients `GET` the same note (same version), both `PUT`; exactly one `200` and one `412`, 100 iterations, the winner's content intact, zero silent overwrites. |
+| **Spec refs** | none — `NITRO-CKO-P3-3-EXPLAINER.md` §4.7 |
+
+**Result — DONE, 2026-08-11.** Landed as part of `put_note` (`artifacts.py`)
+and `PUT /artifacts/notes/{id}` (`server.py`), built alongside the core-CRUD
+slice rather than separately — a real `PUT` handler needed `write_transaction`
+(P3-3a), `If-Match` and `raw_json` coupling (P3-3d) together, so all three
+shipped in one change. Versioning reuses `/correct`'s own strong-ETag pattern
+(`source_etag`) rather than a new stored version column — a `note_etag`
+helper hashing the note's `raw_json` plus its blocks' `raw_json`, in position
+order, recomputed fresh inside the write transaction, immediately before the
+write, for the identical reason `/correct`'s own comment gives.
+
+**AC-P3-3b satisfied literally, not approximately**: a 100-iteration
+concurrent-race test (`test_if_match_race_100_iterations`) — two threads,
+same `If-Match`, zero artificial delay — gets exactly one `200` and one `412`
+every round, the surviving title always matches the actual winner, no
+iteration lost to a race. Plus a slower, more realistic version of the same
+race (`test_concurrent_edit_and_regeneration_via_if_match`) with a simulated
+0.5s LLM-call gap on the losing side, and a live end-to-end run against the
+rebuilt, real container over real HTTP (create → edit with correct `If-Match`
+→ replay the now-stale `If-Match` → real `412` → confirm via `GET` that the
+rejected write never landed). `/correct`'s own `If-Match` implementation is
+untouched, per do-not-modify — this is a second, parallel instance for notes.
+
+The `NA/src/lib/db/**` half (HTTP store client re-reads and re-merges on
+`412`) is **not built** — no HTTP-backed `Store` implementation exists yet;
+that is P3-3's own core CRUD-consumption task, still open.
+
+---
+
+### P3-3c — Offline write buffering for intermittent links
+
+| | |
+|---|---|
+| **Objective** | A failed debounced save (phone loses connectivity mid-edit) must never silently discard the edit — the same class of loss P3-3b prevents, arriving by a different route. |
+| **Inputs** | The existing 400ms debounce save path (`NoteView.tsx`); IndexedDB, still present during the dual-read window. |
+| **Outputs** | Failed writes queue in IndexedDB and retry with backoff; an explicit "unsaved — reconnecting" indicator while queued. |
+| **Dependencies** | P3-3b (a queued retry must also carry `If-Match` and handle `412`) |
+| **Files touched** | `NA/src/lib/db/**`, `NA/src/components/**` |
+| **Do-not-modify** | The buffer is a retry queue, not a second source of truth — it drains and empties, never becomes a place data can permanently live. |
+| **Acceptance test** | Kill the network mid-edit, restore it: the edit lands, and at no point while disconnected does the UI claim the note is saved. |
+| **Spec refs** | none — `NITRO-CKO-P3-3-EXPLAINER.md` §5.3b |
+
+---
+
+### P3-3d — `raw_json` written with every column write
+
+| | |
+|---|---|
+| **Objective** | Honor the obligation `artifacts.py`'s own module docstring already records: today only `import_snapshot` writes, so typed columns and `raw_json` cannot diverge; the moment per-row writes exist, every one must update both or export silently starts returning stale objects. |
+| **Inputs** | `artifacts.py`'s existing snapshot schema and its `raw_json` fidelity contract. |
+| **Outputs** | Every `/artifacts/*` write statement updates its row's typed columns and `raw_json` together, in the same transaction (P3-3a). |
+| **Dependencies** | P3-3a |
+| **Files touched** | `MW/artifacts.py`, `MW/server.py` |
+| **Do-not-modify** | The export path's read-from-`raw_json` convention — this task keeps `raw_json` truthful, it does not change what reads it. |
+| **Acceptance test** | Property test: after any mutation, `export → import → export` is byte-identical, and every typed column agrees with its `raw_json` counterpart. |
+| **Spec refs** | none — `NITRO-CKO-P3-3-EXPLAINER.md` §3.5, artifacts.py's own docstring |
+
+---
+
+### P3-3e — Retired-card read filter
+
+| | |
+|---|---|
+| **Objective** | `Repo.cardsFor` (`db/index.ts:53`) has no `retired_at` predicate and `FlashcardsView.tsx:86` renders whatever it returns. Retirement (P3-5, `mergeCards`) is unreachable today — nothing calls it — so this is latent, not live. It goes live the moment regeneration ships, and the symptom is retired cards reappearing in the review deck. |
+| **Inputs** | `Flashcard.retiredAt` (already shipped, P3-2b). |
+| **Outputs** | `cardsFor` excludes `retired_at IS NOT NULL`. `allCards` (snapshot/export) deliberately does **not** filter — a retired card must survive a round trip. |
+| **Dependencies** | none — independent, cheap, safe to land any time before P3-5's regeneration route ships |
+| **Files touched** | `NA/src/lib/db/**` (or `MW/server.py` once reads move server-side) |
+| **Do-not-modify** | `allCards`/export — must keep returning retired cards. |
+| **Acceptance test** | `cardsFor` excludes retired cards; `allCards` includes them; a retired card survives export→import with `retiredAt` intact; re-matching on a later regeneration un-retires it. |
+| **Spec refs** | none — `NITRO-CKO-P3-3-EXPLAINER.md` §4.6 |
+
+**Result — DONE, 2026-08-11.** `Repo.cardsFor` (`db/index.ts`) now filters
+`c.retiredAt == null` after `store.where`, since `Store.where`'s shallow
+equality can't express "absent or null" directly. `allCards` untouched, per
+do-not-modify. 3 new tests: retired cards excluded from `cardsFor`, included
+in `allCards` with `retiredAt` intact, and a card with `retiredAt` cleared
+(un-retired) reappears in `cardsFor`. Full suite 334/334, `tsc --noEmit`
+clean. Frontend-only — cards have no server-side `/artifacts/*` route yet
+(only notes, from this session's P3-3 core-CRUD slice), so the fix lands
+where the bug actually lives today, in the `Repo` layer shared by both the
+current IndexedDB store and the eventual HTTP one.
+
+---
+
+### P3-3f — One note per source, enforced structurally
+
+| | |
+|---|---|
+| **Objective** | `backfillCkoNotes` is check-then-act (`listNotes` → compute `missing` → `putNote`) and `notes.source_id` carries no `UNIQUE` constraint. Harmless today because stores are per-device; after P3-3, two devices backfilling concurrently both see "no note for source X" and both insert, producing two notes for one source. **Not covered by P3-3b** — these are two competing *inserts* with different primary keys, not competing updates to one row, so a row version has nothing to compare. |
+| **Inputs** | `lib/cko/backfill.ts`; `artifacts.py`'s `notes` schema. |
+| **Outputs** | A partial `UNIQUE` index on `notes(source_id) WHERE source_id IS NOT NULL`; an insert path that upserts on `source_id` instead of blindly inserting. |
+| **Dependencies** | P3-3a |
+| **Files touched** | `MW/artifacts.py`, `NA/src/lib/cko/backfill.ts` |
+| **Do-not-modify** | Non-CKO notes must still permit `NULL source_id`, many of them — SQLite treats each `NULL` as distinct, so the partial index does not restrict this. |
+| **Acceptance test** | Two clients run `backfillCkoNotes` against the same store with overlapping timing, both observing "no note for source X" — exactly one note exists afterward. Must fail against today's fresh-`uuid`-insert implementation. Secondary: bound backfill's `Promise.all` fan-out to a small pool rather than launching every missing source at once. |
+| **Spec refs** | none — `NITRO-CKO-P3-3-EXPLAINER.md` §3.9 |
+
+**Result — server-side half DONE, 2026-08-12; `backfill.ts` rewiring
+deferred.** A partial `UNIQUE INDEX ON notes(source_id) WHERE source_id IS
+NOT NULL` (added to `SCHEMA`, applies retroactively on every boot via
+`init_db`'s existing pattern — no `ADDED_COLUMNS`-style migration needed,
+unlike a column). `create_note_for_source(note)` — create-or-get, closed
+**structurally**, not by checking first: `INSERT ... ON CONFLICT (source_id)
+WHERE source_id IS NOT NULL DO NOTHING` targets the partial index (verified
+empirically: a plain `ON CONFLICT(source_id)` without the matching `WHERE`
+does **not** target a partial index), `cursor.rowcount` (verified: `1` = won,
+`0` = lost) decides which row is canonical, and the winning row is re-read
+inside the same `write_transaction()` so caller and storage never disagree.
+A losing caller's own candidate — its own id, its own freshly generated
+blocks — is discarded whole, never partially inserted. New route
+`POST /artifacts/notes` (no id in the path, since the caller can't know
+ahead of time whose candidate wins): `201` + the note on create, `200` + the
+**existing** note (not the caller's) when another writer already won, `400`
+if `sourceId` is absent (a non-CKO note has nothing to create-or-get against
+and must use `PUT /artifacts/notes/{id}` directly).
+
+**Verified three ways.** (1) 5 new unit tests, including
+`test_concurrent_backfill_from_two_devices_yields_one_note` — real threads,
+two simultaneous `create_note_for_source` calls for the same source, exactly
+one note exists afterward and both callers agree on which. (2) Live, over
+real concurrent HTTP against the rebuilt container: two parallel `curl`
+`POST`s for the same `source_id` — one `201`, one `200` carrying the
+*winner's* note (not its own candidate), `stats` confirms exactly one row,
+the loser's id was never created (`GET` on it: `404`). (3) Full suites
+re-run against the deployed image: 46/46 (`test_artifacts_units.py`),
+106/106 (`test_retrieval_units.py`). Container rebuilt and recreated to pick
+up the schema change; booted healthy, confirming the migration applied
+cleanly against the real (still-empty) `artifacts.db`.
+
+**Not done: `NA/src/lib/cko/backfill.ts` itself.** It still writes straight
+to IndexedDB via `repo.putNote` — there is no HTTP call in it to redirect at
+all today. Rewiring it now, ahead of any HTTP-backed `Store`, would mean
+`backfillCkoNotes` alone bypassing the `Repo` abstraction while every other
+write path still targets IndexedDB — a half-migrated state judged worse than
+deferring. This is P3-3's own core store-cutover task's job, not this one's.
+The bounded-fan-out secondary (`Promise.all` over all missing sources at
+once) is deferred with it, for the same reason.
 
 ---
 

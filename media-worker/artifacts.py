@@ -55,6 +55,8 @@ Also absent from the snapshot on purpose: `Job`. SPEC 2.4 assigns it to the
 not part of a snapshot and a rollback does not carry them.
 """
 
+import contextlib
+import hashlib
 import json
 import os
 import sqlite3
@@ -135,6 +137,21 @@ CREATE INDEX IF NOT EXISTS blocks_note ON blocks(note_id, position);
 CREATE INDEX IF NOT EXISTS cards_note ON cards(note_id);
 CREATE INDEX IF NOT EXISTS chat_note ON chat_turns(note_id, at);
 
+-- P3-3f (NITRO-CKO-BACKLOG.md): one note per CKO source, enforced
+-- structurally rather than by a check-then-act read in application code --
+-- two devices backfilling concurrently would otherwise both observe "no
+-- note for this source" and both insert. Partial: a non-CKO note's
+-- source_id is NULL, and SQLite treats every NULL in a unique index as
+-- distinct from every other NULL, so many source_id-less notes still
+-- coexist freely. IF NOT EXISTS applies retroactively to an existing
+-- database on every boot (init_db runs every boot) -- no ADDED_COLUMNS-style
+-- migration machinery needed, unlike an ALTER TABLE ADD COLUMN. Would fail
+-- loudly on boot against a database that already held duplicate source_ids;
+-- verified against the live artifacts.db before this shipped that it holds
+-- none (0 notes at the time).
+CREATE UNIQUE INDEX IF NOT EXISTS notes_source_id_unique
+  ON notes(source_id) WHERE source_id IS NOT NULL;
+
 -- P5-3/P5-4: I-NC32's "recorded, bounded act". One row per capability run,
 -- written at creation and updated as stages complete -- including failures
 -- (P5-3's acceptance test: "A run record is written for every run including
@@ -169,6 +186,63 @@ def connect():
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+@contextlib.contextmanager
+def write_transaction():
+    """P3-3a (NITRO-CKO-BACKLOG.md): the ONLY safe way to read a row and then
+    write it back based on what was read (a note read for regeneration merge,
+    a card matched by stableKey, a backfill's "does this source already have
+    a note" check). `connect()` above is for callers that only ever run a
+    single statement or pure DML (import_snapshot's delete-then-insert) --
+    those are already correct under Python's defaults and must not be
+    switched to this.
+
+    WHY THIS EXISTS, verified by direct reproduction against this
+    container's Python 3.10.12 / SQLite 3.37.2 (full account in
+    NITRO-CKO-P3-3-EXPLAINER.md Sec 5.1) -- not the docs-only assumption
+    first written down, which was wrong in a way that mattered:
+
+    Python's sqlite3 opens an implicit transaction only before INSERT/
+    UPDATE/DELETE/REPLACE, never before SELECT. So `with conn: row =
+    conn.execute("SELECT..."); conn.execute("UPDATE...")` runs the SELECT
+    OUTSIDE any transaction. The suspected failure mode was
+    SQLITE_BUSY_SNAPSHOT (an upgrade-after-read-staleness error). Reproduced
+    instead: a completely SILENT LOST UPDATE, zero exceptions raised. A slow
+    reader-then-writer (standing in for regeneration's LLM call) reads,
+    sleeps, writes; a fast concurrent writer reads-and-commits entirely
+    within that sleep; the slow writer's eventual UPDATE opens its OWN fresh
+    implicit transaction, sees no active conflict (the fast writer already
+    committed and left), and silently overwrites it with a value computed
+    from data that was already stale. This is WORSE than an exception: it is
+    undetectable by any test that only checks for errors, and it is exactly
+    the "regeneration silently destroys a concurrent edit" failure
+    NITRO-CKO-P3-3-EXPLAINER.md Sec 4.7 is written to prevent.
+
+    Fix, also verified by reproduction: `BEGIN IMMEDIATE` before the read,
+    which requires `isolation_level=None` so Python's own implicit-
+    transaction bookkeeping steps fully aside for a literal BEGIN/COMMIT/
+    ROLLBACK issued here. A competing writer then blocks for an ordinary
+    lock wait (bounded by busy_timeout) instead of racing invisibly to
+    SQLite -- confirmed: the second writer re-reads the first writer's
+    already-committed value before writing on top of it. Both writes
+    survive, in commit order.
+    """
+    os.makedirs(os.path.dirname(ARTIFACTS_DB), exist_ok=True)
+    conn = sqlite3.connect(ARTIFACTS_DB, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
 
 
 # P3-2b: columns added to tables that already exist in the wild. CREATE TABLE
@@ -427,6 +501,519 @@ def stats():
         for table in TABLES:
             out[table] = conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
         return out
+    finally:
+        conn.close()
+
+
+def _note_etag(conn, note_id):
+    """Strong ETag over exactly the bytes GET returns for this note: the
+    note's own raw_json plus every block's raw_json, in position order.
+
+    Same pattern as server.py's source_etag (P1-6/P4-4) -- a content hash,
+    not a stored version column. Deliberately NOT a separate `version`
+    schema column: this reuses a pattern already proven for the identical
+    problem (detect a concurrent write without adding new state to keep in
+    sync), rather than inventing a second mechanism.
+
+    Takes an existing connection rather than opening its own, so PUT can
+    call this INSIDE its write_transaction() -- the same reasoning /correct's
+    own If-Match check gives (server.py ~3283): the ETag must reflect state
+    as of the moment immediately before the write it is guarding, not an
+    earlier read, or the precondition check does not close the gap it
+    exists to close.
+
+    Returns None if the note does not exist -- the caller's job to 404.
+    """
+    note_row = conn.execute(
+        "SELECT raw_json FROM notes WHERE id=?", (note_id,)).fetchone()
+    if note_row is None:
+        return None
+    block_rows = conn.execute(
+        "SELECT raw_json FROM blocks WHERE note_id=? ORDER BY position",
+        (note_id,)).fetchall()
+    combined = note_row["raw_json"] + "|" + "|".join(r["raw_json"] for r in block_rows)
+    return '"' + hashlib.sha256(combined.encode()).hexdigest() + '"'
+
+
+def note_etag(note_id):
+    """Read-only wrapper around _note_etag for GET (no write in flight, so a
+    plain connect() is correct here -- see write_transaction()'s own
+    docstring for which callers need which)."""
+    conn = connect()
+    try:
+        return _note_etag(conn, note_id)
+    finally:
+        conn.close()
+
+
+def get_note(note_id):
+    """A single note assembled exactly like export_snapshot assembles every
+    note -- same raw_json-plus-ordered-blocks logic, not reinvented, so the
+    two can never silently diverge. Returns None if not found."""
+    conn = connect()
+    try:
+        row = conn.execute("SELECT raw_json FROM notes WHERE id=?", (note_id,)).fetchone()
+        if row is None:
+            return None
+        note = json.loads(row["raw_json"])
+        note["blocks"] = [
+            json.loads(r["raw_json"]) for r in conn.execute(
+                "SELECT raw_json FROM blocks WHERE note_id=? ORDER BY position",
+                (note_id,))
+        ]
+        return note
+    finally:
+        conn.close()
+
+
+def put_note(note, if_match=None):
+    """Upsert one note and replace its blocks. Returns (etag, status) where
+    status is "ok" or "precondition_failed" (etag is None in the latter
+    case).
+
+    P3-3a: runs inside write_transaction() -- this reads (the If-Match
+    check) before it writes, which is exactly the shape P3-3a exists for.
+    P3-3b: If-Match checked INSIDE the transaction, immediately before the
+    write, against a freshly recomputed ETag -- never a value the caller
+    handed back from an earlier read. A caller that sends no If-Match gets
+    today's behavior (write unconditionally), the same opt-in posture
+    /correct's own If-Match already established. P3-3d: raw_json is written
+    in the same INSERT/UPDATE statements as the typed columns, always, for
+    both the note row and every block row -- never a separate step that
+    could be skipped.
+
+    Blocks are replaced wholesale (delete then reinsert with fresh
+    `position`), matching import_snapshot's own approach and
+    NITRO-CKO-P3-3-EXPLAINER.md Sec 4.6's documented mechanics -- a partial
+    per-block update is not attempted here.
+
+    Deliberately NOT where P3-3f's one-note-per-source race is closed: this
+    function upserts by the note's own known `id` (an edit or a
+    regeneration always knows which note it is touching), never inserts a
+    fresh row for an unknown source -- that blind-insert path is
+    backfillCkoNotes, a different caller, and P3-3f's own task.
+    """
+    note_id = note["id"]
+    blocks = note.get("blocks") or []
+    note_only = {k: v for k, v in note.items() if k != "blocks"}
+
+    with write_transaction() as conn:
+        if if_match is not None:
+            current = _note_etag(conn, note_id)
+            if current is not None and current != if_match:
+                return None, "precondition_failed"
+
+        conn.execute(
+            """INSERT INTO notes
+               (id, title, source_kind, source_id, folder_id,
+                created_at, updated_at, last_opened_at, source_stamp,
+                source_stamp_parts, raw_json)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET
+                 title=excluded.title,
+                 source_kind=excluded.source_kind,
+                 source_id=excluded.source_id,
+                 folder_id=excluded.folder_id,
+                 created_at=excluded.created_at,
+                 updated_at=excluded.updated_at,
+                 last_opened_at=excluded.last_opened_at,
+                 source_stamp=excluded.source_stamp,
+                 source_stamp_parts=excluded.source_stamp_parts,
+                 raw_json=excluded.raw_json""",
+            (
+                note_id,
+                note.get("title", ""),
+                note.get("sourceKind", ""),
+                note.get("sourceId"),
+                note.get("folderId"),
+                _i(note.get("createdAt")) or 0,
+                _i(note.get("updatedAt")) or 0,
+                _i(note.get("lastOpenedAt")) or 0,
+                note.get("sourceStamp"),
+                _j(note.get("sourceStampParts")),
+                json.dumps(note_only),
+            ),
+        )
+
+        conn.execute("DELETE FROM blocks WHERE note_id=?", (note_id,))
+        for pos, b in enumerate(blocks):
+            conn.execute(
+                """INSERT INTO blocks
+                   (id, note_id, position, type, source_id, content_type,
+                    chunk_index, verbatim, gen_hash, stable_key, raw_json)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    b["id"],
+                    note_id,
+                    pos,
+                    b.get("type", ""),
+                    b.get("sourceId"),
+                    b.get("contentType"),
+                    _i(b.get("chunkIndex")),
+                    _b(b.get("verbatim")),
+                    b.get("genHash"),
+                    b.get("stableKey"),
+                    json.dumps(b),
+                ),
+            )
+
+        new_etag = _note_etag(conn, note_id)
+
+    return new_etag, "ok"
+
+
+def create_note_for_source(note):
+    """Create-or-get by source_id (P3-3f, NITRO-CKO-BACKLOG.md). Closes the
+    race backfillCkoNotes has today: two devices sharing artifacts.db could
+    each observe "no note for source X" and both insert, producing two notes
+    for one source, silently, with nothing at the storage layer to stop it.
+
+    Closed STRUCTURALLY, not by checking first: the conditional INSERT below
+    targets the partial UNIQUE index on notes(source_id) (SCHEMA above) via
+    `ON CONFLICT (source_id) WHERE source_id IS NOT NULL DO NOTHING` --
+    verified empirically that this targets the partial index correctly (a
+    plain `ON CONFLICT(source_id)` does not, silently, if the WHERE clause is
+    omitted) and that cursor.rowcount reliably distinguishes "my insert won"
+    (1) from "someone already holds this source_id" (0). A check-then-insert
+    written in Python would only narrow the race in Sec 3.9 of
+    NITRO-CKO-P3-3-EXPLAINER.md, not close it -- the whole point of a unique
+    index is that SQLite itself, not application logic, is what a second
+    writer collides with.
+
+    Returns (note, created). `created=False` means the caller's own
+    candidate -- its own fresh id, its own freshly generated blocks -- is
+    discarded entirely; some other writer's note for this source is already
+    canonical and that row is returned instead, unmodified. The caller must
+    not retry as an edit; a note it does not own must not have its blocks
+    silently replaced by a losing candidate.
+
+    Requires note["sourceId"] -- a non-CKO note (blank/text/pdf/docx) has no
+    source to collide on and has no business here; it must go through
+    put_note (an ordinary upsert by id) directly, never through this
+    create-or-get path.
+    """
+    source_id = note.get("sourceId")
+    if not source_id:
+        raise ValueError("create_note_for_source requires a sourceId")
+
+    note_id = note["id"]
+    blocks = note.get("blocks") or []
+    note_only = {k: v for k, v in note.items() if k != "blocks"}
+
+    with write_transaction() as conn:
+        cur = conn.execute(
+            """INSERT INTO notes
+               (id, title, source_kind, source_id, folder_id,
+                created_at, updated_at, last_opened_at, source_stamp,
+                source_stamp_parts, raw_json)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT (source_id) WHERE source_id IS NOT NULL DO NOTHING""",
+            (
+                note_id,
+                note.get("title", ""),
+                note.get("sourceKind", ""),
+                source_id,
+                note.get("folderId"),
+                _i(note.get("createdAt")) or 0,
+                _i(note.get("updatedAt")) or 0,
+                _i(note.get("lastOpenedAt")) or 0,
+                note.get("sourceStamp"),
+                _j(note.get("sourceStampParts")),
+                json.dumps(note_only),
+            ),
+        )
+        won = cur.rowcount == 1
+
+        if won:
+            for pos, b in enumerate(blocks):
+                conn.execute(
+                    """INSERT INTO blocks
+                       (id, note_id, position, type, source_id, content_type,
+                        chunk_index, verbatim, gen_hash, stable_key, raw_json)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        b["id"],
+                        note_id,
+                        pos,
+                        b.get("type", ""),
+                        b.get("sourceId"),
+                        b.get("contentType"),
+                        _i(b.get("chunkIndex")),
+                        _b(b.get("verbatim")),
+                        b.get("genHash"),
+                        b.get("stableKey"),
+                        json.dumps(b),
+                    ),
+                )
+            winning_id = note_id
+        else:
+            existing = conn.execute(
+                "SELECT id FROM notes WHERE source_id=?", (source_id,)).fetchone()
+            winning_id = existing["id"]
+
+        # Re-read the canonical row INSIDE this same transaction, whichever
+        # branch won, so the caller sees a single consistent view rather
+        # than a value computed outside the transaction that guaranteed it.
+        row = conn.execute(
+            "SELECT raw_json FROM notes WHERE id=?", (winning_id,)).fetchone()
+        result = json.loads(row["raw_json"])
+        result["blocks"] = [
+            json.loads(r["raw_json"]) for r in conn.execute(
+                "SELECT raw_json FROM blocks WHERE note_id=? ORDER BY position",
+                (winning_id,))
+        ]
+
+    return result, won
+
+
+def list_notes():
+    """Every note, assembled the same raw_json-plus-ordered-blocks way as
+    get_note/export_snapshot -- not reinvented a third time. Backs
+    HttpStore.all("notes") (P3-3 store cutover); ordering is left to the
+    caller (Repo.listNotes already sorts by lastOpenedAt itself)."""
+    conn = connect()
+    try:
+        blocks_by_note = {}
+        for r in conn.execute(
+                "SELECT note_id, raw_json FROM blocks ORDER BY note_id, position"):
+            blocks_by_note.setdefault(r["note_id"], []).append(json.loads(r["raw_json"]))
+
+        notes = []
+        for r in conn.execute("SELECT id, raw_json FROM notes"):
+            note = json.loads(r["raw_json"])
+            note["blocks"] = blocks_by_note.get(r["id"], [])
+            notes.append(note)
+        return notes
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Folders, cards, chat_turns -- P3-3 store cutover (NITRO-CKO-BACKLOG.md).
+# Unlike notes, these have no atomicity requirement of their own (a folder,
+# card or chat turn is one row, not a row-plus-children), so plain single-
+# statement DML on connect() is correct here -- see write_transaction()'s own
+# docstring for which callers need the BEGIN IMMEDIATE variant and why these
+# do not. Cards and chat get their own per-row routes rather than being
+# folded into put_note's blocks-replacement: an FSRS review writes one card
+# far more often than a note is edited, and folding it into "replace all
+# blocks" would both be wasteful and widen every review's blast radius to
+# unrelated blocks.
+
+def get_folder(folder_id):
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT raw_json FROM folders WHERE id=?", (folder_id,)).fetchone()
+        return None if row is None else json.loads(row["raw_json"])
+    finally:
+        conn.close()
+
+
+def list_folders():
+    conn = connect()
+    try:
+        return [json.loads(r["raw_json"]) for r in conn.execute(
+            "SELECT raw_json FROM folders ORDER BY created_at")]
+    finally:
+        conn.close()
+
+
+def put_folder(folder):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                """INSERT INTO folders (id, name, created_at, raw_json)
+                   VALUES (?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     name=excluded.name,
+                     created_at=excluded.created_at,
+                     raw_json=excluded.raw_json""",
+                (folder["id"], folder.get("name", ""),
+                 _i(folder.get("createdAt")) or 0, json.dumps(folder)),
+            )
+        return folder
+    finally:
+        conn.close()
+
+
+def delete_folder(folder_id):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute("DELETE FROM folders WHERE id=?", (folder_id,))
+    finally:
+        conn.close()
+
+
+def get_card(card_id):
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT raw_json FROM cards WHERE id=?", (card_id,)).fetchone()
+        return None if row is None else json.loads(row["raw_json"])
+    finally:
+        conn.close()
+
+
+def cards_for_note(note_id):
+    conn = connect()
+    try:
+        return [json.loads(r["raw_json"]) for r in conn.execute(
+            "SELECT raw_json FROM cards WHERE note_id=? ORDER BY id", (note_id,))]
+    finally:
+        conn.close()
+
+
+def put_card(card):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                """INSERT INTO cards
+                   (id, note_id, due, stability, difficulty, reps, lapses,
+                    last_review, state, source_id, content_type, chunk_index,
+                    frame_path, verbatim, stable_key, retired_at, raw_json)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     note_id=excluded.note_id,
+                     due=excluded.due,
+                     stability=excluded.stability,
+                     difficulty=excluded.difficulty,
+                     reps=excluded.reps,
+                     lapses=excluded.lapses,
+                     last_review=excluded.last_review,
+                     state=excluded.state,
+                     source_id=excluded.source_id,
+                     content_type=excluded.content_type,
+                     chunk_index=excluded.chunk_index,
+                     frame_path=excluded.frame_path,
+                     verbatim=excluded.verbatim,
+                     stable_key=excluded.stable_key,
+                     retired_at=excluded.retired_at,
+                     raw_json=excluded.raw_json""",
+                (
+                    card["id"],
+                    card.get("noteId", ""),
+                    _i(card.get("due")) or 0,
+                    float(card.get("stability") or 0),
+                    float(card.get("difficulty") or 0),
+                    _i(card.get("reps")) or 0,
+                    _i(card.get("lapses")) or 0,
+                    _i(card.get("lastReview")),
+                    card.get("state", ""),
+                    card.get("sourceId"),
+                    card.get("contentType"),
+                    _i(card.get("chunkIndex")),
+                    card.get("framePath"),
+                    _b(card.get("verbatim")),
+                    card.get("stableKey"),
+                    _i(card.get("retiredAt")),
+                    json.dumps(card),
+                ),
+            )
+        return card
+    finally:
+        conn.close()
+
+
+def delete_card(card_id):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute("DELETE FROM cards WHERE id=?", (card_id,))
+    finally:
+        conn.close()
+
+
+def get_chat_turn(turn_id):
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT raw_json FROM chat_turns WHERE id=?", (turn_id,)).fetchone()
+        return None if row is None else json.loads(row["raw_json"])
+    finally:
+        conn.close()
+
+
+def chat_for_note(note_id):
+    conn = connect()
+    try:
+        return [json.loads(r["raw_json"]) for r in conn.execute(
+            "SELECT raw_json FROM chat_turns WHERE note_id=? ORDER BY at", (note_id,))]
+    finally:
+        conn.close()
+
+
+def put_chat_turn(turn):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                """INSERT INTO chat_turns (id, note_id, at, raw_json)
+                   VALUES (?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     note_id=excluded.note_id,
+                     at=excluded.at,
+                     raw_json=excluded.raw_json""",
+                (turn["id"], turn.get("noteId", ""), _i(turn.get("at")) or 0,
+                 json.dumps(turn)),
+            )
+        return turn
+    finally:
+        conn.close()
+
+
+def delete_chat_turn(turn_id):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute("DELETE FROM chat_turns WHERE id=?", (turn_id,))
+    finally:
+        conn.close()
+
+
+def delete_note(note_id):
+    """Store.delete("notes", id). Blocks cascade via ON DELETE CASCADE? --
+    [V] no FK cascade is declared in SCHEMA, so blocks are deleted explicitly
+    here rather than assumed to follow. Cards/chat for the note are NOT
+    touched -- Repo.deleteNote (frontend/src/lib/db/index.ts) already does
+    that cascade itself, one collection at a time through Store.delete, and
+    duplicating it here would race the client's own cascade rather than help
+    it."""
+    conn = connect()
+    try:
+        with conn:
+            conn.execute("DELETE FROM blocks WHERE note_id=?", (note_id,))
+            conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+    finally:
+        conn.close()
+
+
+CLEARABLE = {
+    "notes": ("notes", "blocks"),
+    "folders": ("folders",),
+    "cards": ("cards",),
+    "chat": ("chat_turns",),
+}
+
+
+def clear_collection(collection):
+    """Store.clear(collection) -- wipes every row in the table(s) backing one
+    Store collection. `notes` also wipes `blocks`, its child table, for the
+    same reason delete_note above does: nothing else will.
+
+    Raises KeyError for a collection this store doesn't back (`jobs` --
+    HttpStore never routes that collection here at all, see the P3-3 design
+    proposal; a KeyError here would mean HttpStore's own dispatch is wrong,
+    not that the caller did something reasonable)."""
+    tables = CLEARABLE[collection]
+    conn = connect()
+    try:
+        with conn:
+            for table in tables:
+                conn.execute(f"DELETE FROM {table}")
     finally:
         conn.close()
 

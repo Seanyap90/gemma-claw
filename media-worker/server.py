@@ -3450,6 +3450,190 @@ def artifacts_stats():
     return jsonify(artifacts.stats())
 
 
+# P3-3 core CRUD, first vertical slice: a single note by id. Deliberately not
+# called by any live route yet -- the frontend's Repo still targets IndexedDB
+# exclusively (P3-3 has not cut over). This exists to be tested and to let
+# later P3-3 sub-tasks (P3-3c's offline buffering, P3-5's regeneration route)
+# build on it, not to change anything in the running app today.
+#
+# Versioning: a strong ETag over content (artifacts.note_etag), the exact
+# pattern /correct's own If-Match already uses (server.py's source_etag,
+# P4-4) -- not a new stored version column. Recomputed fresh at write time,
+# inside the same transaction as the write, for the identical reason
+# /correct's own comment gives: the precondition check must close the gap
+# between "I read this" and "I'm about to write this", which a value handed
+# back from an earlier read cannot do.
+
+@app.get("/artifacts/notes/<note_id>")
+def artifacts_get_note(note_id):
+    note = artifacts.get_note(note_id)
+    if note is None:
+        return jsonify(error="note not found"), 404
+    resp = jsonify(note)
+    resp.headers["ETag"] = artifacts.note_etag(note_id)
+    return resp
+
+
+@app.put("/artifacts/notes/<note_id>")
+def artifacts_put_note(note_id):
+    payload = request.get_json(silent=True)
+    if payload is None:
+        return jsonify(error="expected a JSON note body"), 400
+    if payload.get("id") != note_id:
+        return jsonify(error="body id must match the URL"), 400
+
+    if_match = request.headers.get("If-Match")
+    etag, status = artifacts.put_note(payload, if_match=if_match)
+    if status == "precondition_failed":
+        return jsonify(error="the note has changed since this ETag was read; "
+                              "re-fetch GET /artifacts/notes/{id} and retry"), 412
+
+    resp = jsonify(status="ok")
+    resp.headers["ETag"] = etag
+    return resp
+
+
+# P3-3f: create-or-get by source_id, closing the two-devices-backfill race
+# (NITRO-CKO-P3-3-EXPLAINER.md Sec 3.9). No id in the path -- unlike PUT
+# above, the caller doesn't know ahead of time whether its proposed note
+# will be the one that sticks; the response says which happened.
+
+@app.post("/artifacts/notes")
+def artifacts_create_note_for_source():
+    payload = request.get_json(silent=True)
+    if payload is None:
+        return jsonify(error="expected a JSON note body"), 400
+    if not payload.get("id"):
+        return jsonify(error="id is required"), 400
+    if not payload.get("sourceId"):
+        return jsonify(error="sourceId is required -- a non-CKO note has no "
+                             "source to create-or-get against; use PUT "
+                             "/artifacts/notes/{id} directly"), 400
+
+    note, created = artifacts.create_note_for_source(payload)
+    return jsonify(note=note, created=created), (201 if created else 200)
+
+
+@app.get("/artifacts/notes")
+def artifacts_list_notes():
+    """HttpStore.all("notes") -- P3-3 store cutover."""
+    return jsonify(notes=artifacts.list_notes())
+
+
+@app.delete("/artifacts/notes/<note_id>")
+def artifacts_delete_note(note_id):
+    """HttpStore.delete("notes", id). Cascading to cards/chat is the client's
+    own job (Repo.deleteNote already does it via Store.delete on those
+    collections) -- this only removes the note and its blocks."""
+    artifacts.delete_note(note_id)
+    return jsonify(status="ok")
+
+
+# ---------------------------------------------------------------------------
+# P3-3 store cutover -- folders, cards, chat turns. Cards and chat get their
+# own per-row routes, nested under the owning note for listing, rather than
+# being folded into PUT /artifacts/notes/{id}'s blocks-replacement: an FSRS
+# review writes one card far more often than a note is edited, and folding
+# it in would widen every review's blast radius to unrelated blocks.
+
+@app.get("/artifacts/folders")
+def artifacts_list_folders():
+    return jsonify(folders=artifacts.list_folders())
+
+
+@app.get("/artifacts/folders/<folder_id>")
+def artifacts_get_folder(folder_id):
+    folder = artifacts.get_folder(folder_id)
+    if folder is None:
+        return jsonify(error="folder not found"), 404
+    return jsonify(folder)
+
+
+@app.put("/artifacts/folders/<folder_id>")
+def artifacts_put_folder(folder_id):
+    payload = request.get_json(silent=True)
+    if payload is None:
+        return jsonify(error="expected a JSON folder body"), 400
+    if payload.get("id") != folder_id:
+        return jsonify(error="body id must match the URL"), 400
+    return jsonify(artifacts.put_folder(payload))
+
+
+@app.delete("/artifacts/folders/<folder_id>")
+def artifacts_delete_folder(folder_id):
+    artifacts.delete_folder(folder_id)
+    return jsonify(status="ok")
+
+
+@app.get("/artifacts/notes/<note_id>/cards")
+def artifacts_cards_for_note(note_id):
+    return jsonify(cards=artifacts.cards_for_note(note_id))
+
+
+@app.get("/artifacts/cards/<card_id>")
+def artifacts_get_card(card_id):
+    card = artifacts.get_card(card_id)
+    if card is None:
+        return jsonify(error="card not found"), 404
+    return jsonify(card)
+
+
+@app.put("/artifacts/cards/<card_id>")
+def artifacts_put_card(card_id):
+    payload = request.get_json(silent=True)
+    if payload is None:
+        return jsonify(error="expected a JSON card body"), 400
+    if payload.get("id") != card_id:
+        return jsonify(error="body id must match the URL"), 400
+    return jsonify(artifacts.put_card(payload))
+
+
+@app.delete("/artifacts/cards/<card_id>")
+def artifacts_delete_card(card_id):
+    artifacts.delete_card(card_id)
+    return jsonify(status="ok")
+
+
+@app.get("/artifacts/notes/<note_id>/chat")
+def artifacts_chat_for_note(note_id):
+    return jsonify(chat=artifacts.chat_for_note(note_id))
+
+
+@app.get("/artifacts/chat/<turn_id>")
+def artifacts_get_chat_turn(turn_id):
+    turn = artifacts.get_chat_turn(turn_id)
+    if turn is None:
+        return jsonify(error="chat turn not found"), 404
+    return jsonify(turn)
+
+
+@app.put("/artifacts/chat/<turn_id>")
+def artifacts_put_chat_turn(turn_id):
+    payload = request.get_json(silent=True)
+    if payload is None:
+        return jsonify(error="expected a JSON chat turn body"), 400
+    if payload.get("id") != turn_id:
+        return jsonify(error="body id must match the URL"), 400
+    return jsonify(artifacts.put_chat_turn(payload))
+
+
+@app.delete("/artifacts/chat/<turn_id>")
+def artifacts_delete_chat_turn(turn_id):
+    artifacts.delete_chat_turn(turn_id)
+    return jsonify(status="ok")
+
+
+@app.delete("/artifacts/<collection>")
+def artifacts_clear_collection(collection):
+    """HttpStore.clear(collection) -- Repo.clearLibrary calls this once per
+    collection (notes/folders/cards/chat; deliberately never `jobs`, which
+    HttpStore never routes here at all)."""
+    if collection not in artifacts.CLEARABLE:
+        return jsonify(error=f"unknown collection {collection!r}"), 404
+    artifacts.clear_collection(collection)
+    return jsonify(status="ok")
+
+
 # ---------------------------------------------------------------------------
 # P5-4 -- capability routes (SPEC 6.9, I-NC32, 2.4). List, run by name, and
 # read run history -- built directly on P5-2's registry and P5-3's executor,

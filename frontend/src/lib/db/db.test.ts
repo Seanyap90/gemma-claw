@@ -87,6 +87,40 @@ describe("Repo over memoryStore", () => {
     expect(forB.map((c) => c.id)).toEqual(["b-1"]);
   });
 
+  it("cardsFor excludes retired cards (P3-3e)", async () => {
+    const repo = new Repo(memoryStore());
+    const active = makeCard({ id: "active", noteId: "note-a" });
+    const retired = makeCard({ id: "retired", noteId: "note-a", retiredAt: Date.now() });
+
+    await repo.putCards([active, retired]);
+
+    const forA = await repo.cardsFor("note-a");
+    expect(forA.map((c) => c.id)).toEqual(["active"]);
+  });
+
+  it("allCards includes retired cards -- a retired card must survive export/import", async () => {
+    const repo = new Repo(memoryStore());
+    const active = makeCard({ id: "active", noteId: "note-a" });
+    const retired = makeCard({ id: "retired", noteId: "note-a", retiredAt: 12345 });
+
+    await repo.putCards([active, retired]);
+
+    const all = await repo.allCards();
+    expect(all.map((c) => c.id).sort()).toEqual(["active", "retired"]);
+    expect(all.find((c) => c.id === "retired")?.retiredAt).toBe(12345);
+  });
+
+  it("a re-matched (un-retired) card reappears in cardsFor", async () => {
+    const repo = new Repo(memoryStore());
+    const card = makeCard({ id: "c1", noteId: "note-a", retiredAt: Date.now() });
+    await repo.putCards([card]);
+    expect(await repo.cardsFor("note-a")).toEqual([]);
+
+    await repo.putCard({ ...card, retiredAt: undefined });
+    const forA = await repo.cardsFor("note-a");
+    expect(forA.map((c) => c.id)).toEqual(["c1"]);
+  });
+
   it("deleteNote cascades to flashcards and chat for that note", async () => {
     const repo = new Repo(memoryStore());
     const targetId = "note-target";

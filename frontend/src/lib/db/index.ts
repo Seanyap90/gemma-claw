@@ -50,8 +50,19 @@ export class Repo {
   deleteFolder = (id: string) => this.store.delete(COLLECTIONS.folders, id);
 
   // flashcards
-  cardsFor = (noteId: string) =>
-    this.store.where<Flashcard>(COLLECTIONS.flashcards, { noteId });
+  /* P3-3e (NITRO-CKO-BACKLOG.md): excludes retired cards -- I-NC9's "retire,
+     don't delete, until the user confirms" (regenerate.ts's mergeCards) is
+     unreachable today (nothing calls it yet), so this filter is currently a
+     no-op in practice, but it must land before mergeCards' first live call
+     or retired cards reappear in the review deck the moment regeneration
+     ships. Store.where only does shallow equality, so a `retiredAt: null`
+     match can't express "absent or null" -- filtered here instead. Deliberately
+     NOT applied to allCards (P3-1, below): a retired card must still survive
+     a snapshot export/import round trip. */
+  cardsFor = async (noteId: string) => {
+    const cards = await this.store.where<Flashcard>(COLLECTIONS.flashcards, { noteId });
+    return cards.filter((c) => c.retiredAt == null);
+  };
   putCard = (c: Flashcard) => this.store.put(COLLECTIONS.flashcards, c);
   putCards = (cs: Flashcard[]) =>
     Promise.all(cs.map((c) => this.store.put(COLLECTIONS.flashcards, c)));
