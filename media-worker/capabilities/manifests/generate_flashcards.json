@@ -26,7 +26,7 @@
       "prompt_ref": "prompts/flashcards_topics.md",
       "schema_ref": "schemas/flashcards_topics.schema.json",
       "output_as": "topics",
-      "max_tokens": 400,
+      "max_tokens": 1500,
       "temperature": 0.3,
       "timeout_sec": 60,
       "failure_policy": { "retry": 0, "on_exhaustion": "fail" }

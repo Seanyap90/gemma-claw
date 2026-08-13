@@ -3062,6 +3062,29 @@ unit-verified separately via the ported `_prov_for`/`_prov_match_chunk`.
   unmodified, so P2-1's own conservation guarantee carries through by
   construction, but this was not re-verified with a fresh count.
 
+**Bug found and fixed, 2026-08-13, during P7-2's end-to-end confirm-flow
+testing (temporarily promoting this manifest to `active` to test the new
+propose/confirm plumbing surfaced a real, pre-existing defect in the
+manifest itself).** `generate_flashcards` against `oe2zjRb51F0` (a ~30-min
+video — longer/more topically dense than this task's own short-source
+verification above) failed at the `flashcards_topics` `llm` stage with
+`empty_result`. Traced past `call_text_llm`'s blanket
+`except Exception: return None` (which silently swallows the real cause) by
+replaying the identical request directly against llama-server: `finish_reason:
+"length"`, `content: ""` — the model's entire `max_tokens: 400` budget was
+consumed by an invisible `reasoning_content` chain-of-thought before it ever
+reached the actual answer. This is the same known failure mode
+`README.md` already documents for the enrichment prompt (`enable_thinking:
+false` reduces but does not reliably eliminate thinking on a harder/longer
+prompt) — just never hit for `flashcards_topics.md`, whose `max_tokens: 400`
+was sized for the short verification source above and had no headroom for a
+reasoning trace. Fix (verified live, not just reasoned about): raised that
+stage's `max_tokens` 400 → 1500 (`flashcards_generate`'s own stage was
+already at a more generous 4000, for the same reason). Re-ran the full
+5-stage pipeline against `oe2zjRb51F0` post-fix: `succeeded`, 16 real
+provenance-tagged cards. The short-source case above (`IzFszsRMwf8`)
+re-verified unaffected by the change (headroom added, nothing tightened).
+
 ---
 
 ### P5-6 — Relocate the windowing renderer to the executor
