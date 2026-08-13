@@ -13,15 +13,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Library, Loader2 } from "lucide-react";
 import { GoclawClient } from "../lib/chat/goclawClient";
-import { askAboutCorpus } from "../lib/chat/noteChat";
+import { askAboutCorpus, type CapabilityProposal } from "../lib/chat/noteChat";
 import { uuid, now } from "../lib/ids";
-import { Bubble, ChatInput, type Attachment } from "../components/chat/ChatWidgets";
+import { Bubble, ChatInput, CapabilityProposalCard, type Attachment } from "../components/chat/ChatWidgets";
 
 interface LocalTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
   at: number;
+  // P7-2: set only on the assistant turn that proposed a capability.
+  proposal?: CapabilityProposal;
+  proposalResolution?: "confirmed" | "denied" | "failed";
 }
 
 export default function LibraryChat() {
@@ -68,13 +71,36 @@ export default function LibraryChat() {
       // so showing it live first would violate "never" even briefly.
       const client = await getGoclawClient();
       const result = await askAboutCorpus(client, modelQuestion);
-      const asst: LocalTurn = { id: uuid(), role: "assistant", content: result.text, at: now() };
+      const asst: LocalTurn = {
+        id: uuid(),
+        role: "assistant",
+        content: result.text,
+        at: now(),
+        proposal: result.proposal,
+      };
       setTurns((t) => [...t, asst]);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Something went wrong.");
     } finally {
       setStreaming(null);
       setBusy(false);
+    }
+  }
+
+  // P7-2 (ADR-11): the ONLY place this component ever calls chatConfirm --
+  // resolves in-place on the turn that carried the proposal so its buttons
+  // become "confirmed"/"declined" rather than staying live after use.
+  async function resolveProposal(turnId: string, proposal: CapabilityProposal, confirm: boolean) {
+    try {
+      const client = await getGoclawClient();
+      await client.chatConfirm(proposal.proposalId, confirm);
+      setTurns((t) =>
+        t.map((x) =>
+          x.id === turnId ? { ...x, proposalResolution: confirm ? "confirmed" : "denied" } : x,
+        ),
+      );
+    } catch {
+      setTurns((t) => t.map((x) => (x.id === turnId ? { ...x, proposalResolution: "failed" } : x)));
     }
   }
 
@@ -111,7 +137,18 @@ export default function LibraryChat() {
           <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 lg:px-8 lg:py-6">
             <div className="mx-auto max-w-2xl space-y-4">
               {turns.map((t) => (
-                <Bubble key={t.id} turn={t} />
+                <div key={t.id} className="space-y-2">
+                  <Bubble turn={t} />
+                  {t.proposal && (
+                    <CapabilityProposalCard
+                      proposal={t.proposal}
+                      resolved={t.proposalResolution !== undefined}
+                      resolution={t.proposalResolution}
+                      onConfirm={() => void resolveProposal(t.id, t.proposal!, true)}
+                      onDeny={() => void resolveProposal(t.id, t.proposal!, false)}
+                    />
+                  )}
+                </div>
               ))}
               {streaming !== null && (
                 <div className="flex items-center gap-2 text-ink-faint">

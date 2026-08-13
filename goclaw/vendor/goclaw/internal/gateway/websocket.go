@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -36,20 +39,36 @@ type JSONRPCResponse struct {
 	ID      any    `json:"id"`
 }
 
+// pendingProposal (P7-2, NITRO-CKO-BACKLOG.md; ADR-11) is a capability
+// proposal awaiting an explicit chat.confirm before media-worker's run route
+// is ever called. Single-use: handleChatConfirm deletes it on first use, so
+// a proposal cannot be replayed/double-executed.
+type pendingProposal struct {
+	AgentID    string
+	SessionKey string
+	ToolCallID string
+	Name       string
+	Arguments  json.RawMessage
+}
+
 // WebSocketHandler handles WebSocket connections and JSON-RPC dispatch.
 type WebSocketHandler struct {
-	providers         map[string]llm.LLMProvider
-	tools             *tools.Registry
-	sessionStore      *session.Store
-	config            *config.Config
-	jobScheduler      tools.JobScheduler
-	skills            *skill.Loader
-	memory            *memory.Manager
-	cortex            *cortex.Cortex
-	activeRuns        map[*websocket.Conn]context.CancelFunc
-	activeSessionKeys map[*websocket.Conn]map[string]string // conn → agentID → sessionKey
-	upgrader          websocket.Upgrader
-	mu                sync.RWMutex
+	providers          map[string]llm.LLMProvider
+	tools              *tools.Registry
+	sessionStore       *session.Store
+	config             *config.Config
+	jobScheduler       tools.JobScheduler
+	skills             *skill.Loader
+	memory             *memory.Manager
+	cortex             *cortex.Cortex
+	activeRuns         map[*websocket.Conn]context.CancelFunc
+	activeSessionKeys  map[*websocket.Conn]map[string]string // conn → agentID → sessionKey
+	activeProposals    map[*websocket.Conn]map[string]pendingProposal // conn → proposalId → proposal
+	capabilitiesURL    string // media-worker base URL, e.g. http://media-worker:9000
+	capabilitiesAPIKey string
+	httpClient         *http.Client
+	upgrader           websocket.Upgrader
+	mu                 sync.RWMutex
 }
 
 // NewWebSocketHandler creates a new WebSocket handler.
@@ -66,10 +85,22 @@ func NewWebSocketHandler(
 		config:            cfg,
 		activeRuns:        make(map[*websocket.Conn]context.CancelFunc),
 		activeSessionKeys: make(map[*websocket.Conn]map[string]string),
+		activeProposals:   make(map[*websocket.Conn]map[string]pendingProposal),
+		httpClient:        &http.Client{Timeout: 30 * time.Second},
 		upgrader: websocket.Upgrader{
 			CheckOrigin: AllowedOrigins(nil), // default: localhost-only; overridden by SetOriginChecker
 		},
 	}
+}
+
+// SetCapabilities sets the media-worker coordinates used to execute a
+// confirmed capability proposal (P7-2). Same env-sourced values the shell
+// tools already use (MEDIA_URL / MEDIA_WORKER_API_KEY).
+func (h *WebSocketHandler) SetCapabilities(baseURL, apiKey string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.capabilitiesURL = baseURL
+	h.capabilitiesAPIKey = apiKey
 }
 
 // SetOriginChecker sets the WebSocket origin validation function.
@@ -129,6 +160,7 @@ func (h *WebSocketHandler) Handle(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		h.mu.Lock()
 		delete(h.activeSessionKeys, conn)
+		delete(h.activeProposals, conn)
 		h.mu.Unlock()
 	}()
 
@@ -186,6 +218,8 @@ func (h *WebSocketHandler) dispatch(conn *websocket.Conn, req JSONRPCRequest) {
 		h.handleChatSend(conn, req)
 	case "chat.abort":
 		h.handleChatAbort(conn, req)
+	case "chat.confirm":
+		h.handleChatConfirm(conn, req)
 	case "agent.status":
 		h.handleAgentStatus(conn, req)
 	case "session.list":
@@ -374,6 +408,33 @@ func (h *WebSocketHandler) handleChatSend(conn *websocket.Conn, req JSONRPCReque
 					r["images"] = imgs
 				}
 				result = r
+			case agent.EventCapabilityProposal:
+				// P7-2/ADR-11: stash the proposal server-side (single-use,
+				// deleted by handleChatConfirm on first use) — the client
+				// gets only name/arguments/proposalId, never a way to
+				// execute directly; execution only ever happens inside
+				// handleChatConfirm's own HTTP call, never here.
+				proposalID, _ := event.Result.Metadata["proposal_id"].(string)
+				capName, _ := event.Result.Metadata["capability_name"].(string)
+				capArgs, _ := event.Result.Metadata["arguments"].(json.RawMessage)
+				if proposalID != "" && capName != "" {
+					h.mu.Lock()
+					if h.activeProposals[conn] == nil {
+						h.activeProposals[conn] = make(map[string]pendingProposal)
+					}
+					h.activeProposals[conn][proposalID] = pendingProposal{
+						AgentID:    params.AgentID,
+						SessionKey: sessionKey,
+						ToolCallID: event.ToolCall.ID,
+						Name:       capName,
+						Arguments:  capArgs,
+					}
+					h.mu.Unlock()
+				}
+				result = map[string]any{
+					"type": "capability_proposal", "proposalId": proposalID,
+					"name": capName, "arguments": capArgs,
+				}
 			case agent.EventDone:
 				result = map[string]any{"type": "done"}
 			case agent.EventError:
@@ -409,6 +470,123 @@ func (h *WebSocketHandler) handleChatAbort(conn *websocket.Conn, req JSONRPCRequ
 		JSONRPC: "2.0",
 		Result:  map[string]any{"ok": true},
 		ID:      req.ID,
+	})
+}
+
+type chatConfirmParams struct {
+	ProposalID string `json:"proposalId"`
+	Confirm    bool   `json:"confirm"`
+}
+
+// handleChatConfirm (P7-2, NITRO-CKO-BACKLOG.md; ADR-11) is the ONLY code
+// path that can turn a capability proposal into an actual execution — it is
+// never reachable from agent.Runtime.Run or from any tool's Execute. A
+// proposal is single-use (deleted here on first use, confirm or deny) so it
+// cannot be replayed. Unlike chat.send/handleChatSend, this does not start a
+// new agent turn — the outcome is appended to the session as a plain message,
+// which the model picks up naturally on the next chat.send via the existing
+// assembleMessages history replay (internal/agent/context.go), so no
+// duplicate turn-starting logic is needed here.
+func (h *WebSocketHandler) handleChatConfirm(conn *websocket.Conn, req JSONRPCRequest) {
+	var params chatConfirmParams
+	if err := json.Unmarshal(req.Params, &params); err != nil || params.ProposalID == "" {
+		writeJSON(conn, JSONRPCResponse{
+			JSONRPC: "2.0",
+			Error:   map[string]any{"code": -32602, "message": "Invalid params"},
+			ID:      req.ID,
+		})
+		return
+	}
+
+	h.mu.Lock()
+	var proposal pendingProposal
+	var ok bool
+	if m, exists := h.activeProposals[conn]; exists {
+		proposal, ok = m[params.ProposalID]
+		delete(m, params.ProposalID)
+	}
+	h.mu.Unlock()
+
+	if !ok {
+		writeJSON(conn, JSONRPCResponse{
+			JSONRPC: "2.0",
+			Error:   map[string]any{"code": -32602, "message": "unknown or already-resolved proposal"},
+			ID:      req.ID,
+		})
+		return
+	}
+
+	sess, err := h.sessionStore.Load(proposal.AgentID, proposal.SessionKey)
+	if err != nil {
+		writeJSON(conn, JSONRPCResponse{
+			JSONRPC: "2.0",
+			Error:   map[string]any{"code": -32603, "message": "Session error: " + err.Error()},
+			ID:      req.ID,
+		})
+		return
+	}
+
+	if !params.Confirm {
+		sess.Append(session.UserMessageEntry(fmt.Sprintf(
+			"[The user declined the proposed capability %q (proposal %s). It did not run.]",
+			proposal.Name, params.ProposalID)))
+		writeJSON(conn, JSONRPCResponse{
+			JSONRPC: "2.0",
+			Result:  map[string]any{"ok": true, "executed": false},
+			ID:      req.ID,
+		})
+		return
+	}
+
+	h.mu.RLock()
+	baseURL, apiKey := h.capabilitiesURL, h.capabilitiesAPIKey
+	h.mu.RUnlock()
+
+	body := proposal.Arguments
+	if len(body) == 0 {
+		body = json.RawMessage(`{}`)
+	}
+	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+		baseURL+"/capabilities/"+proposal.Name+"/run", bytes.NewReader(body))
+	if err != nil {
+		writeJSON(conn, JSONRPCResponse{
+			JSONRPC: "2.0",
+			Error:   map[string]any{"code": -32603, "message": "build request: " + err.Error()},
+			ID:      req.ID,
+		})
+		return
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		httpReq.Header.Set("X-API-Key", apiKey)
+	}
+
+	resp, err := h.httpClient.Do(httpReq)
+	if err != nil {
+		sess.Append(session.UserMessageEntry(fmt.Sprintf(
+			"[Confirmed capability %q (proposal %s), but it failed to reach media-worker: %v.]",
+			proposal.Name, params.ProposalID, err)))
+		writeJSON(conn, JSONRPCResponse{
+			JSONRPC: "2.0",
+			Result:  map[string]any{"ok": true, "executed": false, "error": err.Error()},
+			ID:      req.ID,
+		})
+		return
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+
+	sess.Append(session.UserMessageEntry(fmt.Sprintf(
+		"[The user confirmed the proposed capability %q (proposal %s). media-worker responded %d: %s]",
+		proposal.Name, params.ProposalID, resp.StatusCode, string(respBody))))
+
+	writeJSON(conn, JSONRPCResponse{
+		JSONRPC: "2.0",
+		Result: map[string]any{
+			"ok": true, "executed": true,
+			"status": resp.StatusCode, "result": json.RawMessage(respBody),
+		},
+		ID: req.ID,
 	})
 }
 

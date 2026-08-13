@@ -40,9 +40,22 @@ export type ChatEvent =
       error?: string;
       images?: ToolImage[];
     }
+  // P7-2 (NITRO-CKO-BACKLOG.md; ADR-11): the model proposed invoking a
+  // registered capability. This is NOT a terminal event -- the run still
+  // ends in `done` right after, same as an ordinary tool_result -- and
+  // nothing executes until a separate chatConfirm() call.
+  | { type: "capability_proposal"; proposalId: string; name: string; arguments: unknown }
   | { type: "done" }
   | { type: "error"; message: string }
   | { type: "aborted" };
+
+export interface ChatConfirmResult {
+  ok: boolean;
+  executed: boolean;
+  status?: number;
+  result?: unknown;
+  error?: string;
+}
 
 export interface SessionInfo {
   key: string;
@@ -179,6 +192,16 @@ export class GoclawClient {
 
   chatAbort(): Promise<{ ok: boolean }> {
     return this.call("chat.abort", {});
+  }
+
+  /** Resolves a capability_proposal event: confirm=true actually runs it
+   *  (the ONLY path that ever does, per handleChatConfirm's own doc
+   *  comment -- goclaw/vendor/goclaw/internal/gateway/websocket.go);
+   *  confirm=false records the decline. Either way the proposal is
+   *  single-use server-side, so calling this twice for the same
+   *  proposalId rejects the second call. */
+  chatConfirm(proposalId: string, confirm: boolean): Promise<ChatConfirmResult> {
+    return this.call("chat.confirm", { proposalId, confirm });
   }
 
   sessionList(agentId?: string): Promise<{ sessions: SessionInfo[] }> {

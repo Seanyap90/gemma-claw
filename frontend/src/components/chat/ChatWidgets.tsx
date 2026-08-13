@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { ArrowUp, Paperclip, X } from "lucide-react";
 import { renderMarkdown } from "../../lib/markdown";
 import { ingest } from "../../lib/ingest";
+import type { CapabilityProposal } from "../../lib/chat/noteChat";
 
 export interface Attachment {
   name: string;
@@ -44,6 +45,59 @@ export function Bubble({ turn }: { turn: { role: "user" | "assistant"; content: 
       className="prose-nitro max-w-none text-sm leading-relaxed break-words text-ink"
       dangerouslySetInnerHTML={{ __html: renderMarkdown(turn.content) }}
     />
+  );
+}
+
+/* P7-2 (NITRO-CKO-BACKLOG.md; ADR-11): renders a pending capability
+   proposal with explicit confirm/deny actions. Nothing about this component
+   can execute the capability itself -- it only calls the `onConfirm`/
+   `onDeny` callbacks the caller supplies, which are expected to go through
+   GoclawClient.chatConfirm (the only code path that can, per that method's
+   own doc comment). `resolved` disables both buttons once a decision has
+   been sent, so a slow response can't be double-clicked into two calls
+   against a proposal the server already treats as single-use. */
+export function CapabilityProposalCard({
+  proposal,
+  onConfirm,
+  onDeny,
+  resolved,
+  resolution,
+}: {
+  proposal: CapabilityProposal;
+  onConfirm: () => void;
+  onDeny: () => void;
+  resolved: boolean;
+  resolution?: "confirmed" | "denied" | "failed";
+}) {
+  return (
+    <div className="max-w-[85%] rounded-2xl border border-edge bg-accent-softer px-4 py-3 text-sm">
+      <p className="font-semibold text-ink">Proposed action: {proposal.name}</p>
+      <p className="mt-1 break-words text-xs text-ink-dim">
+        {JSON.stringify(proposal.arguments)}
+      </p>
+      {resolved ? (
+        <p className="mt-2 text-xs font-semibold text-ink-dim">
+          {resolution === "confirmed" && "Confirmed — running."}
+          {resolution === "denied" && "Declined — this did not run."}
+          {resolution === "failed" && "Couldn't reach the capability service."}
+        </p>
+      ) : (
+        <div className="mt-2 flex gap-2">
+          <button
+            onClick={onConfirm}
+            className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+          >
+            Confirm
+          </button>
+          <button
+            onClick={onDeny}
+            className="rounded-lg border border-edge px-3 py-1.5 text-xs font-semibold text-ink-dim hover:text-ink"
+          >
+            Deny
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

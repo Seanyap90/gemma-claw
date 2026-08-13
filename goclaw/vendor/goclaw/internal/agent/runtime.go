@@ -26,6 +26,14 @@ const (
 	EventDone
 	EventError
 	EventAborted
+	// EventCapabilityProposal (P7-2, NITRO-CKO-BACKLOG.md; ADR-11) fires
+	// instead of EventToolResult when a tool's result carries
+	// Metadata["capability_proposal"] == true (see
+	// tools.CapabilityProposalTool) — the agent turn still completes
+	// normally (EventDone follows), but the gateway renders this
+	// distinctly so a client never mistakes a capability proposal for an
+	// ordinary tool result requiring no further action.
+	EventCapabilityProposal
 )
 
 // AgentEvent is a single streaming event from the agent.
@@ -231,8 +239,19 @@ func (r *Runtime) Run(ctx context.Context, userMsg string, images []llm.ImageCon
 				// Save tool result to session
 				r.Session.Append(session.ToolResultEntry(tc.ID, result.Output, result.Error, imgData))
 
+				// P7-2/ADR-11: a capability proposal is a fully valid tool
+				// result (the tc.ID/tr.ToolCallID pairing above is already
+				// satisfied — the agent turn is NOT blocked waiting on
+				// confirmation), but the gateway must be able to tell it
+				// apart from an ordinary tool_result without string-sniffing
+				// the tool name, so it can render a distinct confirm/deny UI.
+				eventType := EventToolResult
+				if proposal, _ := result.Metadata["capability_proposal"].(bool); proposal {
+					eventType = EventCapabilityProposal
+				}
+
 				events <- AgentEvent{
-					Type:     EventToolResult,
+					Type:     eventType,
 					ToolCall: &tc,
 					Result:   &result,
 				}

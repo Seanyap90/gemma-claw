@@ -35,7 +35,11 @@
         "workspace": "/home/goclaw/.goclaw/workspace-default",
         "maxTurns": 6,
         "tools": {
-          "allow": ["bash"]
+          // propose_capability (P7-2, NITRO-CKO-BACKLOG.md; ADR-11) is
+          // additive — it never executes anything itself (see
+          // internal/tools/capability_proposal.go's package doc), so
+          // exposing it alongside bash does not change bash's own routing.
+          "allow": ["bash", "propose_capability"]
         }
       }
     ]

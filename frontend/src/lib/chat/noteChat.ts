@@ -60,6 +60,12 @@ function groundedCorpusQuestion(question: string): string {
   );
 }
 
+export interface CapabilityProposal {
+  proposalId: string;
+  name: string;
+  arguments: unknown;
+}
+
 export interface NoteChatResult {
   text: string;
   /** True when retrieval was attempted at least once and EVERY attempt
@@ -70,6 +76,10 @@ export interface NoteChatResult {
    *  grounding" without intent resolution (P7, not built) -- see the
    *  Result note on this in NITRO-CKO-BACKLOG.md. */
   degraded: boolean;
+  /** Set when this turn proposed a capability (P7-2) -- the caller must
+   *  render a confirm/deny affordance and call client.chatConfirm() before
+   *  anything runs. Undefined on every ordinary turn. */
+  proposal?: CapabilityProposal;
 }
 
 /** Sends one already-grounded question over a given session and resolves
@@ -88,6 +98,7 @@ function runGroundedChat(
     let retrievalAttempted = false;
     let retrievalSucceeded = false;
     let lastRetrievalError: string | undefined;
+    let proposal: CapabilityProposal | undefined;
 
     const onEvent = (ev: ChatEvent) => {
       switch (ev.type) {
@@ -102,6 +113,11 @@ function runGroundedChat(
             else retrievalSucceeded = true;
           }
           break;
+        case "capability_proposal":
+          // Not terminal (see ChatEvent's own doc comment) -- `done`
+          // follows right after, same as any other tool result.
+          proposal = { proposalId: ev.proposalId, name: ev.name, arguments: ev.arguments };
+          break;
         case "done": {
           const degraded = retrievalAttempted && !retrievalSucceeded;
           resolve(
@@ -113,7 +129,7 @@ function runGroundedChat(
                     `. This is a stated outage, not a guess; try again once the CKO is reachable.`,
                   degraded: true,
                 }
-              : { text, degraded: false },
+              : { text, degraded: false, proposal },
           );
           break;
         }

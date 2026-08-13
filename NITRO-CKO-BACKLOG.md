@@ -3546,6 +3546,123 @@ a bar the existing router itself cannot clear.
 | **Acceptance test** | A resolved intent produces a confirmation and **no** execution until confirmed — asserted at the network layer. Routing accuracy meets or beats P7-1's baseline. |
 | **Spec refs** | ADR-11, §2.2 |
 
+**Result — DONE, 2026-08-13.** Scoped entirely to `goclaw/vendor/goclaw` (a
+read-only research pass first confirmed the agent think-act loop, tool
+dispatch, and WS gateway all live there — `internal/cortex` is a thin
+recall/ingest adapter with no involvement in tool dispatch, so the vendored
+`cortex` dependency is untouched) plus `NA` (`frontend/`)'s chat components,
+matching this task's own "vendored fork runtime, NA/src/components/**"
+file-touch note. Confirmed against the SPEC's own §2.2 architecture diagram
+(NITRO-CKO-SPEC.md:190-226) that intent resolution belongs in the goclaw
+runtime over WS, not a frontend-side interception layer — that diagram
+existed all along and settled the "where does this logic live" question
+this task opened with.
+
+**Design, three decisions made explicit up front:**
+1. **One generic `propose_capability(name, arguments)` tool**, not one per
+   capability — stays in sync with the registry (`GET /capabilities`)
+   automatically rather than needing a re-registration step whenever a
+   capability is added.
+2. **No new `session.EntryType`.** The proposal step reuses the *existing*
+   `tool_call`/`tool_result` entries unchanged (the tc.ID/tr.ToolCallID
+   pairing `assembleMessages` requires, `internal/agent/context.go:173-280`,
+   is satisfied the instant the proposal is recorded — the agent turn is
+   never blocked waiting on a human). Only the confirm outcome — which
+   arrives out-of-band, with no corresponding LLM tool call of its own — is
+   folded back in as a plain `session.UserMessageEntry`, which
+   `assembleMessages`'s already-generic `EntryTypeMessage` case picks up on
+   the model's next turn with zero new replay logic. This is smaller than
+   the two-new-EntryTypes design the research phase flagged as a live
+   option, and was chosen once it became clear the tc.ID pairing constraint
+   made the larger design unnecessary, not just smaller.
+3. **A new `agent.EventCapabilityProposal` event type**, kept fully
+   separate from `EventToolResult` (`internal/agent/runtime.go`, branching on
+   `ToolResult.Metadata["capability_proposal"]`) — the existing bash-tool
+   event path is untouched at the type level, not just "still passes
+   tests."
+
+**Built:** `internal/tools/capability_proposal.go` (`CapabilityProposalTool`)
+— `Execute` validates the name against a live `GET /capabilities` call and
+rejects a `proposed`/non-runnable manifest before ever proposing it (a
+proposal that can only 409 at confirm time wastes a confirmation round trip
+for no reason), but **never calls the run route itself under any code
+path** — that HTTP call exists in exactly one place, `handleChatConfirm`
+(`internal/gateway/websocket.go`), which is reachable only from the new
+`chat.confirm` JSON-RPC method, is single-use (the pending proposal is
+looked up and deleted atomically under the same mutex, so a replayed
+`proposalId` — confirmed twice, or confirmed after an earlier deny — is
+rejected, verified live below), and does not start a new agent turn (the
+outcome is appended to the session as a plain message; the model picks it
+up naturally via the *existing* history-replay path on the next `chat.send`,
+so no ~80-line duplicate of `handleChatSend`'s provider/session/policy
+resolution was needed). `startup.go` wires it from the same `MEDIA_URL`/
+`MEDIA_WORKER_API_KEY` env vars the shell tools already use — no new
+compose config. `goclaw.json5`'s `tools.allow` gained
+`"propose_capability"` alongside `"bash"`.
+
+**Regression-tested against P7-1's own baseline, not just "existing tests
+still pass":** rebuilt the image, re-ran `eval/routing/queries.py` (all 22
+cases, unchanged) against it. First rebuild: 20/22, with the entire drop
+concentrated in `reinspect` (1/3, down from the established ~2/3) — traced
+before accepting it as "probably noise": a controlled A/B (`goclaw.json5`'s
+`tools.allow` flipped to bash-only and back, no image rebuild needed since
+it's a live-mounted config, not baked in) reproduced the drop specifically
+when `propose_capability` was present in the tool schema, across three
+separate trials (3/9 reinspect passes with the tool present vs 2/3 without).
+Root cause: the tool's own description named the other tools by name
+("never a substitute for retrieve.sh, digest.sh, reinspect.sh,
+correction.sh") — which measurably increased *their* salience at the wrong
+moment rather than decreasing this tool's own uptake, a real and
+reproducible effect, not a guess. Shortened the description to name no
+other tool and trust IDENTITY.md's own existing rules to stay authoritative
+— reinspect recovered to 3/3, then 2/3 on the full 22-case re-run,
+matching P7-1's own documented ceiling for that branch exactly (same case,
+same known fallback pattern, not a new failure mode). Final: **21/22,
+identical to P7-1's recorded baseline** — the acceptance test's "meets or
+beats P7-1's baseline" is met, not simply asserted.
+
+**End-to-end confirm flow verified against a real capability**, not just
+unit-level: the only three shipped manifests are deliberately `status:
+"proposed"` (non-runnable), so a minimal `status: "active"` test manifest
+(`test_e2e`, one `retrieve`/`digest` stage, no LLM call needed) was
+`docker cp`'d directly into the running container's registry root (P5-2's
+loader reads from disk per-call, no in-process caching, confirmed by
+reading `list_manifests()`/`load_manifest()`) and removed again after —
+the real registry (`enrichment_example`, `generate_flashcards`,
+`generate_notes`) was never altered. Driven directly over the WS protocol
+with an explicit instruction (isolating the confirm *mechanics* from
+intent-resolution NL quality, which P7-1's own eval already covers): (1)
+propose → `capability_proposal` event received, tool_result recorded,
+**zero HTTP calls to media-worker's run route**; (2) `chat.confirm
+{confirm:false}` → `{ok:true, executed:false}`, confirmed via
+`GET /capabilities/test_e2e/runs` returning **zero runs**; (3) replaying
+the same (now-resolved) `proposalId` → rejected
+(`"unknown or already-resolved proposal"`), proving single-use is enforced
+server-side, not just intended; (4) a fresh propose + `chat.confirm
+{confirm:true}` → HTTP 202 with a real `run_id`, polled to `state:
+"succeeded"` — exactly one run recorded for the capability, corresponding
+to the one explicit confirmation, not the earlier deny.
+
+**Frontend** (`NA/src/components/**` per this task's own file-touch note):
+`GoclawClient` gained the `capability_proposal` `ChatEvent` variant and a
+`chatConfirm()` method (the only caller of `chat.confirm` on the client
+side, mirroring `handleChatConfirm`'s own "only code path" property
+server-side). `noteChat.ts`'s shared `runGroundedChat` (used by both
+note-scoped and corpus-scoped chat) surfaces a proposal on `NoteChatResult`
+without disturbing the existing degrade-detection logic it already carries.
+A new `CapabilityProposalCard` (`ChatWidgets.tsx`) renders confirm/deny
+buttons that disable themselves once resolved (never allow a double-click
+into two `chat.confirm` calls against a proposal the server already treats
+as single-use) — wired into `LibraryChat.tsx` (corpus-scoped chat) as this
+increment's one interactive surface, since it's ephemeral/lower-risk than
+`Assistant.tsx`'s persisted note chat; wiring `Assistant.tsx` identically is
+a fast follow, not done here, since it touches the persisted-chat path and
+deserved its own verification pass rather than riding along on this one.
+`tsc --noEmit`, the full Vitest suite (386/386), and `npm run build` all
+clean. **Not yet manually exercised in a real browser** — that verification
+is left to the operator per this project's own standing preference for
+manual UI checks over an agent driving a browser.
+
 ---
 
 ### P7-3 — Retire the router prompt

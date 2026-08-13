@@ -298,6 +298,19 @@ func StartGateway(configPath, version string, opts ...Options) (*Result, error) 
 	agentRunner.SetCortex(cx)
 	tools.RegisterAskAgent(toolReg, agentRunner)
 
+	// Register propose_capability tool (P7-2, NITRO-CKO-BACKLOG.md; ADR-11).
+	// Same media-worker coordinates the shell tools already use — MEDIA_URL
+	// is unset outside this deployment's docker-compose.yml, in which case
+	// the tool degrades to "capability registry unreachable" per-call rather
+	// than failing startup, matching how a missing LLM provider API key
+	// (InitProviders above) is handled: skip/degrade, not crash.
+	mediaURL := os.Getenv("MEDIA_URL")
+	mediaAPIKey := os.Getenv("MEDIA_WORKER_API_KEY")
+	if mediaURL != "" {
+		tools.RegisterCapabilityProposal(toolReg, mediaURL, mediaAPIKey)
+	}
+	wsHandler.SetCapabilities(mediaURL, mediaAPIKey)
+
 	// Config hot-reload
 	var configWatcher *config.Watcher
 	if cfg.Path() != "" {
