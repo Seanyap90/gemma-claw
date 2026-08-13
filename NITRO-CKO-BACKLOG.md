@@ -3447,6 +3447,90 @@ Gate: routing accuracy ≥ the recorded router baseline on the eval set.
 | **Acceptance test** | The baseline is recorded with the eval set and stack state named. |
 | **Spec refs** | §9 P7 |
 
+**Result — DONE, 2026-08-13.** No pre-existing routing eval set existed
+(checked first — `eval/` only has the VA visual-accuracy fixtures, nothing
+routing-shaped) so one was built: `eval/routing/queries.py`, 22 live cases
+against the real 59-source corpus, covering all 5 of IDENTITY.md's numbered
+branches (ingest, digest, retrieve, reinspect, correction) plus a negative
+bucket (small talk, an out-of-scope general-knowledge question — correct
+behavior is no tool call) and one edge case (`memory_status.sh`, an allowed
+command that isn't one of the 5 numbered branches). `eval/routing/
+run_baseline.py` drives each case over the same `/ws` `chat.send` surface
+`eval/oracle/compare_answer.py`'s arms already use — multi-turn per case (a
+setup turn does a real `retrieve.sh` to put a real `source_id` into that
+session's history, mirroring how a real user conversation reaches "that
+video"/"that frame"), and the SCORED turn is `chat.abort`ed the moment its
+routing decision is observable (first `tool_result`, not `tool_call_start` —
+that event's own `input` is always `null` on this deployment; the real
+`command` only appears once the call finishes) rather than waiting out a
+full deep-dive generation, which is what keeps a 22-case live run against
+real GPU/model-slot time tractable at all.
+
+**Stack state at measurement:** `goclaw`, `llama-server`, `media-worker`
+all up, 59 ingested sources, IDENTITY.md unmodified (190 lines, per the
+do-not-modify).
+
+**Baseline: 21/22 = 95.5%** (`eval/runs/routing/baseline-2026-08-13T031621Z.json`).
+By category: ingest 2/2, digest 4/4, retrieve 6/6, correction 3/3, negative
+3/3, edge 1/1, **reinspect 2/3**.
+
+**Two real harness bugs found and fixed before this number is trustworthy,
+not glossed over:** (1) the first full run scored `tool_call_start`'s
+`input` field directly, which is always `null` — every case crashed with an
+`AttributeError` and silently recorded as a routing failure until fixed to
+read the command off `tool_result` instead. (2) a crashed case left its
+session file behind uncleaned, and the next run against that same
+`session_key` silently reused the dirty history — a retrieve question
+already answered in a leftover session can get a shortcut reply with no
+fresh tool call, which would have been misrecorded as a router miss rather
+than a test-harness leak. Fixed with a session cleanup both before (crash
+recovery) and after each case, wrapped in `try/finally`.
+
+**One real eval-design bug, not a harness bug: the original correction/
+digest/reinspect wording tested something the router is correctly refusing
+to do, not something it fails at.** A first full run scored 16/22 (72.7%),
+with correction at 0/3 and several digest/reinspect cases failing. Traced
+live (captured full assistant text, not just the tool-call trace) before
+concluding anything: every one of those "failures" was the router asking a
+clarifying question rather than guessing — exactly IDENTITY.md's own rules
+("never guess an ID," "`original_text` must be copied verbatim, never
+invented"). The vague correction turns ("that's wrong, the transcript
+misheard...") never supplied concrete original/corrected text for the
+router to act on; the broad digest/reinspect setup queries ("terminal
+commands in the videos") matched multiple videos, so the router correctly
+asked which one instead of picking arbitrarily. Rewritten to what a real
+user in that situation would actually say — a narrow, single-video-scoped
+setup query, and a correction turn quoting a real (verified live against
+`/retrieve`) phrase with its proposed fix — which raised those categories
+to 3/3, 4/4, and (that run) 3/3 respectively.
+
+**`reinspect` is the one branch that stayed genuinely flaky across three
+independent full runs, not a fluke of one case's wording:** each run scored
+reinspect at 2/3, but a *different* one of the three cases failed each
+time, and the failure mode was consistent — the router re-issued a
+source_id-scoped `retrieve.sh` instead of escalating to `reinspect.sh`
+(both are defensible under IDENTITY.md's own "only escalate when both
+source_id and timestamp came from that same prior result" rule if the
+prior retrieve result didn't hand it an unambiguous timestamp — this may be
+correct conservative behavior, not misrouting, and is left as an open
+question for P7-2 to either match or improve on, not asserted as fixed
+here). Recorded honestly rather than cherry-picking the run with the
+highest number.
+
+**Verification note on ingest cases':** the first attempt at a full run
+timed out ingest-1/2 at the harness's original 60s cutoff; a live isolated
+debug call confirmed `transcribe_and_store.sh` for an already-ingested URL
+(I-NC1's idempotent-ingest path) really does take ~105s end to end under
+concurrent load on the shared single model/GPU slot (P5-1) — a real latency
+property of the stack, not a routing failure — so the cutoff was raised to
+150s and both ingest cases pass reliably.
+
+**P7-2's gate ("routing accuracy meets or beats P7-1's baseline") should be
+read as ≥21/22 on this same `eval/routing/queries.py` set**, with the
+caveat above that the `reinspect` branch's own ceiling under the *current*
+router already sits around 2/3 (67%) rather than 100% — P7-2 is not held to
+a bar the existing router itself cannot clear.
+
 ---
 
 ### P7-2 — NL → capability proposal with confirmation
