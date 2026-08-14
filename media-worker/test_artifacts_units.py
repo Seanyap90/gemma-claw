@@ -1139,5 +1139,47 @@ class CapabilityPromotionTests(unittest.TestCase):
         self.assertEqual(len(artifacts.list_promotions()), 2)
 
 
+class CapabilityGapTests(unittest.TestCase):
+    """P9-1 (NITRO-CKO-BACKLOG.md, ADR-10): the durable half of gap
+    recording -- server.py's /capability_gaps routes are the only callers."""
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        artifacts.init_db()
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+
+    def test_record_and_list_a_gap(self):
+        artifacts.record_gap("gap-1", "summarize_playlist", {"source_id": "abc"},
+                              "2026-08-14T00:00:00Z")
+        gaps = artifacts.list_gaps()
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0]["requested_name"], "summarize_playlist")
+        self.assertEqual(gaps[0]["arguments"], {"source_id": "abc"})
+
+    def test_gap_with_no_arguments_round_trips_as_none(self):
+        artifacts.record_gap("gap-1", "summarize_playlist", None, "2026-08-14T00:00:00Z")
+        self.assertIsNone(artifacts.list_gaps()[0]["arguments"])
+
+    def test_repeated_requests_are_not_deduplicated(self):
+        """Append-only, matching capability_runs' own posture: this is raw
+        material for a human to review, not a counter."""
+        artifacts.record_gap("gap-1", "summarize_playlist", None, "2026-08-14T00:00:00Z")
+        artifacts.record_gap("gap-2", "summarize_playlist", None, "2026-08-14T00:01:00Z")
+        self.assertEqual(len(artifacts.list_gaps()), 2)
+
+    def test_list_gaps_most_recent_first(self):
+        artifacts.record_gap("gap-1", "first", None, "2026-08-14T00:00:00Z")
+        artifacts.record_gap("gap-2", "second", None, "2026-08-14T00:01:00Z")
+        gaps = artifacts.list_gaps()
+        self.assertEqual([g["requested_name"] for g in gaps], ["second", "first"])
+
+    def test_empty_store_returns_empty_list(self):
+        self.assertEqual(artifacts.list_gaps(), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

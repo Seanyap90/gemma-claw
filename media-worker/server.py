@@ -3809,6 +3809,38 @@ def list_capability_promotions_route(name):
     return jsonify(promotions=artifacts.list_promotions(manifest_name=name, limit=limit))
 
 
+# ---------------------------------------------------------------------------
+# P9-1 (ADR-10; SPEC 2.2's dataflow diagram: registry lookup "found" goes to
+# the executor, "gap" goes to "gap recorded; STOP"). goclaw's
+# capability_proposal.go is the only writer -- the one moment it already
+# has to ask "does a capability by this name exist" (its own
+# lookupCapability call to GET /capabilities) and gets no back. This route
+# is deliberately dumb: it never judges whether a gap is real or matches an
+# existing capability under a different name, never triggers generation
+# (ADR-10: that is a development-layer activity, never in the runtime
+# path) -- it only appends a record for a human, or P10's offline step, to
+# read later.
+
+@app.post("/capability_gaps")
+def record_capability_gap():
+    body = request.get_json(force=True, silent=True) or {}
+    name = (body.get("name") or "").strip()
+    if not name:
+        return jsonify(error="missing name"), 400
+    arguments = body.get("arguments")
+
+    gap_id = uuid.uuid4().hex
+    now = _now_iso()
+    artifacts.record_gap(gap_id, name, arguments, now)
+    return jsonify(id=gap_id, requested_name=name, created_at=now), 201
+
+
+@app.get("/capability_gaps")
+def list_capability_gaps_route():
+    limit = min(int(request.args.get("limit", 50)), 200)
+    return jsonify(gaps=artifacts.list_gaps(limit=limit))
+
+
 if __name__ == "__main__":
     # threaded so /health stays responsive during a long transcription.
     app.run(host="0.0.0.0", port=9000, threaded=True)

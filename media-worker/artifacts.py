@@ -194,6 +194,24 @@ CREATE TABLE IF NOT EXISTS capability_promotions (
 
 CREATE INDEX IF NOT EXISTS capability_promotions_lookup
   ON capability_promotions(manifest_name, manifest_version, revoked_at);
+
+-- P9-1 (NITRO-CKO-BACKLOG.md, ADR-10, SPEC 2.2's dataflow diagram: registry
+-- lookup "found" goes to the executor, "gap" goes to "gap recorded; STOP").
+-- The only writer is goclaw's capability_proposal.go, over the new
+-- POST /capability_gaps route below, the one time it asks the live registry
+-- for a capability name that does not exist. Append-only, one row per
+-- occurrence (no dedup) -- same posture as capability_runs: this is the
+-- raw material a human (or P10's offline generation step) reviews later,
+-- not a counter.
+CREATE TABLE IF NOT EXISTS capability_gaps (
+  id TEXT PRIMARY KEY,
+  requested_name TEXT NOT NULL,
+  arguments_json TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS capability_gaps_created
+  ON capability_gaps(created_at);
 """
 
 TABLES = ("folders", "notes", "blocks", "cards", "chat_turns")
@@ -1212,5 +1230,46 @@ def list_promotions(manifest_name=None, limit=50):
                 "SELECT * FROM capability_promotions ORDER BY promoted_at DESC LIMIT ?",
                 (limit,)).fetchall()
         return [_row_to_promotion(r) for r in rows]
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# capability_gaps (P9-1). goclaw's capability_proposal.go is the only
+# writer; server.py's /capability_gaps routes are its whole interface to
+# the store, matching capability_runs' own "never touches sqlite3 directly"
+# posture.
+
+def _row_to_gap(r):
+    return {
+        "id": r["id"],
+        "requested_name": r["requested_name"],
+        "arguments": json.loads(r["arguments_json"]) if r["arguments_json"] else None,
+        "created_at": r["created_at"],
+    }
+
+
+def record_gap(gap_id, requested_name, arguments, now):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                """INSERT INTO capability_gaps
+                   (id, requested_name, arguments_json, created_at)
+                   VALUES (?,?,?,?)""",
+                (gap_id, requested_name,
+                 json.dumps(arguments) if arguments is not None else None, now),
+            )
+    finally:
+        conn.close()
+
+
+def list_gaps(limit=50):
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM capability_gaps ORDER BY created_at DESC LIMIT ?",
+            (limit,)).fetchall()
+        return [_row_to_gap(r) for r in rows]
     finally:
         conn.close()

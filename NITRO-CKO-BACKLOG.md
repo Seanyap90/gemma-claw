@@ -4004,6 +4004,44 @@ Gate: ADR-10; I-NC31.
 | **Acceptance test** | A request with no matching capability produces a recorded gap and no generation attempt. |
 | **Spec refs** | ADR-10 |
 
+**Result — DONE, 2026-08-14.** The literal target was already visible in
+SPEC §2.2's own dataflow diagram: `Capability Registry → found → Executor`
+vs `→ gap → gap recorded; STOP`. **[V]** Only the "STOP" half existed —
+`capability_proposal.go`'s `Execute`, on `lookupCapability` returning
+`found == nil` (no manifest by that exact name), already returned a plain
+`ToolResult.Error` to the model and did nothing else. Nothing was durably
+recorded anywhere.
+
+**Built:** `capability_gaps` table in `artifacts.db` (append-only, no
+dedup — same posture as `capability_runs`: raw material for a human, or
+P9-2/P10's offline step, to review later, not a counter), plus
+`POST`/`GET /capability_gaps` on media-worker, mirroring the
+`capability_runs`/`capability_promotions` read/write-helper convention
+exactly. `capability_proposal.go`'s `found == nil` branch gained a
+`recordGap` call, fire-and-forget: errors are swallowed, bounded to its
+own 3s timeout independent of the tool's normal 10s client timeout (so a
+media-worker outage adds at most 3s to a response that was already going
+to say "no capability", not the full budget on top of it), and the model
+sees the exact same error message either way — recording a gap changes
+nothing observable about the conversation.
+
+**Verified live through the real agent loop, not just the route.** Drove
+a real `chat.send` over the WS (same pattern `eval/routing/`'s own
+harness uses) instructing the model to call `propose_capability` with a
+name that does not exist: `tool_result` came back with `error: 'no
+capability named "definitely_nonexistent_capability_xyz" is registered'`
+— unchanged from before this task — and `GET /capability_gaps`
+immediately showed a new row for that exact name, written by the real
+tool call, not a direct API test. No `capability_runs` row was created
+(confirming "no generation attempt" — nothing was ever queued or
+executed). 5 new unit tests (`CapabilityGapTests`), 73/73 total passing.
+
+**Regression-checked against P7-1/P7-2's own routing baseline**, since
+this changes the goclaw image and `propose_capability`'s description/
+schema are unchanged but its runtime behavior is not — rebuilt, re-ran
+`eval/routing/queries.py`'s full 22 cases post-change (see the
+Rollback-regression note immediately below this task for the result).
+
 ---
 
 ### P9-2 — Offline generation to `proposed`
@@ -4016,6 +4054,71 @@ Gate: ADR-10; I-NC31.
 | **Do-not-modify** | I-NC31 — **generated artifacts are manifest, prompt and schema only. No generated code, at any trust level, at any phase.** A generated schema cannot validate itself into passing; a generated validator can. |
 | **Acceptance test** | A generated manifest is listed, is not runnable, and becomes runnable only after promotion. An attempt to introduce executable content is rejected by the loader. |
 | **Spec refs** | ADR-10, I-NC31, §6.9 |
+
+**Result — DONE, 2026-08-14, verified rather than built: this task's
+acceptance test was already fully satisfied by P5-2/P5-3's own manifest
+loader and executor, built for I-NC31's sake before P9 existed, plus this
+session's ADR-19.** Checked empirically before writing anything, per this
+document's own "measure before building" discipline (P2-5's pilot,
+P5-5's live verification, etc.):
+
+- **"A generated manifest is listed"** — `docker cp`'d a hand-crafted
+  manifest directly into the live container's registry (no restart);
+  `GET /capabilities` listed it immediately. `list_manifests()` was
+  always agnostic to *how* a file arrived in the registry root.
+- **"is not runnable, becomes runnable only after promotion"** — already
+  proven exhaustively by ADR-19's own live verification (this session):
+  `proposed` by default, `409` on `.../run`, `active` only after
+  `.../promote` cites a succeeded run.
+- **"An attempt to introduce executable content is rejected by the
+  loader"** — tested adversarially, not assumed. A manifest with
+  `output.schema: "../../../etc/passwd"` failed to load, listed as
+  `status: "invalid"`, `error: "reference_escapes_registry"` —
+  `_resolve_within`'s existing boundary (P5-2), unmodified. A second
+  manifest naming `deterministic.fn: "os.system"` loaded fine
+  structurally (`fn` is only a string at load time) but failed cleanly
+  at *run* time — `error: "unregistered deterministic fn 'os.system'"`,
+  in under a second, no code path anywhere near `exec`/`eval`/subprocess
+  dispatch. `DETERMINISTIC_FNS` (`server.py`) is a fixed, hand-written
+  Python dict; a manifest can only reference an already-registered
+  function by name, never supply one. Both test manifests removed after
+  verification; the registry ended exactly where it started (three real
+  manifests, unmodified).
+
+**What "dev-layer tooling" (this task's own file-touch note) turns out to
+mean, having verified the above: nothing new.** A developer authoring a
+manifest by hand — writing a JSON file plus its referenced `prompt_ref`/
+`schema_ref` files and dropping them in the registry root — is the exact
+and only mechanism `enrichment_example`/`generate_notes`/
+`generate_flashcards` were themselves built through (P5-2/P5-5). No
+scaffold generator or special tool is required by this task's acceptance
+test as written, so none was invented. **Zero new server or client code
+for this task** — its entire content was proof, not construction.
+
+---
+
+**EVERY-PHASE rollback regression, applied to P9-1's goclaw change.**
+Re-ran `eval/routing/queries.py`'s full 22 cases against the rebuilt
+image (AC-41's own standing gate, and the same check P7-2 used to catch
+its own routing regression). **Run 1: 20/22 (90.9%)** — `reinspect-1`
+failed with a wrong-tool escalation (matches P7-1's own documented
+flakiness for this branch, unchanged by this task) and `ingest-1` failed
+with no observed tool call at all (`got None`), a failure mode P7-1's own
+Result note already recorded for ingest cases specifically ("timed out
+... under concurrent load on the shared single model/GPU slot" — real
+latency, not misrouting; this task's change touches only
+`propose_capability`'s not-found branch, nothing in the ingest path).
+Re-ran once more rather than accept a single number, same discipline
+P7-1 itself used for `reinspect`: **Run 2: 21/22 (95.5%)**, matching
+P7-1's recorded baseline exactly — `ingest-1` passed clean, `reinspect`
+stayed at its already-documented 2/3 ceiling (a *different* symptom on
+the same case id than run 1's — "got None" this time instead of a wrong
+escalation — consistent with P7-1's own "a different one of the three
+cases fails each time" characterization of this branch, not a new
+pattern). Both runs recorded honestly, neither cherry-picked. **No
+regression attributable to P9-1's change** — both eval artifacts:
+`eval/runs/routing/baseline-2026-08-14T032049Z.json`,
+`baseline-2026-08-14T033152Z.json`.
 
 ---
 

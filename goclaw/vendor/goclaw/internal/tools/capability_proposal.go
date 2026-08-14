@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -95,6 +96,13 @@ func (t *CapabilityProposalTool) Execute(ctx context.Context, input json.RawMess
 		return ToolResult{Error: err.Error()}, nil
 	}
 	if found == nil {
+		// P9-1 (ADR-10; SPEC 2.2's dataflow diagram: "gap recorded; STOP").
+		// Best-effort: a media-worker outage must not change what the model
+		// sees here (still the same "no capability" error, either way) --
+		// this call's only side effect is a row for a human, or P10's
+		// offline step, to read later. Never blocks, never retried, never
+		// escalated into a different error message on failure.
+		t.recordGap(ctx, in.Name, in.Arguments)
 		return ToolResult{Error: fmt.Sprintf("no capability named %q is registered", in.Name)}, nil
 	}
 	if !found.Runnable {
@@ -150,6 +158,38 @@ func (t *CapabilityProposalTool) lookupCapability(ctx context.Context, name stri
 		}
 	}
 	return nil, nil
+}
+
+// recordGap posts to media-worker's POST /capability_gaps (P9-1).
+// Deliberately fire-and-forget from the caller's perspective: errors are
+// swallowed here, never surfaced to the model or the user, and bounded to
+// a short timeout of its own (independent of t.client()'s configured
+// timeout) so a media-worker outage adds at most gapRecordTimeout to an
+// error response that was already going to say "no capability", not up to
+// t.client()'s full budget on top of it.
+const gapRecordTimeout = 3 * time.Second
+
+func (t *CapabilityProposalTool) recordGap(ctx context.Context, name string, arguments json.RawMessage) {
+	body, err := json.Marshal(map[string]any{"name": name, "arguments": arguments})
+	if err != nil {
+		return
+	}
+	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gapRecordTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(gctx, http.MethodPost, t.BaseURL+"/capability_gaps", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if t.APIKey != "" {
+		req.Header.Set("X-API-Key", t.APIKey)
+	}
+	resp, err := t.client().Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
 }
 
 func generateProposalID() string {
