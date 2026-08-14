@@ -861,7 +861,9 @@ cutover should wait on it.
 
 ### ADR-10 — Coding agents are a development-layer activity
 
-**Status:** Accepted.
+**Status:** Accepted. **[AMENDED — ADR-19, 2026-08-14: "the same gate as
+corrections" named no executable mechanism for a manifest; see ADR-19 for
+the actual promotion mechanism.]**
 **Decision.** On a capability gap, the runtime records the gap and stops. It
 never generates a capability mid-conversation. Generated capabilities land as
 `proposed` and promote through the same gate as corrections. Precedent: **[V]**
@@ -873,7 +875,8 @@ every trust level.
 
 ### ADR-11 — Model-resolved intent always terminates in confirmation
 
-**Status:** Accepted.
+**Status:** Accepted. **[AMENDED — ADR-18, 2026-08-14: scope confirmed as
+the P5 capability registry only, not the six core video-agent commands.]**
 **Decision.** Natural-language capability invocation resolves to a *proposal*
 that the user confirms. It never auto-executes.
 **Rationale.** The program's direction is moving routing out of the model.
@@ -907,6 +910,13 @@ auditable.
   capability layer's validation story rests on this and it now holds.
 - **ADR-8 — reversed.** See ADR-16.
 - **ADR-9 — rewritten.** See ADR-14.
+- **ADR-11 — scoped, 2026-08-14.** See ADR-18: confirmation gates the P5
+  capability registry only; the six core video-agent commands stay direct,
+  unmediated `bash` calls.
+- **ADR-10 — promotion mechanism specified, 2026-08-14.** See ADR-19: "the
+  same gate as corrections" named no executable mechanism for a manifest;
+  promotion is operator sign-off over a durable `artifacts.db` record
+  instead.
 
 ### ADR-12 — One model server, one resident text model
 
@@ -1011,6 +1021,123 @@ that produced it: these prompts are now model-specific, and without the stamp
 you cannot tell which model wrote a given note when quality shifts. Heading
 formatting is constrained explicitly — **[V]** gemma injected emoji into every
 heading unbidden, and non-verbatim block `stableKey` derives from heading path.
+
+---
+
+### ADR-18 — Confirmation gates the capability registry, not the six core
+commands **[NEW v3.0, 2026-08-14 — resolves the P7-3 conflict]**
+
+**Status:** Accepted. **Amends ADR-11; amends §9's P8 deliverable line.**
+**Context.** P7-2 (`NITRO-CKO-BACKLOG.md`) implemented ADR-11's
+propose-then-confirm mechanism (`propose_capability`, `chat.confirm`) scoped
+*only* to the P5 capability registry (`enrichment_example`/
+`generate_flashcards`/`generate_notes`) — its own do-not-modify boundary
+named "the explicit-invocation path, which stays deterministic and
+unmediated" for `transcribe_and_store.sh`/`digest.sh`/`retrieve.sh`/
+`reinspect.sh`/`correction.sh`/`memory_status.sh`. §9's P8 row states the
+deliverable as `IDENTITY.md` gains **"emit a proposal, never call a tool"**
+with no such scoping, which a literal reading extends to those six commands
+as well. **[V]** P7-3 investigated closing that gap and found it structurally
+unsatisfiable: the agent has exactly one tool, `bash`, whose description
+names no script (`internal/tools/bash.go:40-42`); the allowlist gating those
+six commands is a server-side gate matched by basename, never sent to the
+model (`goclaw.json5`'s `security.execApprovals`); and `memory` injects the
+ingested CKO corpus, not tool documentation. `IDENTITY.md`'s "How to decide
+what to do" section is therefore the *only* channel by which the model
+learns these six commands exist at all — removing or re-gating it behind
+confirmation does not degrade routing toward P7-1's 21/22 baseline, it
+removes the model's only means of discovering the command, collapsing
+routing outright.
+**Decision.** ADR-11's confirmation requirement is scoped to NL invocation of
+P5 capability-registry manifests. The six core video-agent commands remain
+direct, unmediated `bash` invocations routed by `IDENTITY.md`, exactly as
+today — this is itself ADR-11's own "explicit invocation... is the
+deterministic path" clause, since a user's NL request that IDENTITY.md
+routes to (say) `retrieve.sh` is functionally the same class of call as a
+named command, not a model-resolved *capability* invocation in the P5-2
+manifest sense.
+**Alternatives rejected.** *Gate all six commands behind confirmation, per a
+literal reading of §9's P8 row* — rejected on the finding above: it has no
+implementable form under the current single-tool architecture without adding
+a second, per-command tool-declaration channel, which is new machinery this
+ADR does not authorize. It would also contradict ADR-11's own rationale, and
+misidentifies where `IDENTITY.md`'s 190 lines are spent: ~15 are routing,
+the remainder are invariant output contracts (I-NC6, I-NC11, I-NC23) with no
+other home.
+**Consequence.** `NITRO-CKO-BACKLOG.md`'s P7-3 ("Retire the router prompt")
+is closed as unsatisfiable rather than deferred; `IDENTITY.md` is retained,
+scoped to what ADR-14 already names it for — an operator console. Reducing
+model-routing on *chat* remains open work, but the correct lever is pinning
+the tool at the call site (the frontend calling `/digest`/`/retrieve`
+directly for note-scoped chat, bypassing the agent loop) rather than
+`IDENTITY.md` — filed as future work, not scoped or started by this ADR.
+
+---
+
+### ADR-19 — Capability promotion: operator sign-off over a durable
+record, not the corrections gate **[NEW v3.0, 2026-08-14]**
+
+**Status:** Accepted. **Amends ADR-10; fills SPEC 6.9 item 2 ("a generated
+manifest enters as `proposed` and is not runnable until promoted" —
+mechanism unspecified).**
+**Context.** ADR-10 says a generated capability "promotes through the same
+gate as corrections." **[V]** That gate, `POST /correct/promote` (§6.5,
+ADR-5), matches records by `(content_type, chunk_index)` and gates on
+Gemini-oracle unanimity — a manifest has neither a chunk_index nor any
+content an oracle re-watching a video could judge, so the phrase names no
+executable mechanism for capabilities. A second, independent problem:
+**[V]** the capability registry root (`media-worker/capabilities/`) is
+baked into the image (`COPY capabilities/ /app/capabilities/`,
+`Dockerfile`), not a bind mount, and `CAPABILITY_REGISTRY_ROOT` is unset in
+`docker-compose.yml` — a manifest's own `status` field edited on disk does
+not survive a rebuild, so it cannot be the record of truth for a decision
+meant to persist.
+**Decision.** Promotion is operator sign-off over a durable record, not an
+automated gate. `POST /capabilities/<name>/promote` takes a `run_id`
+citing a `capability_runs` row as evidence — required to belong to that
+exact `(name, version)` and to have `state: "succeeded"` — and, on that
+basis alone, appends a row to a new `capability_promotions` table in
+`artifacts.db` (the one volume in this stack built to survive a rebuild,
+already home to `capability_runs`). `GET`/`POST .../run` read *effective*
+status as the latest un-revoked promotion for that exact `(name, version)`,
+falling back to the manifest file's own `status` field only when no
+promotion record exists — I-NC28's "ships proposed, never silently active"
+default is unchanged. `POST .../demote` sets `revoked_at` on the active
+promotion (additive, mirroring the `retiredAt` convention P3-5's cards
+already use — the evidence of what was promoted and when survives being
+turned off; nothing is deleted).
+**A bootstrapping consequence, found by testing the mechanism end to end,
+not designed in up front:** citing evidence requires a *succeeded* run, but
+`POST .../run` requires `active` status — deadlock for every manifest's
+first promotion, since nothing can succeed while `proposed`. `POST
+.../run` gained `trial: true`, which bypasses the active-only gate for that
+one call. It does not weaken the gate this ADR otherwise relies on: the
+confirm flow (`goclaw`'s `capability_proposal.go`) never sets `trial` and
+already checks `GET /capabilities`'s `runnable` field before ever proposing
+a capability to a user, and calling `.../run` with `trial: true` requires
+the same API key that can already call `.../promote` directly — no new
+trust boundary is opened, only a way to produce the evidence the gate
+itself demands.
+**Alternatives rejected.** *Compute an automated gate* (e.g. re-running a
+manifest against a fixed hand-set and comparing output equivalence,
+mirroring P5-5's own acceptance test) — rejected for now as new machinery
+disproportionate to the problem: no such comparator exists, and building
+one is a separable task, not a precondition for having a durable, auditable
+promotion record at all. *Mutate the registry file in place* (bind-mount
+it, edit `status` on disk) — rejected: conflates version-controlled content
+(prompts, schemas) with mutable runtime state in one location, and was the
+literal mechanism this ADR's Context found non-durable.
+**Consequence.** Verified live end to end against the running stack, not
+only unit-tested: `generate_flashcards` — proposed → trial run (`succeeded`,
+~100s) → promote citing that run → `active`, no container restart → a real
+non-trial run now returns `202` instead of `409` → demote → `proposed`
+again, guard restored, evidence row retained with `revoked_at` set.
+`artifacts.get_active_promotion`/`promote_capability`/`revoke_promotion`
+covered by 7 new unit tests (`test_artifacts_units.py`), all passing
+alongside the existing 68. **Not yet built:** the automated comparator
+named above as a rejected alternative, and any UI surface for `/promote`
+— an operator uses the HTTP route directly, same as `/correct/promote`
+before P4-6 built a UI affordance for it.
 
 ---
 
@@ -1252,7 +1379,10 @@ Required and currently unspecified — none may be left to the implementer:
    manifests only from it and resolves `prompt`/`schema` references only within
    it (I-NC31). A reference that escapes the root is rejected, not normalized.
 2. **Versioning.** Version is part of a run's identity. A generated manifest
-   enters as `proposed` and is not runnable until promoted.
+   enters as `proposed` and is not runnable until promoted. **[AMENDED —
+   ADR-19:** the promotion mechanism is `POST /capabilities/<name>/promote`,
+   evidence-cited operator sign-off recorded in `artifacts.db`, scoped to
+   the exact `(name, version)` — not the corrections gate.**]**
 3. **Scope.** `scope: source` only, in v1. **`scope: corpus` is prohibited** —
    **[V]** the corpus is 2 908 chunks against a 32 768-token context, so a
    corpus-scoped digest cannot fit and would fail as truncation rather than as
@@ -1497,7 +1627,7 @@ possible, and the deterministic path lands first.**
 | **P5** | **Write-back** | `If-Match`; user-tier enforcement; corrections locking; tiered overlay resolution; promotion endpoint | AC-14, AC-15, AC-24, AC-25, AC-26, AC-27 |
 | **P6** | **Capability layer** | Manifest contract, registry, sandboxed executor, Python text-LLM client; **re-express P3's generators as capabilities**. **Does not depend on goclaw.** | AC-2; I-NC31, I-NC32 |
 | **P7** | **Chat integration** | Per-note chat grounded on `/digest`; agentic corpus chat as a WS client of goclaw; goclaw HTML page **frozen, not deleted** (ADR-14) | AC-35 sustained across the window |
-| **P8** | **Intent resolution** | NL → *proposal* → confirmation (ADR-11); `IDENTITY.md` gains "emit a proposal, never call a tool" | routing accuracy ≥ the router's recorded baseline on the eval set |
+| **P8** | **Intent resolution** | NL → *proposal* → confirmation, scoped to the P5 capability registry (ADR-11, ADR-18); the six core video-agent commands remain direct `bash` invocations routed by `IDENTITY.md`, unchanged **[AMENDED — ADR-18.]** | routing accuracy ≥ the router's recorded baseline on the eval set |
 | **P9** | **Second source type — PDF** | Phase F locator generalization; server-side extraction (new code); file-upload entry point. **Triggers `CKO-SPEC.md` Phase F** | AC-12; n=1 fixture (§6.10) |
 | **P10** | **Coding agents** | Capability gap → spec → generated manifest → `proposed` → promotion | ADR-10; I-NC31 |
 

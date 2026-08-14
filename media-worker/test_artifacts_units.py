@@ -1078,5 +1078,66 @@ class StoreCutoverCrudTests(unittest.TestCase):
             artifacts.clear_collection("jobs")
 
 
+class CapabilityPromotionTests(unittest.TestCase):
+    """ADR-19 (NITRO-CKO-BACKLOG.md, SPEC 6.9 item 2): the durable half of
+    capability promotion, since the registry root the manifest's own
+    `status` field lives in is baked into the image, not a bind mount."""
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        artifacts.init_db()
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+
+    def test_no_promotion_means_not_active(self):
+        self.assertIsNone(artifacts.get_active_promotion("generate_notes", 1))
+
+    def test_promote_then_active(self):
+        artifacts.promote_capability("promo-1", "generate_notes", 1, "run-1", "2026-08-14T00:00:00Z")
+        promo = artifacts.get_active_promotion("generate_notes", 1)
+        self.assertIsNotNone(promo)
+        self.assertEqual(promo["evidence_run_id"], "run-1")
+        self.assertIsNone(promo["revoked_at"])
+
+    def test_promotion_is_scoped_to_the_exact_version(self):
+        """SPEC 6.9 item 2: version is part of a run's identity. Promoting
+        v1 must not make v2 (an edited, unreviewed manifest) active."""
+        artifacts.promote_capability("promo-1", "generate_notes", 1, "run-1", "2026-08-14T00:00:00Z")
+        self.assertIsNone(artifacts.get_active_promotion("generate_notes", 2))
+
+    def test_revoke_clears_active_promotion_but_keeps_the_record(self):
+        artifacts.promote_capability("promo-1", "generate_notes", 1, "run-1", "2026-08-14T00:00:00Z")
+        revoked = artifacts.revoke_promotion("generate_notes", 1, "2026-08-14T01:00:00Z")
+        self.assertTrue(revoked)
+        self.assertIsNone(artifacts.get_active_promotion("generate_notes", 1))
+        history = artifacts.list_promotions(manifest_name="generate_notes")
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["evidence_run_id"], "run-1")
+        self.assertIsNotNone(history[0]["revoked_at"])
+
+    def test_revoke_with_no_active_promotion_is_a_noop(self):
+        self.assertFalse(artifacts.revoke_promotion("generate_notes", 1, "2026-08-14T00:00:00Z"))
+
+    def test_promote_after_revoke_creates_a_second_evidence_row(self):
+        """Append-only (ADR-5's rejected-alternative reasoning, reapplied
+        here): re-promoting does not resurrect or overwrite the revoked
+        row -- it is a fresh, independently-attributable record."""
+        artifacts.promote_capability("promo-1", "generate_notes", 1, "run-1", "2026-08-14T00:00:00Z")
+        artifacts.revoke_promotion("generate_notes", 1, "2026-08-14T01:00:00Z")
+        artifacts.promote_capability("promo-2", "generate_notes", 1, "run-2", "2026-08-14T02:00:00Z")
+        self.assertIsNotNone(artifacts.get_active_promotion("generate_notes", 1))
+        history = artifacts.list_promotions(manifest_name="generate_notes")
+        self.assertEqual(len(history), 2)
+
+    def test_list_promotions_scoped_by_manifest_name(self):
+        artifacts.promote_capability("promo-1", "generate_notes", 1, "run-1", "2026-08-14T00:00:00Z")
+        artifacts.promote_capability("promo-2", "generate_flashcards", 1, "run-2", "2026-08-14T00:00:00Z")
+        self.assertEqual(len(artifacts.list_promotions(manifest_name="generate_notes")), 1)
+        self.assertEqual(len(artifacts.list_promotions()), 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

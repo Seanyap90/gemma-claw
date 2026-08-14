@@ -636,6 +636,8 @@ video, so it is a change to the video read path, not an isolated addition.
 | P3-3b (client half) | **Done, 2026-08-12** — `httpStore` now caches each note's ETag (from `get()`/`put()` response headers) and sends it as `If-Match` on the next `put()` for that id; a note never `get()`'d by this instance (a brand-new note) is still written unconditionally, matching an insert. A `412` refreshes the cached ETag from the server's current value and rejects the write — no attempt to merge, since there is no generic way to merge two arbitrary `Note` objects and the one caller that knows how (P3-5's `mergeBlocks`) isn't wired to anything live. That newly-possible rejection was invisible in `NoteView`'s debounced autosave (no `.catch()` at all); added a minimal "not saved" indicator. 5 new `httpStore` tests for the ETag/If-Match/412 round trip | Unblocks P3-3c below |
 | P3-3c | **Done, 2026-08-12** — `lib/db/offlineQueue.ts`: a failed note save (any error, not just `412`) is buffered in its own local IndexedDB store (`COLLECTIONS.pendingNoteWrites`, `idb.ts` `DB_VERSION` bumped 1→2, additive) and retried with exponential backoff (1s→30s cap), immediately on an `online` event rather than waiting out the current backoff, and resumed at app startup (`resumePendingNoteWrites`, alongside `reconcileJobs`) so a write queued before the tab closed isn't lost. Deliberately a retry queue, not a second source of truth, per its own do-not-modify: exactly one pending write per note id (a newer edit supersedes, cancels the old retry), and a `412` mid-retry is dropped (not retried forever) and surfaced as a distinct "changed elsewhere" state rather than merged — same reasoning as P3-3b's client half. `NoteView.tsx` wired to `queueNoteSave`/`subscribeQueueStatus`, showing "Unsaved — reconnecting…" while queued. 6 new tests (immediate success, backoff-then-success, `412`-drops-no-retry, newer-edit-supersedes-older, immediate status on reopen, resume-after-reload) | **All six P3-3 sub-tasks plus the core CRUD cutover are now done — P3-3 is fully closed.** |
 | P3-4 + the rest of P3-5 | **Done, 2026-08-12.** A real gap found and escalated before starting: P3-4's own acceptance test (AC-19) requires a working regenerate action to complete, but P3-4's stated dependencies name only P1-6/P3-3, not P3-5 — the merge logic (2026-08-09) had no caller. Operator confirmed building that slice as part of this task rather than shipping a queue with non-functional buttons. `lib/cko/staleness.ts`: `classifyStaleness` (fresh/stale/generation-only/unknown, distinguishing a real content change — AC-19's correction example — from a `/reindex_all`-only generation bump per P3-2b's own reasoning) + `sweepStaleness` (one `GET /sources` call, AC-20; never touches `/digest`; skips non-CKO notes, the do-not-modify). `lib/generation/regenerateNote.ts`: the missing caller for P3-5's `mergeBlocks`/`mergeCards` — entirely client-side, no new server route (the original "MW/server.py" framing predated the store cutover; `repo.putNote`/`putCards` over `httpStore` with If-Match, P3-3b, already makes this safe over HTTP). Cards only regenerate for a note that already has some. `lib/db/staleDismissals.ts`: per-device localStorage dismissal keyed to the etag being dismissed (not a stored field on the note — setting one without regenerating would misrepresent I-NC20's "the ETag captured at generation"). `pages/StaleQueue.tsx` + a nav entry (`AppShell.tsx`, with a decorative, best-effort badge count, swept once per app load not per navigation): one reviewable list (AC-13), select-all/select-subset, one combined confirmation before a batch with edited content rather than a modal per note (mergeBlocks protects edits unconditionally either way — the confirmation is informational, not a safety gate), bounded-concurrency regeneration (`lib/pool.ts`, factored out of `backfill.ts`'s identical primitive). 20 new tests (13 staleness, 7 regenerateNote). 383/383 total, `tsc`, `npm run build` clean | **P3-4 and P3-5 are both done.** Remaining: P7 … P9 |
+| P7-2 (`Assistant.tsx` follow-up) | **Done, 2026-08-13.** P7-2's own stated gap closed: the operator manually exercised the confirm flow in a real browser (confirming P7-2's acceptance), and `CapabilityProposalCard` is now wired into `Assistant.tsx`'s persisted note chat, matching `LibraryChat.tsx`'s corpus-scoped card. Proposal state deliberately kept session-only — `ChatTurn`/`artifacts.db`'s `chat_turns` has no column for it, and adding one is out of scope for a wiring follow-up; a reload shows the prose with no card (as before) rather than a dangling proposal. 386/386, `tsc`, `npm run build` clean | None — this closes P7-2's one deferred half |
+| P7-3 | **CLOSED as unsatisfiable, 2026-08-13** (operator-directed). Investigating which of two readings applied dissolved the task: **[V]** `bash` is the agent's only tool and its description names no script (`bash.go:40-42`); the allowlist is a server-side basename gate never sent to the model (`goclaw.json5:51-56`); `memory` injects CKO corpus, not tool docs. `IDENTITY.md` is therefore the sole channel by which the model learns the six commands exist, so removing the router collapses routing rather than holding the 21/22 baseline — its acceptance test cannot pass by construction. Also misnamed (~15 of 190 lines are routing; the rest are I-NC6/I-NC11/I-NC23 output contracts) and counterproductive to ADR-11's own goal (deleting routing's *specification* while the model still routes). Disposition items 1–5 recorded on the task | **SPEC conflict resolved, 2026-08-14** — `NITRO-CKO-SPEC.md` **ADR-18** amends ADR-11 and §9's P8 row: confirmation gates the P5 capability registry only; the six core commands stay direct, unmediated `bash` calls routed by `IDENTITY.md`, matching what P7-2 actually shipped and what P7-3's finding requires. Successor task (item 1): **fully resolved, 2026-08-14** — first tried as a manual `docker cp` promotion (non-breaking, verified, reverted), then a real durable mechanism built: **ADR-19** adds `POST /capabilities/<name>/promote`/`/demote` over a new `artifacts.db` table, evidence-cited operator sign-off, verified through a full live cycle including a bootstrapping deadlock (`trial: true`) found and fixed by testing the route itself |
 | P6-2 (corpus-scoped + durable) | **Done, 2026-08-12.** Durable persistence for note-scoped chat turned out to already be true (a check, not new work — `Assistant.tsx`'s existing `repo.chatFor`/`repo.putChat` calls went through `httpStore` into `artifacts.db` automatically once P3-3 shipped, no code change). Corpus-scoped chat: a real gap found first (`chat_turns.note_id` is `NOT NULL`, no note for a library-wide conversation to belong to), escalated and confirmed with the operator — session-only, not persisted, since P6-2's acceptance test never required corpus-chat persistence. `retrieve.sh`'s `source_id` argument turned out to already be optional (SPEC §6.11's "cross-source retrieval... plain HTTP on media-worker"), so no CKO/media-worker change was needed. `lib/chat/noteChat.ts` shares one `runGroundedChat` core between `askAboutSource` and the new `askAboutCorpus`; `Bubble`/`ChatInput` extracted to `components/chat/ChatWidgets.tsx`; `pages/LibraryChat.tsx` (`/chat` nav entry) states plainly that its conversation isn't saved. 3 new tests. 386/386 total, `tsc`, `npm run build` clean. Not verified: the actual UI in a browser (no automation tool available, same stated gap as the note-scoped slice) | **P6-2 is now fully done.** |
 
 ### Open spec questions
@@ -3085,6 +3087,102 @@ already at a more generous 4000, for the same reason). Re-ran the full
 provenance-tagged cards. The short-source case above (`IzFszsRMwf8`)
 re-verified unaffected by the change (headroom added, nothing tightened).
 
+**Follow-up, 2026-08-14: option-1 promotion verified as a clean, reversible
+control, then reverted — no promotion mechanism exists to make it
+permanent.** Prompted by ~~P7-3~~'s successor question (disposition item 1):
+does hand-activating `generate_notes`/`generate_flashcards` break anything?
+Checked rather than assumed, end to end against the live stack, not by
+reading code:
+
+- **Registry is baked into the image, not bind-mounted** — **[V]** no
+  `./media-worker/capabilities` volume in `docker-compose.yml`,
+  `CAPABILITY_REGISTRY_ROOT` unset (defaults to the image path). A repo
+  edit does nothing until a rebuild; `docker cp` into the running
+  container is the only way to change it live, same mechanism P7-2 used
+  for `test_e2e`. **The repo working tree was never touched** by this
+  check.
+- **Blast-radius check first, before promoting anything:** grepped the
+  whole repo for `/capabilities/` and `runnable` — only `server.py` and
+  goclaw's `websocket.go` reference the route at all; the frontend
+  (`P5-5`'s own "not yet wired" gap, above) reads neither. No test file
+  anywhere asserts `proposed`/`not_runnable`/409. Nothing to regress.
+- **Control, before promoting:** `POST .../generate_flashcards/run` against
+  `oe2zjRb51F0` → `409 not_runnable`, confirming the guard is live.
+- **Promoted:** flipped `"status"` on the two real manifests only
+  (`enrichment_example` left `proposed`) via `docker cp` of a one-line
+  diff, backed up byte-for-byte first (`sha256sum`). Took effect with
+  **no container restart** — confirms `load_manifest`'s per-call,
+  uncached read empirically, not just from its docstring.
+- **Real run, not a stub:** same source as the bug-fix above
+  (`oe2zjRb51F0`) → `202`, all 5 stages `succeeded` in ~90s, **12
+  provenance-tagged cards** (down from the 16 recorded above — ordinary
+  `temperature: 0.3` sampling variance on the same fixed source, not a
+  regression; every stage green either way).
+- **Side-effect check:** `/artifacts/stats` before and after — unchanged
+  (86 cards, 59 notes, both before and after). Searched `/artifacts/export`
+  for the run's own generated card text: **0 matches**, confirming
+  `_execute_capability` writes only its own run record (`output_json`,
+  scratch dir deleted) and nothing reaches the note store, exactly as
+  `server.py:1766-1830` reads.
+- **Reverted:** `docker cp`'d the byte-exact backups back;
+  in-container `sha256sum` matches the pre-promotion originals on both
+  files. Re-ran the control call → `409 not_runnable` again, confirming
+  the guard is back, not just the file.
+
+**Verdict: option 1 is confirmed non-breaking in practice, not just by
+argument — and it is temporary by construction.** The registry lives only
+in the container's writable layer; it does not survive a rebuild or
+`docker compose up --force-recreate`, so leaving it promoted was never a
+durable choice, only a same-session one. It was reverted here rather than
+left active.
+
+**Follow-up, 2026-08-14: the missing mechanism now exists — ADR-19,
+`NITRO-CKO-SPEC.md`.** The gap above (F-7's finding recurring for
+capabilities, no ADR-5 equivalent) is closed by a real route, not a debug
+procedure. Two escalated forks confirmed by the operator first, per Rule 1
+(never pick a storage location or a trust/evidence policy silently):
+**storage** is a new `capability_promotions` table in `artifacts.db`
+(chosen over bind-mounting the registry and mutating the manifest file,
+since the registry is baked into the image and the file was never durable
+— confirmed empirically, `docker cp` reverted cleanly on rebuild); **gate**
+is operator sign-off citing a `capability_runs` row as evidence, trusted
+not computed, same posture P4-5's `/correct/promote` already uses ("never
+computes agreement itself, only trusts a caller-declared input") — I-NC22's
+oracle-agreement gate has no meaning for a manifest, so it could not be
+reused, only imitated in spirit.
+
+**A real bootstrapping deadlock found by testing the route, not by
+reading it:** promoting requires citing a *succeeded* run, but a run
+requires `active` status, and nothing is `active` before its first
+promotion. `POST .../run` gained `trial: true` to break the cycle —
+verified not to weaken the confirm-flow guarantee (P7-2's
+`capability_proposal.go` never sets it and already checks `runnable`
+before proposing; `trial` needs the same API key `/promote` itself does,
+opening no new trust boundary).
+
+**Verified live, full cycle, through the shipped route (not `docker cp`):**
+`generate_flashcards` — `proposed` → trial run (`succeeded`, 100s) →
+`POST .../promote {run_id}` → `active`, no restart → a real non-trial run
+now `202`s instead of `409`ing → `POST .../demote` → `proposed` again,
+guard restored, promotion row retained with `revoked_at` set (append-only,
+P3-5's `retiredAt` convention, not deleted) → `/artifacts/stats` unchanged
+throughout (86 cards, 59 notes, before and after). Four rejection paths
+also verified: bogus `run_id` (`404`), wrong-manifest `run_id`
+(`evidence_mismatch`, `400`), promoting twice (`already_promoted`,
+idempotent no-op), demoting nothing (`already_proposed`, idempotent
+no-op). 7 new unit tests in `test_artifacts_units.py`
+(`CapabilityPromotionTests`), 68/68 total passing on host Python against
+the same `artifacts.py` module the container runs.
+
+**Still open, by design, not oversight.** No automated comparator exists
+(re-running a manifest against a hand set and checking output equivalence,
+the way P5-5's own acceptance test does by hand) — ADR-19 names this as a
+rejected alternative for now, disproportionate machinery for the actual
+problem, which was "no durable record exists," not "no automated
+verdict exists." No UI surface for `/promote` either — an operator calls
+the route directly, same as `/correct/promote` before P4-6 built its
+affordance.
+
 ---
 
 ### P5-6 — Relocate the windowing renderer to the executor
@@ -3682,13 +3780,24 @@ increment's one interactive surface, since it's ephemeral/lower-risk than
 a fast follow, not done here, since it touches the persisted-chat path and
 deserved its own verification pass rather than riding along on this one.
 `tsc --noEmit`, the full Vitest suite (386/386), and `npm run build` all
-clean. **Not yet manually exercised in a real browser** — that verification
-is left to the operator per this project's own standing preference for
-manual UI checks over an agent driving a browser.
+clean. **Manually exercised in a real browser by the operator, confirmed
+working** — closing the one stated gap above.
+
+**Follow-up, 2026-08-13: `Assistant.tsx` (persisted note chat) wired
+identically.** `CapabilityProposalCard` now renders there too, matching
+`LibraryChat.tsx`'s corpus-scoped card. Kept the proposal itself
+session-only (not persisted): `ChatTurn`/`artifacts.db`'s `chat_turns`
+table has no column for it, and adding one is out of scope for a wiring
+fast-follow — a reload shows the assistant's prose with no confirm card,
+same as before this change, rather than a stale or dangling proposal.
+Confirm/deny go through the same single-use `client.chatConfirm()` call
+P7-2's own result already verified server-side (proposal id deleted
+atomically on first resolution; a replay is rejected). `tsc --noEmit`,
+`npm run build`, and the full Vitest suite (386/386) all clean.
 
 ---
 
-### P7-3 — Retire the router prompt
+### ~~P7-3 — Retire the router prompt~~ **[CLOSED — unsatisfiable, 2026-08-13]**
 
 | | |
 |---|---|
@@ -3698,6 +3807,110 @@ manual UI checks over an agent driving a browser.
 | **Do-not-modify** | The ingestion instruction path until P2-2 is the only ingest entry point in use. |
 | **Acceptance test** | Routing accuracy remains at or above baseline with the router removed. |
 | **Spec refs** | §9 P7 |
+
+**CLOSED as unsatisfiable, 2026-08-13 — operator-directed after the finding
+below was escalated. `IDENTITY.md` is unmodified and stays that way.**
+
+This task was first held as ambiguous (two readings: trim the decision-tree
+prose, versus route all five core tools through confirmation). Investigating
+which reading applied dissolved the question instead of answering it —
+**neither is implementable, because this task's own acceptance test cannot
+pass by construction.**
+
+**The finding, verified two independent ways.** `IDENTITY.md` is the *only*
+channel through which the model learns the six shell commands exist:
+
+- **[V]** The agent has exactly **one** tool, `bash`. Its entire description
+  (`GC/vendor/goclaw/internal/tools/bash.go:40-42`) is *"Execute a bash
+  command and return its output. The command runs in a shell with a
+  configurable timeout (default 120 seconds)."* It names no script.
+- **[V]** The allowlist (`GC/goclaw.json5:51-56`,
+  `["transcribe_and_store.sh", "digest.sh", "retrieve.sh",
+  "memory_status.sh", "reinspect.sh", "correction.sh"]`) is a **server-side
+  security gate matched by basename**. It is never sent to the model.
+- **[V]** `memory` (`GC/goclaw.json5:58-60`) injects BM25 hits over
+  `~/.goclaw/memory/entries/*.md` — the ingested CKO corpus, not tool docs.
+
+So removing the five branches does not degrade routing toward the 21/22
+baseline; it collapses routing, because the model cannot invoke a command it
+has never been told exists, and a guessed name is rejected by the allowlist
+anyway. **"Routing accuracy remains at or above baseline with the router
+removed" is unreachable, not merely hard.** Reading 1's escape hatch — move
+the prose into per-tool descriptions — also fails: it presumes five tools,
+and there is one.
+
+**Two further reasons, independent of the above:**
+
+1. **The task is misnamed.** Of `IDENTITY.md`'s 190 lines, tool *selection*
+   is ~15. The remainder are invariant contracts with no other home: verbatim
+   transcription of on-screen syntax, the `![caption](/frames/…)` rules
+   (I-NC6, I-NC23), corrected-text disclosure, `reinspect.sh`'s three relay
+   states (I-NC11), `correction.sh`'s verbatim-`original_text` rule, and
+   per-window coverage. "Retire the router prompt" reads as a small deletion
+   and is a load-bearing one.
+2. **Its stated goal was already met elsewhere, and this task works against
+   it.** ADR-11's rationale is "moving routing out of the model." That has
+   already happened: media-worker exposes `/digest`, `/retrieve`, `/sources`
+   deterministically (P1-5, P1-6) and the frontend calls them directly for
+   notes, staleness and backfill. Chat is the one remaining model-routed
+   surface. Deleting `IDENTITY.md`'s branches would not move routing out of
+   the model — it would delete routing's *specification* while the model
+   still routes. Strictly more model-dependence, not less.
+
+**Disposition — what carries forward instead of this task.**
+
+1. **The capability catalog is empty, and that is the real gap.** **[V]** all
+   three manifests (`MW/capabilities/manifests/enrichment_example.json`,
+   `generate_notes.json`, `generate_flashcards.json`) are `"status":
+   "proposed"` = non-runnable. P7-2 shipped a working confirm mechanism that
+   can currently propose **nothing that will execute** — the only capability
+   ever run end to end was the throwaway `test_e2e` manifest, since removed.
+   Promoting `generate_notes`/`generate_flashcards` to `active` (P5-5's
+   scope, gated by I-NC22/§6.5) is what makes P7-2 reachable by a real user.
+   **This is the highest-value successor task.**
+2. **P7-2's A/B rig becomes the standard procedure.** `GC/goclaw.json5` is
+   live-mounted, so `tools.allow` flips with no image rebuild — the cheapest
+   routing-regression harness in this program, currently buried in P7-2's
+   Result note. Any future `IDENTITY.md` or tool-schema edit runs it.
+3. **P7-2's salience finding is a standing constraint, not a one-off.**
+   Naming other tools inside `propose_capability`'s description reproducibly
+   moved `reinspect` 2/3 → 1/3 across three trials. The tool schema and
+   `IDENTITY.md` compete for one routing decision — which is the empirical
+   basis for the unsatisfiability finding above. **Recommended for a SPEC
+   note; not written there by this task** (see the conflict note below).
+4. **P7-3's legitimate kernel, relocated.** Reducing model routing on *chat*
+   is a real goal; the lever is pinning the tool **at the call site**, not
+   editing the prompt. `KO/src/lib/chat/noteChat.ts`'s `groundedQuestion`
+   already half-does this ("Use retrieve.sh or digest.sh, scoped to that
+   source_id"). Finishing it — the frontend calls `/digest`/`/retrieve` over
+   HTTP and hands results to the engine, bypassing the agent loop for note
+   chat — genuinely removes routing from the model. That is a P6-shaped task,
+   filed as future work, **not** started here.
+5. **`IDENTITY.md` is retained, scoped to what it is now for.** ADR-14 froze
+   the goclaw page as an operator console. An open-ended operator surface,
+   where the caller does not know which tool they want, is exactly where a
+   router belongs.
+
+**Conflict with the SPEC, resolved 2026-08-14 — operator-directed, via a
+SPEC amendment rather than left standing.** SPEC §9's ladder stated the
+intent-resolution phase's deliverable as `IDENTITY.md` gains **"emit a
+proposal, never call a tool,"** with no scoping to exclude the six core
+commands, which this closure contradicted. Rather than leave that
+unresolved per this document's own "the SPEC wins on conflict" preamble,
+`NITRO-CKO-SPEC.md` gained **ADR-18** ("Confirmation gates the capability
+registry, not the six core commands"), amending ADR-11 and the §9 P8 row
+in place — both now carry `**[AMENDED — ADR-18.]**` tags, following the
+SPEC's own amendment convention (the same pattern used for I-NC22/ADR-5,
+I-NC3/F-17, etc). ADR-18 states the finding above as its Context, so the
+SPEC and this backlog entry now agree rather than one silently overriding
+the other by omission.
+
+**Earliest failure signal, pre-committed.** If this closure is wrong, it
+surfaces when P8/P9 adds a seventh command for PDFs and `IDENTITY.md`'s
+router grows past ~250 lines. **Re-run `EV/routing/run_baseline.py` after
+adding any command; if it drops below 21/22, the router has hit its scaling
+limit** and disposition item 4 becomes urgent rather than optional. One eval
+run, ~20 minutes, visible immediately.
 
 ---
 

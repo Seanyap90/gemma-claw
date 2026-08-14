@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { useApp } from "../lib/app";
 import { chatAnswer } from "../lib/generation";
 import { GoclawClient } from "../lib/chat/goclawClient";
-import { askAboutSource } from "../lib/chat/noteChat";
+import { askAboutSource, type CapabilityProposal } from "../lib/chat/noteChat";
 import { uuid, now } from "../lib/ids";
 import type { ChatTurn, Note } from "../lib/types";
-import { Bubble, ChatInput, type Attachment } from "./chat/ChatWidgets";
+import { Bubble, ChatInput, CapabilityProposalCard, type Attachment } from "./chat/ChatWidgets";
 
 /* Shared chat surface. `hero` = the full-page chat view; `panel` = the editor's
    collapsible side assistant. Streams tokens live and persists both turns. */
@@ -48,6 +48,15 @@ export default function Assistant({
      which clears at the start of every send and would hide an outage
      banner the moment the user tries to use the still-working compose box. */
   const [outage, setOutage] = useState<string | null>(null);
+
+  /* P7-2 (ADR-11): a proposal is transient, session-only state -- ChatTurn
+     (artifacts.db's chat_turns table) has no column for it and none is
+     added here, so a reload shows the assistant's prose with no confirm
+     card, same as before this task. Keyed by the assistant turn's id. */
+  const [proposals, setProposals] = useState<Record<string, CapabilityProposal>>({});
+  const [proposalResolutions, setProposalResolutions] = useState<
+    Record<string, "confirmed" | "denied" | "failed">
+  >({});
 
   useEffect(() => {
     setOutage(null);
@@ -93,6 +102,7 @@ export default function Assistant({
     await repo?.putChat(userTurn);
     setBusy(true);
     setStreaming("");
+    const pendingAssistantId = uuid();
     try {
       let full: string;
       if (note.sourceId) {
@@ -105,6 +115,10 @@ export default function Assistant({
         const client = await getGoclawClient();
         const result = await askAboutSource(client, note.sourceId, note.id, modelQuestion);
         full = result.text;
+        if (result.proposal) {
+          const proposal = result.proposal;
+          setProposals((p) => ({ ...p, [pendingAssistantId]: proposal }));
+        }
       } else {
         // Guaranteed non-null: the guard above returns early for a non-CKO
         // note (note.sourceId absent) when engine is unset.
@@ -117,7 +131,7 @@ export default function Assistant({
         full = full || acc;
       }
       const asst: ChatTurn = {
-        id: uuid(),
+        id: pendingAssistantId,
         noteId: note.id,
         role: "assistant",
         content: full,
@@ -130,6 +144,20 @@ export default function Assistant({
     } finally {
       setStreaming(null);
       setBusy(false);
+    }
+  }
+
+  // P7-2 (ADR-11): the ONLY place this component ever calls chatConfirm --
+  // mirrors LibraryChat's corpus-scoped counterpart. Resolves in-place by
+  // turn id so the card's buttons become "confirmed"/"declined" rather than
+  // staying live after use.
+  async function resolveProposal(turnId: string, proposal: CapabilityProposal, confirm: boolean) {
+    try {
+      const client = await getGoclawClient();
+      await client.chatConfirm(proposal.proposalId, confirm);
+      setProposalResolutions((r) => ({ ...r, [turnId]: confirm ? "confirmed" : "denied" }));
+    } catch {
+      setProposalResolutions((r) => ({ ...r, [turnId]: "failed" }));
     }
   }
 
@@ -186,7 +214,18 @@ export default function Assistant({
           >
             <div className={variant === "hero" ? "mx-auto max-w-2xl space-y-4" : "space-y-4"}>
               {turns.map((t) => (
-                <Bubble key={t.id} turn={t} />
+                <div key={t.id} className="space-y-2">
+                  <Bubble turn={t} />
+                  {proposals[t.id] && (
+                    <CapabilityProposalCard
+                      proposal={proposals[t.id]}
+                      resolved={proposalResolutions[t.id] !== undefined}
+                      resolution={proposalResolutions[t.id]}
+                      onConfirm={() => void resolveProposal(t.id, proposals[t.id], true)}
+                      onDeny={() => void resolveProposal(t.id, proposals[t.id], false)}
+                    />
+                  )}
+                </div>
               ))}
               {streaming !== null && (
                 <Bubble turn={{ role: "assistant", content: streaming || "…" }} />

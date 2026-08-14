@@ -173,6 +173,27 @@ CREATE TABLE IF NOT EXISTS capability_runs (
 
 CREATE INDEX IF NOT EXISTS capability_runs_manifest
   ON capability_runs(manifest_name, created_at);
+
+-- ADR-19 (NITRO-CKO-BACKLOG.md, SPEC 6.9 item 2): the durable half of
+-- capability promotion. The registry root (media-worker/capabilities/) is
+-- baked into the image, not a bind mount, so a manifest's own `status`
+-- field cannot be the record of truth -- it does not survive a rebuild.
+-- This table is that record instead, on the one volume in this stack that
+-- does (the same one capability_runs already lives on). `revoked_at`
+-- follows the retiredAt convention P3-5's cards already use elsewhere in
+-- this codebase: append a revocation, never delete the promotion, so the
+-- evidence of what was promoted and when survives being turned off.
+CREATE TABLE IF NOT EXISTS capability_promotions (
+  id TEXT PRIMARY KEY,
+  manifest_name TEXT NOT NULL,
+  manifest_version INTEGER NOT NULL,
+  evidence_run_id TEXT NOT NULL,
+  promoted_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS capability_promotions_lookup
+  ON capability_promotions(manifest_name, manifest_version, revoked_at);
 """
 
 TABLES = ("folders", "notes", "blocks", "cards", "chat_turns")
@@ -1100,5 +1121,96 @@ def list_runs(manifest_name=None, limit=50):
                 "SELECT * FROM capability_runs ORDER BY created_at DESC LIMIT ?",
                 (limit,)).fetchall()
         return [_row_to_run(r) for r in rows]
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# capability_promotions (ADR-19). server.py's promote/demote routes are the
+# only writers; effective_status() below is the only reader every other
+# capability route (list/run) goes through, so "promoted" has exactly one
+# definition in this codebase.
+
+def _row_to_promotion(r):
+    return {
+        "id": r["id"],
+        "manifest_name": r["manifest_name"],
+        "manifest_version": r["manifest_version"],
+        "evidence_run_id": r["evidence_run_id"],
+        "promoted_at": r["promoted_at"],
+        "revoked_at": r["revoked_at"],
+    }
+
+
+def get_active_promotion(manifest_name, manifest_version):
+    """The un-revoked promotion record for this exact (name, version), if
+    any. Version-scoped deliberately (SPEC 6.9 item 2: "version is part of
+    a run's identity") -- editing a manifest bumps its version, and an
+    edited manifest is unreviewed until promoted again; promotion never
+    carries forward across a version bump."""
+    conn = connect()
+    try:
+        r = conn.execute(
+            "SELECT * FROM capability_promotions WHERE manifest_name=? "
+            "AND manifest_version=? AND revoked_at IS NULL "
+            "ORDER BY promoted_at DESC LIMIT 1",
+            (manifest_name, manifest_version)).fetchone()
+        return _row_to_promotion(r) if r else None
+    finally:
+        conn.close()
+
+
+def promote_capability(promotion_id, manifest_name, manifest_version, evidence_run_id, now):
+    """Idempotent: a second promote of an already-(un-revoked)-promoted
+    (name, version) is the caller's job to detect first (server.py checks
+    get_active_promotion before calling this), matching /correct/promote's
+    own "no auto-promotion, only trusts a caller-declared input" posture --
+    this function only ever appends."""
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                """INSERT INTO capability_promotions
+                   (id, manifest_name, manifest_version, evidence_run_id,
+                    promoted_at, revoked_at)
+                   VALUES (?,?,?,?,?,NULL)""",
+                (promotion_id, manifest_name, manifest_version, evidence_run_id, now),
+            )
+    finally:
+        conn.close()
+
+
+def revoke_promotion(manifest_name, manifest_version, now):
+    """Sets revoked_at on the active promotion, if one exists -- an
+    additive field on the same evidence row (P3-5's retiredAt convention),
+    never a delete, so the record of what was promoted and by which run
+    survives being turned off. Returns True iff a row was actually revoked
+    (server.py uses this for idempotency: revoking twice is a no-op, not
+    an error)."""
+    conn = connect()
+    try:
+        with conn:
+            cur = conn.execute(
+                """UPDATE capability_promotions SET revoked_at=?
+                   WHERE manifest_name=? AND manifest_version=? AND revoked_at IS NULL""",
+                (now, manifest_name, manifest_version),
+            )
+            return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def list_promotions(manifest_name=None, limit=50):
+    conn = connect()
+    try:
+        if manifest_name:
+            rows = conn.execute(
+                "SELECT * FROM capability_promotions WHERE manifest_name=? "
+                "ORDER BY promoted_at DESC LIMIT ?", (manifest_name, limit)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM capability_promotions ORDER BY promoted_at DESC LIMIT ?",
+                (limit,)).fetchall()
+        return [_row_to_promotion(r) for r in rows]
     finally:
         conn.close()

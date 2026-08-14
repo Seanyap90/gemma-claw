@@ -3638,6 +3638,24 @@ def artifacts_clear_collection(collection):
 # P5-4 -- capability routes (SPEC 6.9, I-NC32, 2.4). List, run by name, and
 # read run history -- built directly on P5-2's registry and P5-3's executor,
 # no new machinery beyond wiring them to HTTP.
+#
+# ADR-19 -- effective status. The manifest file's own "status" field is the
+# fallback default (I-NC28: ships proposed, never silently active), but the
+# record of truth is capability_promotions in artifacts.db, because the
+# registry root (media-worker/capabilities/) is baked into the image, not a
+# bind mount -- a status edited in the file does not survive a rebuild, and
+# I-NC22's oracle-agreement gate has no meaning for a manifest (there is no
+# oracle that judges a prompt template correct). One function, so "is this
+# capability active" has exactly one answer everywhere it's asked.
+
+def effective_status(manifest):
+    """manifest is a loaded (dict) manifest, not just a name -- callers
+    already have one by the time they need this."""
+    promo = artifacts.get_active_promotion(manifest["name"], manifest["version"])
+    if promo is not None:
+        return "active"
+    return manifest.get("status", "proposed")
+
 
 @app.get("/capabilities")
 def list_capabilities():
@@ -3651,10 +3669,11 @@ def list_capabilities():
     for name in list_manifests():
         try:
             doc = load_manifest(name)
+            status = effective_status(doc)
             out.append({
                 "name": doc["name"], "version": doc["version"],
-                "status": doc.get("status", "proposed"),
-                "runnable": doc.get("status", "proposed") == "active",
+                "status": status,
+                "runnable": status == "active",
                 "input": doc["input"], "output": doc["output"],
             })
         except ManifestError as e:
@@ -3667,10 +3686,23 @@ def list_capabilities():
 
 @app.post("/capabilities/<name>/run")
 def run_capability(name):
+    """`trial: true` (ADR-19) bypasses the active-only gate below -- found
+    necessary, not designed in up front: promotion requires citing a
+    succeeded run as evidence, but nothing can succeed while a manifest is
+    still `proposed`, which is a bootstrapping deadlock for every
+    manifest's *first* promotion. A trial run executes identically (same
+    executor, same capability_runs row, same evidence quality for
+    /promote) -- it is not a weaker or simulated path. It does NOT weaken
+    I-NC28: the confirm flow (goclaw's capability_proposal.go) never sets
+    `trial`, checks GET /capabilities' `runnable` before ever proposing,
+    and calling this route with `trial: true` requires the same API key
+    that can already promote/demote directly -- no new trust boundary,
+    just a way to produce the evidence the gate itself requires."""
     body = request.get_json(force=True, silent=True) or {}
     source_id = (body.get("source_id") or "").strip()
     if not source_id:
         return jsonify(error="missing source_id"), 400
+    trial = body.get("trial") is True
 
     try:
         manifest = load_manifest(name)
@@ -3679,7 +3711,7 @@ def run_capability(name):
 
     # I-NC28-equivalent for capabilities: `proposed` is enforced here, at the
     # one place a run can actually start, not left to a caller's discipline.
-    if manifest.get("status", "proposed") != "active":
+    if not trial and effective_status(manifest) != "active":
         return jsonify(error="not_runnable", reason="manifest is proposed, not active"), 409
 
     run_id = uuid.uuid4().hex
@@ -3707,6 +3739,74 @@ def get_capability_run(run_id):
 def list_capability_runs(name):
     limit = min(int(request.args.get("limit", 50)), 200)
     return jsonify(runs=artifacts.list_runs(manifest_name=name, limit=limit))
+
+
+@app.post("/capabilities/<name>/promote")
+def promote_capability_route(name):
+    """ADR-19: operator sign-off over a durable record, not the corrections
+    gate -- I-NC22's oracle-agreement gate has no meaning for a manifest.
+    Mirrors /correct/promote's own "no auto-promotion, structurally: the
+    endpoint never computes agreement itself, only trusts a caller-declared
+    input" posture (P4-5) -- this route trusts a caller-declared run_id as
+    evidence rather than computing anything, and requires that run to have
+    actually succeeded against this exact manifest version, so the evidence
+    cited is real, even though its sufficiency is the caller's judgment."""
+    body = request.get_json(force=True, silent=True) or {}
+    run_id = (body.get("run_id") or "").strip()
+    if not run_id:
+        return jsonify(error="missing run_id"), 400
+
+    try:
+        manifest = load_manifest(name)
+    except ManifestError as e:
+        return jsonify(error=e.reason, detail=e.detail), 404
+
+    run = artifacts.get_run(run_id)
+    if run is None:
+        return jsonify(error="run not found"), 404
+    if run["manifest_name"] != manifest["name"] or run["manifest_version"] != manifest["version"]:
+        return jsonify(error="evidence_mismatch",
+                        reason="run_id does not belong to this manifest's current version"), 400
+    if run["state"] != "succeeded":
+        return jsonify(error="evidence_not_succeeded",
+                        reason=f"run state is {run['state']!r}, not succeeded"), 400
+
+    # Idempotent (same convention as /correct/promote): promoting an
+    # already-active (name, version) is a no-op, not an error.
+    existing = artifacts.get_active_promotion(manifest["name"], manifest["version"])
+    if existing is not None:
+        return jsonify(status="already_promoted", **existing), 200
+
+    promotion_id = uuid.uuid4().hex
+    now = _now_iso()
+    artifacts.promote_capability(promotion_id, manifest["name"], manifest["version"], run_id, now)
+    return jsonify(status="promoted", id=promotion_id, name=manifest["name"],
+                   version=manifest["version"], evidence_run_id=run_id,
+                   promoted_at=now), 200
+
+
+@app.post("/capabilities/<name>/demote")
+def demote_capability_route(name):
+    """Revokes the active promotion, if one exists. Additive (P3-5's
+    retiredAt convention): the promotion row's evidence stays, only
+    revoked_at is set, so the record of what was promoted and by which run
+    survives being turned off. Idempotent: demoting an already-proposed or
+    already-demoted (name, version) is a no-op, not an error -- matching
+    /correct/promote's own idempotency posture on the promote side."""
+    try:
+        manifest = load_manifest(name)
+    except ManifestError as e:
+        return jsonify(error=e.reason, detail=e.detail), 404
+
+    revoked = artifacts.revoke_promotion(manifest["name"], manifest["version"], _now_iso())
+    return jsonify(status="demoted" if revoked else "already_proposed",
+                   name=manifest["name"], version=manifest["version"]), 200
+
+
+@app.get("/capabilities/<name>/promotions")
+def list_capability_promotions_route(name):
+    limit = min(int(request.args.get("limit", 50)), 200)
+    return jsonify(promotions=artifacts.list_promotions(manifest_name=name, limit=limit))
 
 
 if __name__ == "__main__":
