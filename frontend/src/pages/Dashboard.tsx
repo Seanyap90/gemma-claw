@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ArrowUpDown,
@@ -7,10 +7,12 @@ import {
   FileAudio,
   FilePlus2,
   FileText,
+  Folder as FolderIcon,
   FolderPlus,
   Link2,
   Loader2,
   MoreVertical,
+  Pencil,
   Play,
   Search,
   Trash2,
@@ -29,7 +31,7 @@ import {
   type SortKey,
 } from "../lib/noteOrder";
 import { uuid, now } from "../lib/ids";
-import type { Job, Note, SourceKind } from "../lib/types";
+import type { Folder, Job, Note, SourceKind } from "../lib/types";
 
 const creationCards: {
   source: NoteSource | "blank";
@@ -77,6 +79,37 @@ function sourceIcon(kind: SourceKind) {
   return { Icon: FileText, color: "text-accent bg-accent-softer" };
 }
 
+/* P11-2: a folder may not be moved into its own descendant (ADR-20). Folders
+   carry no If-Match, so this client-side check is the only guard -- walk
+   `newParentId`'s ancestor chain and refuse if `id` appears in it. */
+function wouldCreateCycle(folders: Folder[], id: string, newParentId: string | null): boolean {
+  if (newParentId === id) return true;
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  let cur = newParentId ?? undefined;
+  const seen = new Set<string>();
+  while (cur !== undefined) {
+    if (cur === id || seen.has(cur)) return true;
+    seen.add(cur);
+    cur = byId.get(cur)?.parentId;
+  }
+  return false;
+}
+
+function folderPath(folders: Folder[], id: string | null): Folder[] {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const path: Folder[] = [];
+  let cur = id ?? undefined;
+  const seen = new Set<string>();
+  while (cur !== undefined && !seen.has(cur)) {
+    const f = byId.get(cur);
+    if (!f) break;
+    path.unshift(f);
+    seen.add(cur);
+    cur = f.parentId;
+  }
+  return path;
+}
+
 function relTime(ms: number): string {
   const s = Math.floor((Date.now() - ms) / 1000);
   if (s < 60) return "just now";
@@ -97,6 +130,8 @@ export default function Dashboard() {
   const [tab, setTab] = useState<"mine" | "shared">("mine");
   const [modal, setModal] = useState<NoteSource | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>(loadSort);
   const [job, setJob] = useState<Job | null>(null);
@@ -125,6 +160,25 @@ export default function Dashboard() {
       .catch((e) => {
         if (!alive) return;
         setOutage(e instanceof Error ? e.message : "Can't reach the server.");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [repo, version]);
+
+  useEffect(() => {
+    if (!repo) return;
+    let alive = true;
+    repo
+      .listFolders()
+      .then((fs) => {
+        if (!alive) return;
+        setFolders(fs);
+      })
+      .catch(() => {
+        /* Folder-list failure isn't the §7.4 outage case notes already cover
+           — leaving `folders` at its last-known value is enough; the note
+           grid itself still reflects the real outage state via `outage`. */
       });
     return () => {
       alive = false;
@@ -190,8 +244,53 @@ export default function Dashboard() {
     saveSort(sort);
   }, [sort]);
 
+  async function createFolder(name: string, parentId?: string) {
+    if (!repo) return;
+    await repo.putFolder({ id: uuid(), name, createdAt: now(), parentId });
+    bump();
+  }
+
+  async function renameFolder(id: string, name: string) {
+    if (!repo) return;
+    const f = folders.find((x) => x.id === id);
+    if (!f) return;
+    await repo.putFolder({ ...f, name });
+    bump();
+  }
+
+  async function deleteFolder(id: string) {
+    if (!repo) return;
+    /* Reparents children to this folder's own parent (ADR-20, P11-2) --
+       repo.deleteFolder never orphans, so nothing is lost and no
+       non-empty-folder guard is needed here. */
+    await repo.deleteFolder(id);
+    if (selectedFolderId === id) {
+      const deleted = folders.find((f) => f.id === id);
+      setSelectedFolderId(deleted?.parentId ?? null);
+    }
+    bump();
+  }
+
+  async function moveFolder(id: string, newParentId: string | null) {
+    if (!repo) return;
+    if (wouldCreateCycle(folders, id, newParentId)) return;
+    const f = folders.find((x) => x.id === id);
+    if (!f) return;
+    await repo.putFolder({ ...f, parentId: newParentId ?? undefined });
+    bump();
+  }
+
+  async function moveNoteToFolder(note: Note, folderId: string | null) {
+    if (!repo) return;
+    await repo.putNote({ ...note, folderId: folderId ?? undefined });
+    bump();
+  }
+
+  const folderFiltered = notes.filter(
+    (n) => selectedFolderId === null || n.folderId === selectedFolderId,
+  );
   const filtered = sortNotes(
-    notes.filter((n) => n.title.toLowerCase().includes(query.toLowerCase())),
+    folderFiltered.filter((n) => n.title.toLowerCase().includes(query.toLowerCase())),
     sort,
   );
   /* The Today / Earlier split is meaningful only when ordering by recency of
@@ -265,55 +364,94 @@ export default function Dashboard() {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <SortMenu sort={sort} onChange={setSort} />
-          <button className="flex items-center gap-2 rounded-xl border border-edge bg-card px-3 py-2 text-sm font-semibold whitespace-nowrap shadow-soft hover:bg-card-hover sm:px-4">
-            <FolderPlus className="size-4 shrink-0" />
-            New Folder
-          </button>
+          <NewFolderButton onCreate={createFolder} />
         </div>
       </div>
 
-      {tab === "shared" ? (
-        <Empty
-          title="Nothing shared with you yet"
-          sub="Notes classmates share with you will appear here."
+      <div className="mt-6 flex flex-col gap-6 lg:flex-row">
+        <FolderRail
+          folders={folders}
+          notes={notes}
+          selected={selectedFolderId}
+          onSelect={setSelectedFolderId}
+          onCreate={createFolder}
+          onRename={renameFolder}
+          onDelete={deleteFolder}
+          onMove={moveFolder}
         />
-      ) : outage ? (
-        <Empty
-          title="Can't reach the server"
-          sub="Your notes are still there — this is a connection problem, not an empty library. Try again once the connection is back."
-        />
-      ) : filtered.length === 0 ? (
-        <Empty
-          title={query ? "No matching notes" : "No notes yet"}
-          sub={
-            query
-              ? "Try a different search."
-              : "Create your first note from a recording, document, or link above."
-          }
-        />
-      ) : (
-        <div className="mt-6 space-y-6">
-          {grouped ? (
-            <>
-              {today.length > 0 && (
-                <Group label="Today" notes={today} sort={sort} repo={repo} bump={bump} navigate={navigate} />
-              )}
-              {earlier.length > 0 && (
-                <Group label="Earlier" notes={earlier} sort={sort} repo={repo} bump={bump} navigate={navigate} />
-              )}
-            </>
-          ) : (
-            <Group
-              label={SORT_OPTIONS.find((o) => o.key === sort)!.label}
-              notes={filtered}
-              sort={sort}
-              repo={repo}
-              bump={bump}
-              navigate={navigate}
+        <div className="min-w-0 flex-1">
+          {selectedFolderId && (
+            <Breadcrumbs
+              path={folderPath(folders, selectedFolderId)}
+              onNavigate={setSelectedFolderId}
             />
           )}
+          {tab === "shared" ? (
+            <Empty
+              title="Nothing shared with you yet"
+              sub="Notes classmates share with you will appear here."
+            />
+          ) : outage ? (
+            <Empty
+              title="Can't reach the server"
+              sub="Your notes are still there — this is a connection problem, not an empty library. Try again once the connection is back."
+            />
+          ) : filtered.length === 0 ? (
+            <Empty
+              title={query ? "No matching notes" : selectedFolderId ? "No notes in this folder" : "No notes yet"}
+              sub={
+                query
+                  ? "Try a different search."
+                  : selectedFolderId
+                    ? "Move a note here from its menu, or create one above."
+                    : "Create your first note from a recording, document, or link above."
+              }
+            />
+          ) : (
+            <div className="space-y-6">
+              {grouped ? (
+                <>
+                  {today.length > 0 && (
+                    <Group
+                      label="Today"
+                      notes={today}
+                      sort={sort}
+                      repo={repo}
+                      bump={bump}
+                      navigate={navigate}
+                      folders={folders}
+                      onMove={moveNoteToFolder}
+                    />
+                  )}
+                  {earlier.length > 0 && (
+                    <Group
+                      label="Earlier"
+                      notes={earlier}
+                      sort={sort}
+                      repo={repo}
+                      bump={bump}
+                      navigate={navigate}
+                      folders={folders}
+                      onMove={moveNoteToFolder}
+                    />
+                  )}
+                </>
+              ) : (
+                <Group
+                  label={SORT_OPTIONS.find((o) => o.key === sort)!.label}
+                  notes={filtered}
+                  sort={sort}
+                  repo={repo}
+                  bump={bump}
+                  navigate={navigate}
+                  folders={folders}
+                  onMove={moveNoteToFolder}
+                />
+              )}
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       {modal && (
         <CreateNoteModal
@@ -335,6 +473,8 @@ function Group({
   repo,
   bump,
   navigate,
+  folders,
+  onMove,
 }: {
   label: string;
   notes: Note[];
@@ -342,6 +482,8 @@ function Group({
   repo: ReturnType<typeof useApp>["repo"];
   bump: () => void;
   navigate: ReturnType<typeof useNavigate>;
+  folders: Folder[];
+  onMove: (note: Note, folderId: string | null) => void;
 }) {
   return (
     <div>
@@ -363,7 +505,10 @@ function Group({
                 <p className="truncate text-sm text-ink-faint">{noteSubtitle(n, sort)}</p>
               </div>
               <RowMenu
+                folders={folders}
+                currentFolderId={n.folderId ?? null}
                 onExport={() => downloadMarkdownWithProvenance(n)}
+                onMove={(folderId) => onMove(n, folderId)}
                 onDelete={async () => {
                   await repo?.deleteNote(n.id);
                   bump();
@@ -377,8 +522,21 @@ function Group({
   );
 }
 
-function RowMenu({ onExport, onDelete }: { onExport: () => void; onDelete: () => void }) {
+function RowMenu({
+  folders,
+  currentFolderId,
+  onExport,
+  onMove,
+  onDelete,
+}: {
+  folders: Folder[];
+  currentFolderId: string | null;
+  onExport: () => void;
+  onMove: (folderId: string | null) => void;
+  onDelete: () => void;
+}) {
   const [open, setOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   /* Hover-to-reveal has no touch equivalent, so the kebab stays visible below
      `lg`; desktop keeps the reference behaviour of revealing it on row hover. */
   return (
@@ -392,8 +550,14 @@ function RowMenu({ onExport, onDelete }: { onExport: () => void; onDelete: () =>
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 z-20 mt-1 w-40 rounded-xl border border-edge bg-card p-1 shadow-modal">
+          <div
+            className="fixed inset-0 z-10"
+            onClick={() => {
+              setOpen(false);
+              setMoveOpen(false);
+            }}
+          />
+          <div className="absolute right-0 z-20 mt-1 w-48 rounded-xl border border-edge bg-card p-1 shadow-modal">
             <button
               onClick={() => {
                 onExport();
@@ -403,6 +567,42 @@ function RowMenu({ onExport, onDelete }: { onExport: () => void; onDelete: () =>
             >
               Export Markdown
             </button>
+            <button
+              onClick={() => setMoveOpen((o) => !o)}
+              className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-card-hover"
+            >
+              Move to folder
+              <ChevronRight className="size-4 text-ink-faint" />
+            </button>
+            {moveOpen && (
+              <div className="max-h-48 overflow-y-auto border-t border-edge py-1">
+                <button
+                  onClick={() => {
+                    onMove(null);
+                    setOpen(false);
+                    setMoveOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-card-hover"
+                >
+                  No folder
+                  {currentFolderId === null && <Check className="size-4 text-accent" />}
+                </button>
+                {folders.map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => {
+                      onMove(f.id);
+                      setOpen(false);
+                      setMoveOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-card-hover"
+                  >
+                    <span className="truncate">{f.name}</span>
+                    {currentFolderId === f.id && <Check className="size-4 shrink-0 text-accent" />}
+                  </button>
+                ))}
+              </div>
+            )}
             <button
               onClick={() => {
                 onDelete();
@@ -415,6 +615,336 @@ function RowMenu({ onExport, onDelete }: { onExport: () => void; onDelete: () =>
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+function NewFolderButton({ onCreate }: { onCreate: (name: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  function submit() {
+    const trimmed = name.trim();
+    if (trimmed) onCreate(trimmed);
+    setName("");
+    setOpen(false);
+  }
+  return (
+    <div className="relative">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="flex items-center gap-2 rounded-xl border border-edge bg-card px-3 py-2 text-sm font-semibold whitespace-nowrap shadow-soft hover:bg-card-hover sm:px-4"
+      >
+        <FolderPlus className="size-4 shrink-0" />
+        New Folder
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+          <div className="absolute right-0 z-20 mt-1 w-64 rounded-xl border border-edge bg-card p-3 shadow-modal">
+            <input
+              autoFocus
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") submit();
+                if (e.key === "Escape") setOpen(false);
+              }}
+              placeholder="Folder name"
+              className="w-full rounded-lg border border-edge bg-panel px-3 py-2 text-sm outline-none placeholder:text-ink-faint"
+            />
+            <button
+              onClick={submit}
+              disabled={!name.trim()}
+              className="mt-2 w-full rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              Create
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Breadcrumbs({
+  path,
+  onNavigate,
+}: {
+  path: Folder[];
+  onNavigate: (id: string | null) => void;
+}) {
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-1 text-sm text-ink-faint">
+      <button onClick={() => onNavigate(null)} className="hover:text-ink hover:underline">
+        All Notes
+      </button>
+      {path.map((f) => (
+        <span key={f.id} className="flex items-center gap-1">
+          <ChevronRight className="size-3.5" />
+          <button onClick={() => onNavigate(f.id)} className="hover:text-ink hover:underline">
+            {f.name}
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function FolderRail({
+  folders,
+  notes,
+  selected,
+  onSelect,
+  onCreate,
+  onRename,
+  onDelete,
+  onMove,
+}: {
+  folders: Folder[];
+  notes: Note[];
+  selected: string | null;
+  onSelect: (id: string | null) => void;
+  onCreate: (name: string, parentId?: string) => void;
+  onRename: (id: string, name: string) => void;
+  onDelete: (id: string) => void;
+  onMove: (id: string, newParentId: string | null) => void;
+}) {
+  if (folders.length === 0) return null;
+  const countFor = (id: string | null) =>
+    id === null ? notes.length : notes.filter((n) => n.folderId === id).length;
+  const children = (parentId: string | undefined) => folders.filter((f) => f.parentId === parentId);
+
+  function renderLevel(parentId: string | undefined, depth: number) {
+    return children(parentId).map((f) => (
+      <FolderNode
+        key={f.id}
+        folder={f}
+        depth={depth}
+        count={countFor(f.id)}
+        active={selected === f.id}
+        allFolders={folders}
+        onSelect={() => onSelect(f.id)}
+        onCreateChild={(name) => onCreate(name, f.id)}
+        onRename={(name) => onRename(f.id, name)}
+        onDelete={() => onDelete(f.id)}
+        onMove={(newParentId) => onMove(f.id, newParentId)}
+      >
+        {renderLevel(f.id, depth + 1)}
+      </FolderNode>
+    ));
+  }
+
+  return (
+    <aside className="shrink-0 lg:w-64">
+      <div className="space-y-0.5">
+        <button
+          onClick={() => onSelect(null)}
+          className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-semibold transition ${
+            selected === null ? "bg-card-hover text-ink" : "text-ink-dim hover:bg-card-hover hover:text-ink"
+          }`}
+        >
+          <span>All Notes</span>
+          <span className="text-xs text-ink-faint">{countFor(null)}</span>
+        </button>
+        {renderLevel(undefined, 0)}
+      </div>
+    </aside>
+  );
+}
+
+function FolderNode({
+  folder,
+  depth,
+  count,
+  active,
+  allFolders,
+  onSelect,
+  onCreateChild,
+  onRename,
+  onDelete,
+  onMove,
+  children,
+}: {
+  folder: Folder;
+  depth: number;
+  count: number;
+  active: boolean;
+  allFolders: Folder[];
+  onSelect: () => void;
+  onCreateChild: (name: string) => void;
+  onRename: (name: string) => void;
+  onDelete: () => void;
+  onMove: (newParentId: string | null) => void;
+  children: ReactNode;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(folder.name);
+  const [addingChild, setAddingChild] = useState(false);
+  const [childName, setChildName] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+
+  function submitRename() {
+    const trimmed = name.trim();
+    if (trimmed && trimmed !== folder.name) onRename(trimmed);
+    setEditing(false);
+  }
+
+  function submitChild() {
+    const trimmed = childName.trim();
+    if (trimmed) onCreateChild(trimmed);
+    setChildName("");
+    setAddingChild(false);
+  }
+
+  /* Valid move targets: root, plus any folder that isn't this one and isn't
+     its descendant (ADR-20 cycle prevention). */
+  const moveTargets = allFolders.filter((f) => !wouldCreateCycle(allFolders, folder.id, f.id));
+
+  return (
+    <div>
+      {editing ? (
+        <div className="flex items-center gap-1 px-1 py-1" style={{ paddingLeft: depth * 16 }}>
+          <input
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") submitRename();
+              if (e.key === "Escape") {
+                setName(folder.name);
+                setEditing(false);
+              }
+            }}
+            onBlur={submitRename}
+            className="w-full rounded-lg border border-edge bg-panel px-2 py-1.5 text-sm outline-none"
+          />
+        </div>
+      ) : (
+        <div
+          onClick={onSelect}
+          style={{ paddingLeft: depth * 16 }}
+          className={`group flex w-full cursor-pointer items-center gap-2 rounded-lg py-2 pr-2 text-sm transition ${
+            active ? "bg-card-hover text-ink font-semibold" : "text-ink-dim hover:bg-card-hover hover:text-ink"
+          }`}
+        >
+          <FolderIcon className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+          <span className="text-xs text-ink-faint">{count}</span>
+          {/* Hover-to-reveal has no touch equivalent (RowMenu's own kebab
+              hit this first) -- stays visible below `lg`, desktop keeps the
+              reveal-on-row-hover behaviour. */}
+          <div className="relative flex shrink-0 items-center gap-0.5 lg:opacity-0 lg:group-hover:opacity-100">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setAddingChild(true);
+              }}
+              className="rounded p-1 text-ink-faint hover:bg-card hover:text-ink"
+              aria-label="New subfolder"
+            >
+              <FolderPlus className="size-3.5" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditing(true);
+              }}
+              className="rounded p-1 text-ink-faint hover:bg-card hover:text-ink"
+              aria-label="Rename folder"
+            >
+              <Pencil className="size-3.5" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((o) => !o);
+              }}
+              className="rounded p-1 text-ink-faint hover:bg-card hover:text-ink"
+              aria-label="More"
+            >
+              <MoreVertical className="size-3.5" />
+            </button>
+            {menuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-10"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuOpen(false);
+                    setMoveOpen(false);
+                  }}
+                />
+                <div
+                  className="absolute right-0 top-full z-20 mt-1 w-44 rounded-xl border border-edge bg-card p-1 shadow-modal"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    onClick={() => setMoveOpen((o) => !o)}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-card-hover"
+                  >
+                    Move to
+                    <ChevronRight className="size-4 text-ink-faint" />
+                  </button>
+                  {moveOpen && (
+                    <div className="max-h-48 overflow-y-auto border-t border-edge py-1">
+                      <button
+                        onClick={() => {
+                          onMove(null);
+                          setMenuOpen(false);
+                          setMoveOpen(false);
+                        }}
+                        className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-card-hover"
+                      >
+                        Root
+                      </button>
+                      {moveTargets.map((t) => (
+                        <button
+                          key={t.id}
+                          onClick={() => {
+                            onMove(t.id);
+                            setMenuOpen(false);
+                            setMoveOpen(false);
+                          }}
+                          className="w-full truncate rounded-lg px-3 py-2 text-left text-sm hover:bg-card-hover"
+                        >
+                          {t.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    onClick={() => {
+                      onDelete();
+                      setMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-danger-ink hover:bg-danger-soft"
+                  >
+                    <Trash2 className="size-3.5" /> Delete
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      {addingChild && (
+        <div className="flex items-center gap-1 px-1 py-1" style={{ paddingLeft: (depth + 1) * 16 }}>
+          <input
+            autoFocus
+            value={childName}
+            onChange={(e) => setChildName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") submitChild();
+              if (e.key === "Escape") setAddingChild(false);
+            }}
+            onBlur={submitChild}
+            placeholder="Subfolder name"
+            className="w-full rounded-lg border border-edge bg-panel px-2 py-1.5 text-sm outline-none placeholder:text-ink-faint"
+          />
+        </div>
+      )}
+      {children}
     </div>
   );
 }

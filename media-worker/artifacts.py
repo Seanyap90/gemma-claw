@@ -886,6 +886,57 @@ def delete_folder(folder_id):
         conn.close()
 
 
+def delete_folder_reparent(folder_id):
+    """P11-2 (ADR-20): deleting a folder reparents its child notes and
+    subfolders to the deleted folder's parent (root if it had none) instead
+    of leaving a dangling folderId/parentId (the bare-DELETE gap ADR-20's
+    context section names). Runs inside write_transaction() -- reading the
+    folder plus every child, then writing all of them plus the delete, must
+    land as one unit or a mid-sequence failure leaves a partial reparent.
+    Returns the reparented folder ids and note ids for the caller to report.
+    """
+    with write_transaction() as conn:
+        row = conn.execute(
+            "SELECT raw_json FROM folders WHERE id=?", (folder_id,)).fetchone()
+        if row is None:
+            return None
+        folder = json.loads(row["raw_json"])
+        new_parent_id = folder.get("parentId")
+
+        reparented_folders = []
+        for r in conn.execute("SELECT id, raw_json FROM folders").fetchall():
+            child = json.loads(r["raw_json"])
+            if child.get("id") == folder_id or child.get("parentId") != folder_id:
+                continue
+            if new_parent_id is None:
+                child.pop("parentId", None)
+            else:
+                child["parentId"] = new_parent_id
+            conn.execute(
+                "UPDATE folders SET raw_json=? WHERE id=?",
+                (json.dumps(child), child["id"]),
+            )
+            reparented_folders.append(child["id"])
+
+        reparented_notes = []
+        for r in conn.execute(
+                "SELECT id, raw_json FROM notes WHERE folder_id=?",
+                (folder_id,)).fetchall():
+            note = json.loads(r["raw_json"])
+            if new_parent_id is None:
+                note.pop("folderId", None)
+            else:
+                note["folderId"] = new_parent_id
+            conn.execute(
+                "UPDATE notes SET folder_id=?, raw_json=? WHERE id=?",
+                (new_parent_id, json.dumps(note), note["id"]),
+            )
+            reparented_notes.append(note["id"])
+
+        conn.execute("DELETE FROM folders WHERE id=?", (folder_id,))
+        return {"reparentedFolders": reparented_folders, "reparentedNotes": reparented_notes}
+
+
 def get_card(card_id):
     conn = connect()
     try:

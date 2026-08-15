@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Repo, COLLECTIONS } from "./index";
 import { memoryStore } from "./memory";
-import type { ChatTurn, Flashcard, Note } from "../types";
+import type { ChatTurn, Flashcard, Folder, Note } from "../types";
 
 function makeNote(overrides: Partial<Note> = {}): Note {
   const now = Date.now();
@@ -31,6 +31,15 @@ function makeCard(overrides: Partial<Flashcard> = {}): Flashcard {
     reps: 0,
     lapses: 0,
     state: "new",
+    ...overrides,
+  };
+}
+
+function makeFolder(overrides: Partial<Folder> = {}): Folder {
+  return {
+    id: overrides.id ?? "folder-1",
+    name: "Biology",
+    createdAt: Date.now(),
     ...overrides,
   };
 }
@@ -177,6 +186,81 @@ describe("Repo over memoryStore", () => {
     await store.clear(COLLECTIONS.notes);
 
     expect(await store.all(COLLECTIONS.notes)).toEqual([]);
+  });
+
+  it("puts, lists and deletes folders (P11-1)", async () => {
+    const repo = new Repo(memoryStore());
+    const a = makeFolder({ id: "f-a", name: "Biology" });
+    const b = makeFolder({ id: "f-b", name: "Chemistry" });
+
+    await repo.putFolder(a);
+    await repo.putFolder(b);
+
+    const listed = await repo.listFolders();
+    expect(listed.map((f) => f.id).sort()).toEqual(["f-a", "f-b"]);
+
+    await repo.putFolder({ ...a, name: "Biology 101" });
+    expect((await repo.listFolders()).find((f) => f.id === "f-a")?.name).toBe("Biology 101");
+
+    await repo.deleteFolder("f-a");
+    expect((await repo.listFolders()).map((f) => f.id)).toEqual(["f-b"]);
+  });
+
+  it("deleteFolder reparents child folders and notes to the deleted folder's parent (P11-2)", async () => {
+    const repo = new Repo(memoryStore());
+    await repo.putFolder(makeFolder({ id: "root", name: "Root" }));
+    await repo.putFolder(makeFolder({ id: "mid", name: "Mid", parentId: "root" }));
+    await repo.putFolder(makeFolder({ id: "leaf", name: "Leaf", parentId: "mid" }));
+    await repo.putNote(makeNote({ id: "n-1", folderId: "mid" }));
+
+    await repo.deleteFolder("mid");
+
+    expect((await repo.listFolders()).map((f) => f.id).sort()).toEqual(["leaf", "root"]);
+    expect((await repo.listFolders()).find((f) => f.id === "leaf")?.parentId).toBe("root");
+    expect((await repo.getNote("n-1"))?.folderId).toBe("root");
+  });
+
+  it("deleteFolder on a root folder drops parentId/folderId rather than dangling (P11-2)", async () => {
+    const repo = new Repo(memoryStore());
+    await repo.putFolder(makeFolder({ id: "top", name: "Top" }));
+    await repo.putFolder(makeFolder({ id: "child", name: "Child", parentId: "top" }));
+    await repo.putNote(makeNote({ id: "n-2", folderId: "top" }));
+
+    await repo.deleteFolder("top");
+
+    expect((await repo.listFolders()).find((f) => f.id === "child")?.parentId).toBeUndefined();
+    expect((await repo.getNote("n-2"))?.folderId).toBeUndefined();
+  });
+
+  it("assigning a note to a folder does not touch sourceId or the ETag-driving sourceStamp (P11-1 do-not-modify)", async () => {
+    const repo = new Repo(memoryStore());
+    const note = makeNote({
+      id: "n-1",
+      sourceId: "src-123",
+      sourceStamp: "stamp-abc",
+      sourceStampParts: {
+        manifestDigest: "digest-1",
+        correctionsDigest: "corrections-1",
+        sidecarDigest: "sidecar-1",
+        generation: 1,
+      },
+    });
+    await repo.putNote(note);
+    await repo.putFolder(makeFolder({ id: "f-1" }));
+
+    const original = await repo.getNote("n-1");
+    await repo.putNote({ ...original!, folderId: "f-1" });
+
+    const moved = await repo.getNote("n-1");
+    expect(moved?.folderId).toBe("f-1");
+    expect(moved?.sourceId).toBe("src-123");
+    expect(moved?.sourceStamp).toBe("stamp-abc");
+    expect(moved?.sourceStampParts).toEqual({
+      manifestDigest: "digest-1",
+      correctionsDigest: "corrections-1",
+      sidecarDigest: "sidecar-1",
+      generation: 1,
+    });
   });
 
   it("put/get deep-clone so callers cannot mutate stored state", async () => {

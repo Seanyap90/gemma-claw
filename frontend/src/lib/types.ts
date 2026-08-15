@@ -137,6 +137,10 @@ export interface Folder {
   id: ID;
   name: string;
   createdAt: number;
+  /* P11-2: nesting. Undefined = root. A folder may not be its own ancestor
+     -- callers that move a folder must validate that before writing (raw_json
+     storage means the server enforces nothing here, ADR-20). */
+  parentId?: ID;
 }
 
 /* ---- Study tools -------------------------------------------------------- */

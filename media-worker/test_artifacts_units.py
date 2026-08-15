@@ -994,6 +994,54 @@ class StoreCutoverCrudTests(unittest.TestCase):
         artifacts.put_folder(renamed)
         self.assertEqual(artifacts.list_folders(), [renamed])
 
+    # -- P11-2 reparent-on-delete (ADR-20) --
+
+    def test_delete_folder_reparent_missing_returns_none(self):
+        self.assertIsNone(artifacts.delete_folder_reparent("does-not-exist"))
+
+    def test_delete_folder_reparent_moves_children_to_grandparent(self):
+        root = {"id": "root", "name": "Root", "createdAt": 1}
+        mid = {"id": "mid", "name": "Mid", "createdAt": 1, "parentId": "root"}
+        leaf = {"id": "leaf", "name": "Leaf", "createdAt": 1, "parentId": "mid"}
+        for f in (root, mid, leaf):
+            artifacts.put_folder(f)
+        note = {"id": "note-1", "title": "N", "sourceKind": "text",
+                "sourceText": "", "blocks": [], "folderId": "mid",
+                "createdAt": 1, "updatedAt": 1, "lastOpenedAt": 1}
+        artifacts.put_note(note)
+
+        result = artifacts.delete_folder_reparent("mid")
+        self.assertEqual(result, {
+            "reparentedFolders": ["leaf"], "reparentedNotes": ["note-1"],
+        })
+
+        self.assertIsNone(artifacts.get_folder("mid"))
+        self.assertEqual(artifacts.get_folder("leaf")["parentId"], "root")
+        moved_note = artifacts.get_note("note-1")
+        self.assertEqual(moved_note["folderId"], "root")
+
+    def test_delete_folder_reparent_root_folder_drops_parent_id(self):
+        top = {"id": "top", "name": "Top", "createdAt": 1}
+        child = {"id": "child", "name": "Child", "createdAt": 1, "parentId": "top"}
+        artifacts.put_folder(top)
+        artifacts.put_folder(child)
+        note = {"id": "note-2", "title": "N", "sourceKind": "text",
+                "sourceText": "", "blocks": [], "folderId": "top",
+                "createdAt": 1, "updatedAt": 1, "lastOpenedAt": 1}
+        artifacts.put_note(note)
+
+        artifacts.delete_folder_reparent("top")
+
+        self.assertNotIn("parentId", artifacts.get_folder("child"))
+        self.assertIsNone(artifacts.get_note("note-2").get("folderId"))
+
+    def test_delete_folder_reparent_leaf_with_no_children_is_a_plain_delete(self):
+        leaf = {"id": "leaf-only", "name": "Leaf", "createdAt": 1}
+        artifacts.put_folder(leaf)
+        result = artifacts.delete_folder_reparent("leaf-only")
+        self.assertEqual(result, {"reparentedFolders": [], "reparentedNotes": []})
+        self.assertIsNone(artifacts.get_folder("leaf-only"))
+
     # -- cards --
 
     def test_card_get_put_delete_round_trip(self):

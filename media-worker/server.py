@@ -2555,34 +2555,58 @@ def retrieve_endpoint():
     q = (body.get("q") or "").strip()
     if not q:
         return jsonify(query=q, results=[])
+    # P11-3 (ADR-21): `source_ids` is additive; the scalar `source_id` is
+    # retained for back-compat and treated as a set of 1. Explicitly passing
+    # `source_ids: []` is a scoped-but-empty query (an all-plain/empty
+    # folder) and MUST short-circuit to empty results here, before any of
+    # the logic below, rather than fall through to `sids is None`'s
+    # unscoped/corpus behavior -- that fallthrough is exactly the
+    # scope-inversion leak ADR-21's F1-corollary names.
+    raw_source_ids = body.get("source_ids")
     sid = body.get("source_id")
+    if raw_source_ids is not None:
+        sids = [s for s in raw_source_ids if s]
+        if not sids:
+            return jsonify(query=q, results=[])
+    elif sid:
+        sids = [sid]
+    else:
+        sids = None
+    sids_set = set(sids) if sids else None
+
     n   = int(body.get("n", 5))
     db  = get_db()
     qv  = model.encode(q).tolist()
-    # When scoped to one video, widen both candidate pools enough to cover its
-    # whole chunk set — otherwise a corpus-wide top-20 can starve a specific
-    # video down to near-zero surviving matches once the corpus has many videos.
+    # Scoped to one or more sources, widen both candidate pools enough to
+    # cover their chunk sets — otherwise a corpus-wide top-20 can starve a
+    # specific source down to near-zero surviving matches once the corpus
+    # has many sources. Filtering happens in the WHERE clause (not just the
+    # post-fusion check below), so a 200-row pool applies within the scoped
+    # set, not against the whole corpus — the single-source anchor value is
+    # reused rather than scaled per source count, since scoping the SQL
+    # itself (not the pool size) is what fixes the corpus-wide starvation a
+    # folder-scoped query used to fall into (F5/F6).
     bm_sql = "SELECT rowid, rank FROM chunks_fts WHERE text MATCH ?"
     bm_params = [q]
-    if sid:
-        bm_sql += " AND source_id = ?"
-        bm_params.append(sid)
+    if sids:
+        bm_sql += f" AND source_id IN ({','.join('?' * len(sids))})"
+        bm_params.extend(sids)
     bm_sql += " ORDER BY rank LIMIT ?"
-    bm_params.append(200 if sid else 20)
+    bm_params.append(200 if sids else 20)
     try:
         bm = db.execute(bm_sql, bm_params).fetchall()
     except sqlite3.OperationalError:
         bm = []
-    vec_k = 200 if sid else 20
+    vec_k = 200 if sids else 20
     vec = db.execute("SELECT rowid, distance FROM chunks_vec "
                      "WHERE embedding MATCH ? AND k = ? ORDER BY distance",
                      (serialize_vec(qv), vec_k)).fetchall()
     ranked = []
-    fuse_top_n = 200 if sid else max(n * 4, 20)
+    fuse_top_n = 200 if sids else max(n * 4, 20)
     for rowid in rrf_fuse(bm, vec, top_n=fuse_top_n):
         row = db.execute("SELECT source_id, timestamp, content_type, text, md_path, frame_path, "
                          "chunk_index FROM chunks WHERE id=?", (rowid,)).fetchone()
-        if not row or (sid and row[0] != sid):
+        if not row or (sids_set and row[0] not in sids_set):
             continue
         # chunk_index (row[6]) matches corrections below by the same stable
         # key facts_fts already uses, AND (P1-5, I-NC26) stays on the
@@ -2592,15 +2616,19 @@ def retrieve_endpoint():
                        "content_type": row[2], "text": row[3], "md_path": row[4],
                        "frame_path": row[5], "chunk_index": row[6]})
 
-    if sid:
-        # Single-video query ("tell me about THIS video"): guarantee its on-screen
-        # frames get represented. A generic query like "summary and deep dive" ranks
-        # the narration transcript above the terser visual descriptions, so a plain
-        # top-n can return zero frames even when the video has them — the caller
-        # (goclaw) then has no `frame:` line to embed and the answer shows no images.
-        # Reserve up to half the slots for the highest-RRF visual chunks, fill the
-        # rest from the top of the ranked list, then restore RRF order for a coherent
-        # read. Corpus-wide queries (no sid) are unchanged.
+    if sids:
+        # Scoped query (one or more sources — "tell me about THIS video" or
+        # a folder): guarantee its on-screen frames get represented. A
+        # generic query like "summary and deep dive" ranks the narration
+        # transcript above the terser visual descriptions, so a plain top-n
+        # can return zero frames even when in-scope sources have them — the
+        # caller (goclaw) then has no `frame:` line to embed and the answer
+        # shows no images. Reserve up to half the slots for the highest-RRF
+        # visual chunks, fill the rest from the top of the ranked list, then
+        # restore RRF order for a coherent read. Corpus-wide queries (no
+        # scope) are unchanged. This used to run only for a single `sid`
+        # (F5) -- a folder set fell into the corpus branch below and lost
+        # the frame guarantee; now any non-empty scope gets it.
         visual_idx = [i for i, r in enumerate(ranked) if r["frame_path"]]
         quota = min(len(visual_idx), max(1, n // 2))
         keep = set(visual_idx[:quota])
@@ -2657,9 +2685,9 @@ def retrieve_endpoint():
                     "frame_path, evidence, extraction_method FROM facts_fts "
                     "WHERE facts_fts MATCH ?")
         fact_params = ['"' + q.replace('"', '""') + '"']
-        if sid:
-            fact_sql += " AND source_id = ?"
-            fact_params.append(sid)
+        if sids:
+            fact_sql += f" AND source_id IN ({','.join('?' * len(sids))})"
+            fact_params.extend(sids)
         fact_sql += " LIMIT 10"
         try:
             frows = db.execute(fact_sql, fact_params).fetchall()
@@ -3561,8 +3589,15 @@ def artifacts_put_folder(folder_id):
 
 @app.delete("/artifacts/folders/<folder_id>")
 def artifacts_delete_folder(folder_id):
-    artifacts.delete_folder(folder_id)
-    return jsonify(status="ok")
+    """P11-2 (ADR-20): reparents children to the deleted folder's parent
+    atomically, rather than the bare row delete (`delete_folder`) that used
+    to orphan them -- that gap is what ADR-20's context section names. 404
+    distinguishes "already gone" from "deleted" for a client that may retry
+    a lost response."""
+    result = artifacts.delete_folder_reparent(folder_id)
+    if result is None:
+        return jsonify(error="folder not found"), 404
+    return jsonify(status="ok", **result)
 
 
 @app.get("/artifacts/notes/<note_id>/cards")

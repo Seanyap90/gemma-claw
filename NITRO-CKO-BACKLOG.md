@@ -4122,6 +4122,106 @@ regression attributable to P9-1's change** — both eval artifacts:
 
 ---
 
+## P11 — Folders, subfolders, and scoped chat
+
+Gate: ADR-20, ADR-21, ADR-22. Full rationale and simulation findings in
+`FOLDERS-CHAT-SPEC-proposal.md`, ratified into `NITRO-CKO-SPEC.md` §5.1/5.2
+on 2026-08-14. **Renumbered from that document's original P10** — P10 was
+already assigned to "Coding agents" (above) before this proposal existed.
+
+---
+
+### P11-1 — Folder navigation as a product surface
+
+| | |
+|---|---|
+| **Objective** | Surface folders in the UI at all: create/rename/delete a folder; assign a note to a folder (the path that first writes `Note.folderId` from any UI — none exists today); filter the note list by the selected folder. Wires `putFolder`/`deleteFolder` (`KO/src/lib/db/index.ts:54-56`) and `listFolders`; the bulk is new UI — a folder list/sidebar, a note→folder picker/move, and folder-scoped filtering of the Dashboard note grid (today `Dashboard.tsx:193` filters only by title, tabs are `mine\|shared`). |
+| **Dependencies** | None (greenfield UI over existing plumbing) |
+| **Files touched** | `KO/src/components/Dashboard.tsx`, new folder sidebar/tree component, `KO/src/lib/db/index.ts` |
+| **Do-not-modify** | The CKO / `source_id` / ETag path — a folder op never touches it. Add a test asserting a note move does not change its `sourceId` or ETag. |
+| **Acceptance test** | Create a folder → it appears; assign a note → it shows under that folder and `folderId` round-trips through `artifacts.db`; select a folder → the grid shows only its notes; delete an empty folder → gone. |
+| **Spec refs** | ADR-20 |
+
+---
+
+### P11-2 — Subfolders (nesting, move, reparent-on-delete)
+
+| | |
+|---|---|
+| **Objective** | `Folder` gains `parentId?: ID`; a tree UI with breadcrumbs; move a note or folder; cycle prevention (no move into own descendant); delete reparents children to grandparent (ADR-20). |
+| **Dependencies** | P11-1 |
+| **Files touched** | `KO/src/lib/types.ts` (`Folder.parentId`), Dashboard tree UI, folder-move handler, new reparent routine — recommend an atomic `POST /artifacts/folders/<id>/delete?reparent=1` server route over client-orchestrated unconditional PUTs (folders have no If-Match). No `artifacts.py` schema migration (raw_json). |
+| **Do-not-modify** | Existing single-level folder behavior for callers that never nest — a flat folder tree today must round-trip unchanged. |
+| **Acceptance test** | Nest 3 deep; move a subtree; move into own descendant → refused; delete a non-empty folder → children rise one level, none lost, tree still acyclic after; a simulated mid-reparent failure leaves no dangling `parentId`/`folderId`. |
+| **Spec refs** | ADR-20 |
+
+---
+
+### P11-3 — `/retrieve` accepts a `source_id` set
+
+| | |
+|---|---|
+| **Objective** | `POST /retrieve` accepts `source_ids: string[]` (scalar `source_id` retained = set of 1); `source_id IN (...)` at the three filter points (`server.py:2568`, `:2585`, `:2660`); the `if sid` visual-frame quota and candidate-pool widening (`server.py:2595-2611`, `:2562-2571`) generalize from "single sid" to "scoped set", pool size scaling on set size. Also update `goclaw/tools/retrieve.sh`, which today takes one positional `source_id`, to carry a set. |
+| **Dependencies** | None (backend-only; independent of P11-1/2) |
+| **Files touched** | `MW/server.py:2552-2671`, `GC/tools/retrieve.sh` |
+| **Do-not-modify** | Single-source and corpus behavior for their existing inputs — assert byte-identical response shape when the set is 1 or unset. |
+| **Acceptance test** | A two-source set returns hits from both, none from a third; a set of 1 matches today's single-source output including a reserved frame slot; unset matches corpus output; empty set → empty results, **never** "all". |
+| **Spec refs** | ADR-21 |
+
+---
+
+### P11-4 — Scope selector + subtree resolver + advisory scope (Option A)
+
+| | |
+|---|---|
+| **Objective** | Chat UI picks a scope (note / selection / folder / library); a client resolver walks a folder subtree → `source_id` set (folder = itself + descendants); the set reaches retrieval as advisory scope — passed via the grounding instruction (as note chat passes `source_id` today), the model instructed to scope **all three** `source_id`-scoped scripts (`retrieve.sh`, `digest.sh`, `reinspect.sh`) to it, UI states this is not an isolation boundary. Must also, in this task: set `memory.enabled: false` in `goclaw.json5` (or assert the goclaw memory dir empty); empty-set guard routes to "nothing searchable here", never falls through to an unscoped corpus-wide call. |
+| **Dependencies** | P11-2, P11-3 |
+| **Files touched** | `KO/src/lib/chat/noteChat.ts` (new set-scoped entry alongside `askAboutSource`/`askAboutCorpus`), `LibraryChat.tsx` / note-chat scope control, client-side subtree resolver, `GC/goclaw.json5` (memory flag) |
+| **Do-not-modify** | Existing note-chat and corpus-chat behavior when no scope is selected. |
+| **Acceptance test** | Folder chat retrieves from that subtree (model cooperating); an out-of-scope-only question returns "couldn't ground"; an all-plain/empty folder returns "nothing searchable here", not a corpus-wide answer; subfolder recursion on; with `memory.enabled:false`, no goclaw-memory text appears in a scoped answer. |
+| **Spec refs** | ADR-21 |
+
+---
+
+### P11-5 — "N of M searchable" indicator
+
+| | |
+|---|---|
+| **Objective** | Folder/selection chat shows how many in-scope notes are CKO-backed vs plain, per ADR-22's state-in-UI half. |
+| **Dependencies** | P11-4 |
+| **Files touched** | Folder/chat scope UI |
+| **Do-not-modify** | Nothing new — additive UI only. |
+| **Acceptance test** | A folder with 7 CKO-backed and 3 plain notes shows "7 of 10"; the 3 are never silently treated as searched. |
+| **Spec refs** | ADR-22 |
+
+---
+
+### P11-6 — "Make this note searchable" (explicit ingest) **[deferrable]**
+
+| | |
+|---|---|
+| **Objective** | A per-note action that makes a plain note findable by chat (ADR-22). Never automatic. Fork to settle first: convert the note to CKO-backed (accepts staleness/regeneration), vs. project a read-only "phantom source" into `retrieval.db` for search only, leaving the note plain and never-stale (**recommended**). Needs its own ADR for the CKO source kind for raw note text — no ingest path for raw note text exists today (all ingest is acquisition-based). |
+| **Dependencies** | P11-3 (needs the set-aware `/retrieve` path to be meaningful); its own ADR before implementation, per Rule 1 |
+| **Files touched** | TBD pending the ADR — likely `MW/server.py` (new ingest entry point), `KO/src/lib/db` (note action) |
+| **Do-not-modify** | A note's `sourceId`/staleness contract for notes not explicitly triggered. |
+| **Acceptance test** | Trigger on a plain note → its text is retrievable in folder chat; under the phantom-source design the note's `sourceId` stays absent and it is never marked stale; untriggered notes are unchanged. |
+| **Spec refs** | ADR-22 |
+
+---
+
+### P11-7 — Hard scope boundary (Option B) **[optional fast-follow]**
+
+| | |
+|---|---|
+| **Objective** | Turn advisory scope into an enforced ceiling the model cannot widen. Motivated primarily by reliability (deterministic scope beats a model pasting N `source_id`s), and by security only if the deployment goes multi-user or a folder boundary must become an access boundary. |
+| **Dependencies** | P11-4 |
+| **Files touched** | `KO/src/lib/chat/noteChat.ts` (`scopeSourceIds` structured field on `chat.send`), vendored `websocket.go` patch (carry it on the per-request `FilteredRegistry`/`runCtx`), vendored `policy.go`/`bash.go` patch (rewrite the `source_id` argument of `retrieve.sh`/`digest.sh`/`reinspect.sh` to the scope set, ignoring what the model supplied), `GC/tools/retrieve.sh` |
+| **Do-not-modify** | Advisory behavior for existing callers when no `scopeSourceIds` is sent — absence = today's behavior. |
+| **Acceptance test** | With a folder scope set, a model instructed to fetch a known out-of-scope `source_id` via `retrieve.sh`/`digest.sh`/`reinspect.sh` still retrieves only within the set; all three scripts covered; no regression when `scopeSourceIds` is absent. |
+| **Spec refs** | ADR-21 |
+
+---
+
 ## Appendix A — Traceability
 
 | Invariant | Enforced by |

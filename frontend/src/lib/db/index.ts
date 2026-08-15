@@ -53,7 +53,37 @@ export class Repo {
   // folders
   listFolders = () => this.store.all<Folder>(COLLECTIONS.folders);
   putFolder = (f: Folder) => this.store.put(COLLECTIONS.folders, f);
-  deleteFolder = (id: string) => this.store.delete(COLLECTIONS.folders, id);
+
+  /* P11-2 (ADR-20): reparents children to the deleted folder's own parent
+     instead of orphaning them. Client-orchestrated (read-all, N writes,
+     delete) rather than relying on one Store backend's atomicity, since the
+     Store interface is generic across idb/memory/http and folders carry no
+     If-Match (F4) -- httpStore's DELETE route additionally reparents
+     server-side (media-worker/server.py), so a second client also hitting it
+     directly still gets the atomic version; this path is what keeps
+     idb/memory backends correct too, and is a no-op re-walk (finds nothing
+     left to move) when the server already did it. */
+  deleteFolder = async (id: string) => {
+    const target = await this.store.get<Folder>(COLLECTIONS.folders, id);
+    if (!target) return;
+    const newParentId = target.parentId;
+
+    const allFolders = await this.store.all<Folder>(COLLECTIONS.folders);
+    for (const f of allFolders) {
+      if (f.id !== id && f.parentId === id) {
+        await this.store.put(COLLECTIONS.folders, { ...f, parentId: newParentId });
+      }
+    }
+
+    const allNotes = await this.store.all<Note>(COLLECTIONS.notes);
+    for (const n of allNotes) {
+      if (n.folderId === id) {
+        await this.store.put(COLLECTIONS.notes, { ...n, folderId: newParentId });
+      }
+    }
+
+    await this.store.delete(COLLECTIONS.folders, id);
+  };
 
   // flashcards
   /* P3-3e (NITRO-CKO-BACKLOG.md): excludes retired cards -- I-NC9's "retire,

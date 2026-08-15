@@ -23,7 +23,11 @@
 
 import type { ChatEvent, GoclawClient } from "./goclawClient";
 
-const RETRIEVAL_SCRIPTS = ["retrieve.sh", "digest.sh"];
+/* P11-4 (ADR-21, §0.6 ch.2): all three source_id-scoped scripts, not just
+   retrieve.sh -- digest.sh/reinspect.sh are equally capable of reading
+   outside a stated scope, so degrade detection (and the grounding
+   instructions below) must cover all three or two of them are silent holes. */
+const RETRIEVAL_SCRIPTS = ["retrieve.sh", "digest.sh", "reinspect.sh"];
 
 function isRetrievalCommand(input: unknown): boolean {
   const command = (input as { command?: unknown } | null)?.command;
@@ -55,6 +59,26 @@ function groundedCorpusQuestion(question: string): string {
     `ground your answer in the actual retrieved content -- never answer from assumption or ` +
     `general knowledge. If the question is clearly about one particular source, retrieve.sh's ` +
     `results will make that source_id apparent and you may narrow follow-up retrieval to it. ` +
+    `If retrieval fails or returns nothing usable, say so explicitly rather than guessing.\n\n` +
+    `Question: ${question}`
+  );
+}
+
+/* P11-4 (ADR-21): advisory scope (Option A) -- the set is embedded in the
+   grounding instruction, same mechanism groundedQuestion already uses for a
+   single source_id. This is NOT an enforced boundary (P11-7 is); the model
+   can still retrieve outside the set if it chooses to, same trust model
+   note chat already has. */
+function groundedScopeQuestion(sourceIds: string[], question: string): string {
+  const idList = sourceIds.join(", ");
+  return (
+    `This conversation is scoped to a specific set of ingested sources ` +
+    `(source_ids: ${idList}). Use retrieve.sh, digest.sh and reinspect.sh, ALL scoped to ` +
+    `exactly this set of source_ids, to ground your answer in the actual transcript/visual ` +
+    `content -- never answer from assumption or general knowledge, and never retrieve or ` +
+    `ground on a source outside this set. retrieve.sh takes the set as a comma-separated ` +
+    `second argument (e.g. "id1,id2,id3"); digest.sh and reinspect.sh take one id at a time, ` +
+    `so scope any call to one of them to an id from this set only. ` +
     `If retrieval fails or returns nothing usable, say so explicitly rather than guessing.\n\n` +
     `Question: ${question}`
   );
@@ -167,4 +191,41 @@ export function askAboutCorpus(
   onToken?: (delta: string) => void,
 ): Promise<NoteChatResult> {
   return runGroundedChat(client, CORPUS_SESSION_KEY, groundedCorpusQuestion(question), onToken);
+}
+
+/** P11-4: a stable session key for an arbitrary source_id set (a folder's
+ *  resolved subtree, or a future multi-select). Sorted so the same set in
+ *  any order reuses the same session. Like corpus chat, scope chat is
+ *  ephemeral -- chat_turns.note_id is NOT NULL and no note owns a scope. */
+export function sessionKeyForScope(sourceIds: string[]): string {
+  return `scope-${[...sourceIds].sort().join(",")}`;
+}
+
+/** Sends one scope-limited question (a folder or an arbitrary set of
+ *  sources) via advisory scope (ADR-21, Option A -- not an enforced
+ *  boundary, P11-7 is). `sourceIds` must already be resolved (e.g. by
+ *  `resolveFolderScope` in `lib/chat/scope.ts`) to the CKO-backed sources in
+ *  scope. An empty set short-circuits BEFORE any model call -- an
+ *  all-plain/empty folder must read as "nothing to search", never silently
+ *  fall through to an unscoped corpus-wide answer (ADR-21's F1-corollary
+ *  guard, client-side half; media-worker/server.py's /retrieve carries the
+ *  same guard server-side for any other caller). */
+export function askAboutScope(
+  client: GoclawClient,
+  sourceIds: string[],
+  question: string,
+  onToken?: (delta: string) => void,
+): Promise<NoteChatResult> {
+  if (sourceIds.length === 0) {
+    return Promise.resolve({
+      text: "Nothing searchable here — none of the notes in this scope have been made searchable yet.",
+      degraded: false,
+    });
+  }
+  return runGroundedChat(
+    client,
+    sessionKeyForScope(sourceIds),
+    groundedScopeQuestion(sourceIds, question),
+    onToken,
+  );
 }

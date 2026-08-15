@@ -1141,6 +1141,149 @@ before P4-6 built a UI affordance for it.
 
 ---
 
+### ADR-20 — Folders are organizational metadata; the CKO is folder-agnostic **[NEW, 2026-08-14]**
+
+**Status:** Accepted. Ratifies `FOLDERS-CHAT-SPEC-proposal.md` ADR-20.
+
+**Context.** OS-like folders suggest a filesystem path. But **[V]** the CKO
+is the source-of-truth knowledge layer whose manifest digest feeds the note
+ETag. Putting folder/path in a CKO artifact would mean every drag-and-drop
+reorg rewrites that artifact → bumps `manifestDigest` → changes the source
+ETag → marks the note stale → offers regeneration (88–267 s each). The
+`sourceStampParts` machinery (`types.ts`) exists precisely to *avoid*
+spurious staleness; routing folder moves through it reintroduces exactly what
+it was built to prevent. It also conflates the two layers `CKO.md` explicitly
+separates ("the CKO is not a retrieval engine").
+
+**Decision.** Folders live only in `artifacts.db`. The `Folder` domain type
+gains `parentId?: ID` for nesting; because `folders` stores `raw_json`, this
+is a type + UI change with **no schema migration**. `Note.folderId?` already
+carries single-parent membership (a note is in exactly one folder, mirroring
+an OS). Deleting a folder **reparents** its child notes and subfolders to the
+deleted folder's parent (`undefined` = root); nothing inside is deleted.
+Cycle prevention: a folder may not be moved into its own descendant.
+
+**[V] Reparent is new behavior, not a config flip (F3).** Today
+`delete_folder` (`artifacts.py:880`) is a bare row delete that *orphans* child
+notes (dangling `folderId`); this is invisible only because no UI filters by
+folder yet. Reparent must be implemented, and folders carry no If-Match: the
+client orchestration is several unconditional PUTs with no transaction, so it
+MUST re-validate the tree afterward (no cycle, no dangling parent) rather than
+assume the writes landed atomically. An atomic server-side `reparent+delete`
+route is the more robust alternative and is called out in P11-2.
+
+**Alternatives rejected.** *Path in the CKO manifest* — rejected: couples
+reorg to staleness/regeneration, as above. *Denormalize folder membership
+into `retrieval.db`* — rejected **for now**, not on principle: it is a
+derived-projection concern, rebuildable from the `artifacts.db`
+folder→`source_id` map, and it reintroduces a reorg→reindex cost. Deferred
+until a background/agent job scoped to a folder with no browser in the loop
+is a real need.
+
+**Consequence.** Folder reorganization stays a pure `artifacts.db` operation.
+The "New Folder" button and nesting become frontend work over an unchanged
+storage contract.
+
+---
+
+### ADR-21 — Chat scope is an advisory `source_id` set, not a hard boundary **[NEW, 2026-08-14]**
+
+**Status:** Accepted. Ratifies `FOLDERS-CHAT-SPEC-proposal.md` ADR-21 (as
+revised by that document's own simulation, finding F1).
+
+**Context.** **[V]** Today the model is *told* whether to pass a `source_id`,
+and the corpus prompt even invites it to narrow follow-up retrieval to a
+`source_id` it picks (`noteChat.ts` `groundedCorpusQuestion`). For a folder
+boundary that is a leak risk: the model can retrieve and ground on content
+outside the folder unless constrained.
+
+**Decision.** Scope is **advisory, not a hard boundary** in v1 — the same
+enforcement note chat already has. The UI resolves the selected scope to a
+`source_id` set and hands it to retrieval; the model is instructed to use it
+and `/retrieve` filters `source_id IN (...)` on what it receives, but nothing
+*prevents* the model from retrieving unscoped, because the `source_id`s
+travel through the model-authored `retrieve.sh` command string. This is
+stated as a non-guarantee in the UI, not sold as isolation. A true ceiling
+(goclaw injecting per-session scope into `cmd.Env`, or a dedicated
+scoped-retrieve tool) is deferred to P11-7 — a vendored-fork change, not part
+of shipping folders. **Empty-set guard:** an empty resolved set MUST route to
+the "nothing searchable here" path and MUST NOT fall through to an unscoped
+(corpus-wide) call.
+
+All five requested scopes collapse into one mechanism — **a `source_id` set
+applied as a retrieval filter**:
+
+| Scope | Set passed |
+|---|---|
+| One note | `[source_id]` (set of 1) |
+| A few selected notes | arbitrary set |
+| A folder / subfolder | the subtree resolved to its `source_id`s |
+| Whole library | unset (unchanged corpus behavior) |
+
+`POST /retrieve` accepts `source_ids: string[]` (additive; scalar `source_id`
+retained for back-compat, treated as a set of 1). The filter becomes
+`source_id IN (...)` at the three existing points (`server.py:2568`,
+post-fusion guard `:2585`, facts `:2660`). The visual-frame slot reservation
+(`server.py:2595-2611`) and the candidate-pool widening (`LIMIT 200`/`vec_k
+200` vs `20`) both currently trigger only for a single `sid`; both must
+generalize to "scoped" (set of ≥1) rather than "single sid", with pool size
+scaling on set size.
+
+**Two channels any enforcement must also cover, found in simulation:** (1)
+goclaw memory injection (`memory.enabled: true`) bypasses `retrieve.sh`
+entirely and is un-scoped — must be set `false` (or the memory dir asserted
+empty) regardless of scope mechanism; (2) scope applies to **three**
+`source_id`-scoped scripts (`retrieve.sh`, `digest.sh`, `reinspect.sh`), not
+just `retrieve.sh` — an enforcement or instruction limited to one script
+leaves the other two as open holes.
+
+**Ephemerality.** **[V]** `chat_turns.note_id` is NOT NULL and note chat
+persists; corpus chat is ephemeral because no note owns it. Folder/multi-note
+chat has the same orphan property and is **ephemeral** — no schema change.
+
+**Degrade contract preserved.** I-NC11's "stated outage, never a guessed
+summary" holds per scope: a scope whose set retrieves nothing yields the
+existing "couldn't ground this" message, not a hallucination.
+
+**Alternatives rejected.** *Let the model infer folder scope from NL* —
+rejected: unenforced, leaks across the boundary. *A new folder-aware
+retrieval index* — rejected: unnecessary; the client already holds the
+folder tree and can resolve the set.
+
+---
+
+### ADR-22 — Plain notes stay plain; searchability is an explicit user action **[NEW, 2026-08-14, deferrable]**
+
+**Status:** Accepted. Ratifies `FOLDERS-CHAT-SPEC-proposal.md` ADR-22. The
+state-in-UI half (P11-5) ships with the chat scope work; the ingest half
+(P11-6) is separable and may land later.
+
+**Context.** **[V]** Blank/text notes and ADR-8 non-CKO uploads have no
+`source_id`, so they are absent from `retrieval.db` and physically
+unsearchable by chat. **[V]** `sourceId` presence is a load-bearing
+distinction: present = CKO-backed, grounded live, can go stale; absent =
+plain, the user's own, never stale. Auto-ingesting on drag-into-a-folder
+would erase that distinction for every jotted note.
+
+**Decision.** Folder chat searches only the CKO-backed notes in scope and
+**states the count** ("searching N of M — the rest aren't ingested"), reusing
+the existing honesty contract rather than hiding the gap. A separate,
+explicit, user-triggered **"Make this note searchable"** action ingests one
+plain note's text into the CKO as its own source (giving it a `source_id`,
+chunks, embeddings, projection). This keeps ingestion a choice, never a side
+effect of organizing. Giving a note a `source_id` flips it to *CKO-backed*
+per `types.ts`, which is a real behavior change (staleness/regeneration
+eligibility); P11-6 must settle, via its own ADR, whether that conversion
+happens directly or via a read-only "phantom source" projected into
+`retrieval.db` that leaves the note itself plain (recommended).
+
+**Alternatives rejected.** *Auto-ingest on add to a chattable folder* —
+rejected: surprising, and drags every note into the staleness/regeneration
+machinery. *Ignore silently* — rejected: users see a note they can't get
+answers from and have no explanation.
+
+---
+
 ## 5.2 Rollback contract **[NEW v3.0 — I-NC47]**
 
 The requirement is that **today's system keeps working while tomorrow's fails.**
@@ -1630,6 +1773,7 @@ possible, and the deterministic path lands first.**
 | **P8** | **Intent resolution** | NL → *proposal* → confirmation, scoped to the P5 capability registry (ADR-11, ADR-18); the six core video-agent commands remain direct `bash` invocations routed by `IDENTITY.md`, unchanged **[AMENDED — ADR-18.]** | routing accuracy ≥ the router's recorded baseline on the eval set |
 | **P9** | **Second source type — PDF** | Phase F locator generalization; server-side extraction (new code); file-upload entry point. **Triggers `CKO-SPEC.md` Phase F** | AC-12; n=1 fixture (§6.10) |
 | **P10** | **Coding agents** | Capability gap → spec → generated manifest → `proposed` → promotion | ADR-10; I-NC31 |
+| **P11** | **Folders, subfolders, scoped chat** | Folder nesting + reparent-on-delete in `artifacts.db` (CKO stays folder-agnostic); `/retrieve` accepts a `source_id` set; advisory folder-scoped chat; "N of M searchable" indicator; explicit note-ingest (deferrable); hard scope boundary (optional fast-follow) | ADR-20, ADR-21, ADR-22 |
 
 **Why P1 precedes deterministic notes.** The plan's deterministic-first ordering
 is right and is preserved — P1+P3 together are that block. P1 exists as its own

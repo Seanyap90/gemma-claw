@@ -56,7 +56,16 @@
   },
 
   // BM25 keyword search over ~/.goclaw/memory/entries/*.md, injected per turn.
+  // P11-4 (ADR-21, §0.6 ch.1): turned OFF. This injection runs entirely
+  // outside retrieve.sh/digest.sh/reinspect.sh and is un-scoped -- with it
+  // on, any content in the memory dir (e.g. from a legacy goclaw-chat URL
+  // paste via transcribe_and_store.sh) would appear in a scoped answer
+  // regardless of note/folder/corpus scope, defeating the scope entirely.
+  // The product frontend grounds on the CKO via media-worker's ingest
+  // pipeline, never transcribe_and_store.sh, so this dir is expected to be
+  // empty in this deployment anyway -- disabling the gate closes the
+  // channel by construction rather than by that emptiness holding.
   "memory": {
-    "enabled": true
+    "enabled": false
   }
 }

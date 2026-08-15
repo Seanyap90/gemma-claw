@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 Q="$1"; SID="${2:-}"
-BODY=$(jq -nc --arg q "$Q" --arg s "$SID" \
-  '{q:$q} + (if $s=="" then {} else {source_id:$s} end)')
+# P11-3 (ADR-21): the second arg may still be one source_id (unchanged,
+# byte-identical body to before this task) or a comma-separated set for a
+# folder/multi-note scope, e.g. "id1,id2,id3" -> {"source_ids":["id1","id2","id3"]}.
+# The exact grounding-instruction format the model is told to produce is
+# P11-4's decision, coupled to the enforcement option chosen there -- this
+# script only needs to be able to carry a set once one arrives.
+if [[ "$SID" == *,* ]]; then
+  BODY=$(jq -nc --arg q "$Q" --arg s "$SID" \
+    '{q:$q, source_ids: ($s | split(","))}')
+else
+  BODY=$(jq -nc --arg q "$Q" --arg s "$SID" \
+    '{q:$q} + (if $s=="" then {} else {source_id:$s} end)')
+fi
 RESP=$(curl -sS --max-time 20 -X POST http://media-worker:9000/retrieve \
   -H 'Content-Type: application/json' -H "X-API-Key: ${MEDIA_WORKER_API_KEY:-}" \
   --data "$BODY") \

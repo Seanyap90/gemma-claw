@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatSendParams } from "./goclawClient";
-import { askAboutCorpus, askAboutSource, CORPUS_SESSION_KEY, sessionKeyForNote } from "./noteChat";
+import {
+  askAboutCorpus,
+  askAboutScope,
+  askAboutSource,
+  CORPUS_SESSION_KEY,
+  sessionKeyForNote,
+  sessionKeyForScope,
+} from "./noteChat";
 
 /* A fake with just enough of GoclawClient's surface for chatSend, letting a
    test script the exact event sequence a real run would produce without a
@@ -174,5 +181,79 @@ describe("askAboutCorpus", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await askAboutCorpus(client as any, "second question");
     expect(client.lastParams?.sessionKey).toBe(first);
+  });
+});
+
+describe("sessionKeyForScope", () => {
+  it("is stable regardless of input order (P11-4)", () => {
+    expect(sessionKeyForScope(["b", "a"])).toBe(sessionKeyForScope(["a", "b"]));
+  });
+
+  it("differs for different sets", () => {
+    expect(sessionKeyForScope(["a"])).not.toBe(sessionKeyForScope(["a", "b"]));
+  });
+});
+
+describe("askAboutScope", () => {
+  it("short-circuits to 'nothing searchable' on an empty set without calling the model (F1-corollary)", async () => {
+    const client = new FakeClient();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutScope(client as any, [], "anything");
+
+    expect(client.lastParams).toBeNull();
+    expect(result.degraded).toBe(false);
+    expect(result.text.toLowerCase()).toContain("nothing searchable");
+  });
+
+  it("grounds the question with every source_id in the set and instructs all three scripts", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "Across the folder..." }, { type: "done" }]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutScope(client as any, ["src-a", "src-b"], "What did I learn?");
+
+    expect(client.lastParams?.text).toContain("src-a");
+    expect(client.lastParams?.text).toContain("src-b");
+    expect(client.lastParams?.text).toContain("retrieve.sh");
+    expect(client.lastParams?.text).toContain("digest.sh");
+    expect(client.lastParams?.text).toContain("reinspect.sh");
+    expect(client.lastParams?.text).toContain("What did I learn?");
+  });
+
+  it("uses a session key derived from the set, order-independent", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "a" }, { type: "done" }]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutScope(client as any, ["src-b", "src-a"], "q");
+    expect(client.lastParams?.sessionKey).toBe(sessionKeyForScope(["src-a", "src-b"]));
+  });
+
+  it("shares the same degrade detection as askAboutSource/askAboutCorpus (I-NC11)", async () => {
+    const client = new FakeClient();
+    client.script([
+      { type: "tool_result", tool: "bash", id: "t1", input: { command: "retrieve.sh" }, output: "", error: "connection refused" },
+      { type: "text_delta", text: "I think probably..." },
+      { type: "done" },
+    ]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutScope(client as any, ["src-a"], "hi");
+    expect(result.degraded).toBe(true);
+    expect(result.text).toContain("connection refused");
+    expect(result.text).not.toContain("I think probably");
+  });
+
+  it("is not degraded when a reinspect.sh call succeeds (all three scripts count toward grounding)", async () => {
+    const client = new FakeClient();
+    client.script([
+      { type: "tool_result", tool: "bash", id: "t1", input: { command: "reinspect.sh src-a 01:23 what is shown" }, output: "a frame description" },
+      { type: "text_delta", text: "Grounded via reinspect." },
+      { type: "done" },
+    ]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutScope(client as any, ["src-a"], "hi");
+    expect(result).toEqual({ text: "Grounded via reinspect.", degraded: false });
   });
 });

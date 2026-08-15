@@ -10,11 +10,14 @@
    memory for the tab's lifetime and is gone on reload -- stated in the UI,
    not silently different from note chat. */
 
-import { useEffect, useRef, useState } from "react";
-import { Library, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, Folder as FolderIcon, Library, Loader2 } from "lucide-react";
+import { useApp } from "../lib/app";
 import { GoclawClient } from "../lib/chat/goclawClient";
-import { askAboutCorpus, type CapabilityProposal } from "../lib/chat/noteChat";
+import { askAboutCorpus, askAboutScope, type CapabilityProposal } from "../lib/chat/noteChat";
+import { resolveFolderScope } from "../lib/chat/scope";
 import { uuid, now } from "../lib/ids";
+import type { Folder, Note } from "../lib/types";
 import { Bubble, ChatInput, CapabilityProposalCard, type Attachment } from "../components/chat/ChatWidgets";
 
 interface LocalTurn {
@@ -28,12 +31,42 @@ interface LocalTurn {
 }
 
 export default function LibraryChat() {
+  const { repo, version } = useApp();
   const [turns, setTurns] = useState<LocalTurn[]>([]);
   const [streaming, setStreaming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  /* P11-4: null = whole library (today's unchanged behavior). A folder
+     scope resolves its whole subtree to a source_id set at send time --
+     re-resolved per message rather than cached, so a note moved into or out
+     of the folder mid-conversation is reflected on the next turn. */
+  const [scopeFolderId, setScopeFolderId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const goclawRef = useRef<GoclawClient | null>(null);
+
+  useEffect(() => {
+    if (!repo) return;
+    let alive = true;
+    repo.listFolders().then((fs) => {
+      if (alive) setFolders(fs);
+    });
+    repo.listNotes().then((ns) => {
+      if (alive) setNotes(ns);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [repo, version]);
+
+  /* P11-5 (ADR-22): "N of M searchable" -- recomputed from the same
+     folders/notes state the picker already loads, so the count in the
+     header always matches what a send would actually resolve to. */
+  const scopeCount = useMemo(
+    () => (scopeFolderId ? resolveFolderScope(folders, notes, scopeFolderId) : null),
+    [folders, notes, scopeFolderId],
+  );
 
   async function getGoclawClient(): Promise<GoclawClient> {
     if (!goclawRef.current) {
@@ -50,7 +83,7 @@ export default function LibraryChat() {
   }, [turns, streaming]);
 
   async function send(question: string, attachments: Attachment[] = []) {
-    if (!question.trim() || busy) return;
+    if (!question.trim() || busy || !repo) return;
     setErr(null);
     const displayContent = attachments.length
       ? `${question.trim()}\n\n${attachments.map((a) => `📎 ${a.name}`).join("  ")}`
@@ -70,7 +103,13 @@ export default function LibraryChat() {
       // degraded run (I-NC11) discards whatever prose the model produced,
       // so showing it live first would violate "never" even briefly.
       const client = await getGoclawClient();
-      const result = await askAboutCorpus(client, modelQuestion);
+      const result = scopeFolderId
+        ? await askAboutScope(
+            client,
+            resolveFolderScope(folders, await repo.listNotes(), scopeFolderId).sourceIds,
+            modelQuestion,
+          )
+        : await askAboutCorpus(client, modelQuestion);
       const asst: LocalTurn = {
         id: uuid(),
         role: "assistant",
@@ -104,29 +143,57 @@ export default function LibraryChat() {
     }
   }
 
+  /* Switching scope starts a fresh conversation -- each scope has its own
+     goclaw session key (sessionKeyForScope / CORPUS_SESSION_KEY), so
+     continuing to show the old turns against a different backend session
+     would misrepresent what the model can actually see. */
+  function selectScope(folderId: string | null) {
+    if (folderId === scopeFolderId) return;
+    setScopeFolderId(folderId);
+    setTurns([]);
+    setStreaming(null);
+    setErr(null);
+  }
+
+  const scopeFolder = scopeFolderId ? folders.find((f) => f.id === scopeFolderId) : null;
   const hasConversation = turns.length > 0 || streaming !== null;
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex shrink-0 items-center gap-3 border-b border-edge px-4 py-3 lg:px-8 lg:py-4">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-edge px-4 py-3 lg:px-8 lg:py-4">
         <Library className="size-5 shrink-0 text-accent" />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h1 className="truncate font-display text-lg font-bold">Library Chat</h1>
           <p className="truncate text-xs text-ink-faint">
-            Ask across everything in your knowledge base. This conversation isn't saved.
+            {scopeFolder
+              ? `Scoped to "${scopeFolder.name}" and its subfolders (searching ${scopeCount?.sourceIds.length ?? 0} of ${scopeCount?.totalNotes ?? 0} notes). This conversation isn't saved.`
+              : "Ask across everything in your knowledge base. This conversation isn't saved."}
           </p>
         </div>
+        {folders.length > 0 && (
+          <ScopePicker folders={folders} selected={scopeFolderId} onSelect={selectScope} />
+        )}
       </div>
 
       {!hasConversation ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-6 px-4 lg:px-8">
           <div className="text-center">
             <h2 className="font-display text-3xl font-bold sm:text-4xl lg:text-5xl">
-              Ask your whole library
+              {scopeFolder ? `Ask "${scopeFolder.name}"` : "Ask your whole library"}
             </h2>
             <p className="mt-3 text-base text-ink-dim lg:text-lg">
-              Not scoped to one note — I'll search across every source you've ingested.
+              {scopeFolder
+                ? "Scoped to this folder and its subfolders. This is advisory scope, not a hard boundary."
+                : "Not scoped to one note — I'll search across every source you've ingested."}
             </p>
+            {scopeFolder && scopeCount && (
+              <p className="mt-1 text-sm text-ink-faint">
+                Searching {scopeCount.sourceIds.length} of {scopeCount.totalNotes} notes
+                {scopeCount.sourceIds.length < scopeCount.totalNotes
+                  ? " — the rest aren't ingested, so I can't see them."
+                  : ""}
+              </p>
+            )}
           </div>
           <div className="w-full max-w-2xl">
             <ChatInput onSend={send} busy={busy} placeholder="Ask something about your knowledge base..." />
@@ -161,6 +228,61 @@ export default function LibraryChat() {
           <div className="mx-auto w-full max-w-2xl px-4 pb-4 lg:px-8 lg:pb-6">
             {err && <p className="mb-2 text-xs font-semibold text-danger-ink">{err}</p>}
             <ChatInput onSend={send} busy={busy} placeholder="Ask a follow-up..." />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ScopePicker({
+  folders,
+  selected,
+  onSelect,
+}: {
+  folders: Folder[];
+  selected: string | null;
+  onSelect: (folderId: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const active = selected ? folders.find((f) => f.id === selected) : null;
+  return (
+    <div className="relative">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="flex items-center gap-2 rounded-xl border border-edge bg-card px-3 py-2 text-sm font-semibold whitespace-nowrap shadow-soft hover:bg-card-hover"
+      >
+        {active ? <FolderIcon className="size-4 shrink-0" /> : <Library className="size-4 shrink-0" />}
+        {active ? active.name : "Whole Library"}
+        <ChevronDown className="size-3.5 shrink-0 text-ink-faint" />
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+          <div className="absolute right-0 z-20 mt-1 max-h-72 w-56 overflow-y-auto rounded-xl border border-edge bg-card p-1 shadow-modal">
+            <button
+              onClick={() => {
+                onSelect(null);
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-card-hover"
+            >
+              <Library className="size-4 shrink-0 text-ink-faint" />
+              Whole Library
+            </button>
+            {folders.map((f) => (
+              <button
+                key={f.id}
+                onClick={() => {
+                  onSelect(f.id);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-card-hover"
+              >
+                <FolderIcon className="size-4 shrink-0 text-ink-faint" />
+                <span className="truncate">{f.name}</span>
+              </button>
+            ))}
           </div>
         </>
       )}
