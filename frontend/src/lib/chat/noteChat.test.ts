@@ -192,6 +192,14 @@ describe("sessionKeyForScope", () => {
   it("differs for different sets", () => {
     expect(sessionKeyForScope(["a"])).not.toBe(sessionKeyForScope(["a", "b"]));
   });
+
+  it("stays well under a filesystem filename limit for a large folder (observed live: 'file name too long')", () => {
+    const manySourceIds = Array.from({ length: 200 }, (_, i) => `youtube_video_${i}_${"x".repeat(11)}`);
+    const key = sessionKeyForScope(manySourceIds);
+    // goclaw's session store uses this key verbatim as `${key}.jsonl` on disk
+    // (session/store.go) -- 255 bytes is the common Linux filename limit.
+    expect(key.length + ".jsonl".length).toBeLessThan(255);
+  });
 });
 
 describe("askAboutScope", () => {

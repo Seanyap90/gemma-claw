@@ -22,6 +22,7 @@
    test only requires note-scoped turns to persist. */
 
 import type { ChatEvent, GoclawClient } from "./goclawClient";
+import { sha256Hex } from "../generation/sha256";
 
 /* P11-4 (ADR-21, §0.6 ch.2): all three source_id-scoped scripts, not just
    retrieve.sh -- digest.sh/reinspect.sh are equally capable of reading
@@ -196,9 +197,18 @@ export function askAboutCorpus(
 /** P11-4: a stable session key for an arbitrary source_id set (a folder's
  *  resolved subtree, or a future multi-select). Sorted so the same set in
  *  any order reuses the same session. Like corpus chat, scope chat is
- *  ephemeral -- chat_turns.note_id is NOT NULL and no note owns a scope. */
+ *  ephemeral -- chat_turns.note_id is NOT NULL and no note owns a scope.
+ *
+ *  Hashed, not the raw joined ids: goclaw's session store uses this key
+ *  verbatim as a filename (`sessionPath`, goclaw's session/store.go), and a
+ *  folder with enough sources produces a joined string past Linux's 255-byte
+ *  filename limit -- observed live as "open session file: ... file name too
+ *  long" on a real admin-vids folder. sha256Hex is already used elsewhere in
+ *  this codebase for stable, non-cryptographic keys (see its own doc
+ *  comment); truncated to 32 hex chars, which is both far below any
+ *  filename limit and collision-resistant enough for this purpose. */
 export function sessionKeyForScope(sourceIds: string[]): string {
-  return `scope-${[...sourceIds].sort().join(",")}`;
+  return `scope-${sha256Hex([...sourceIds].sort().join(",")).slice(0, 32)}`;
 }
 
 /** Sends one scope-limited question (a folder or an arbitrary set of
