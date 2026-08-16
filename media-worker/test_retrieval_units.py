@@ -273,6 +273,30 @@ class RenderEntryTests(unittest.TestCase):
         # Empty title is still JSON-encoded, not omitted, in the frontmatter.
         self.assertIn('title: ""\n', out)
 
+    def test_source_type_defaults_to_youtube_video(self):
+        """DE2E-E1 / ADR-26: source_type became an explicit parameter (was a
+        bare literal) -- omitting it must still reproduce today's output
+        byte-for-byte, since this is a pure refactor for write_cko_entries()'s
+        one real call site, not a behavior change."""
+        out = server._render_entry(
+            vid="abc123", wtype="video_transcript", kind="transcript", idx=1,
+            title="My Title", channel="My Channel", url="https://example.com",
+            upload_date="20260101", ingested="2026-08-04", source="captions",
+            tags_json="[]", summary="", body="x")
+        self.assertIn("source_type: youtube_video\n", out)
+
+    def test_source_type_is_explicit_not_hardcoded(self):
+        """DE2E-E1 / ADR-26 (F-39): the frontmatter must reflect whatever
+        source_type is passed in, not a literal independent of the caller --
+        proves _render_entry no longer has its own copy-pasted default."""
+        out = server._render_entry(
+            vid="abc123", wtype="video_transcript", kind="transcript", idx=1,
+            title="My Title", channel="My Channel", url="https://example.com",
+            upload_date="20260101", ingested="2026-08-04", source="captions",
+            tags_json="[]", summary="", body="x", source_type="course_recording")
+        self.assertIn("source_type: course_recording\n", out)
+        self.assertNotIn("source_type: youtube_video\n", out)
+
 
 class JobStorageTests(unittest.TestCase):
     """P1-2: job record persistence (_new_job/_update_job/_stage_*/_read_job)

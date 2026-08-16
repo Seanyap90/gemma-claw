@@ -457,10 +457,25 @@ def index_source(sid, db):
             frame_abs = os.path.join(MEMORY_ROOT, frame_relative)
             if os.path.exists(frame_abs):
                 frame_path = frame_relative
+        # DE2E-E1 / ADR-26: CKO_LOCATOR off keeps the historical silent
+        # default (F-39); on, a missing declaration is a real indexing
+        # failure (CKO-SPEC.md §5 "an indexing failure must be surfaced to
+        # the user rather than swallowed") -- raising here aborts this
+        # index_source call so /index and /reindex_all's existing
+        # uncaught-exception handling (500 / job "failed" state) surfaces it,
+        # rather than writing an unqueryable-but-silently-mislabeled chunk.
+        if CKO_LOCATOR:
+            entry_source_type = fm.get("source_type")
+            if not entry_source_type:
+                raise RuntimeError(
+                    f"{path}: missing source_type in frontmatter "
+                    f"(CKO_LOCATOR=1 requires an explicit declaration)")
+        else:
+            entry_source_type = fm.get("source_type", "youtube_video")
         cur = db.execute(
             "INSERT INTO chunks(source_id,source_type,chunk_index,timestamp,"
             "content_type,text,md_path,frame_path) VALUES (?,?,?,?,?,?,?,?)",
-            (sid, fm.get("source_type", "youtube_video"), chunk_index,
+            (sid, entry_source_type, chunk_index,
              first_timestamp(body), content_type, body, path, frame_path))
         db.execute("INSERT INTO chunks_vec(rowid,embedding) VALUES (?,?)",
                    (cur.lastrowid, serialize_vec(model.encode(body).tolist())))
@@ -774,6 +789,13 @@ CKO_WRITER = os.environ.get("CKO_WRITER", "goclaw")
 if CKO_WRITER not in ("goclaw", "media-worker"):
     raise RuntimeError(
         f"CKO_WRITER must be 'goclaw' or 'media-worker', got {CKO_WRITER!r}")
+
+# DE2E-E1 / ADR-26 / NITRO-CKO-SPEC.md §5.2: source-type-neutral `locator` in
+# /retrieve and /digest, `md_path` out of /retrieve, and the three
+# source_type hardcodes replaced with an explicit index-time rejection. Off
+# (default) = today's timestamp-only/md_path-present/silent-default behavior,
+# byte-unchanged; one env var to revert per the rollback contract.
+CKO_LOCATOR = os.environ.get("CKO_LOCATOR", "0") not in ("0", "", None)
 
 # CKO C2 / I-CKO6: structured fields must be emitted by Qwen3-VL directly, in
 # a call separate from _describe_frame's prose caption -- never post-processed
@@ -2006,14 +2028,23 @@ def source_etag(sid: str, db) -> str:
 
 
 def _render_entry(vid, wtype, kind, idx, title, channel, url, upload_date,
-                   ingested, source, tags_json, summary, body) -> str:
+                   ingested, source, tags_json, summary, body,
+                   source_type="youtube_video") -> str:
     """P1-1 port of write_chunk()'s frontmatter+body emission, byte-for-byte:
-    13 keys, this order, line-based (not YAML), single-line scalars."""
+    13 keys, this order, line-based (not YAML), single-line scalars.
+
+    DE2E-E1 / ADR-26: source_type is now an explicit parameter rather than a
+    literal copy-pasted independently of write_cko_entries()'s manifest
+    (F-39) -- pure refactor, output is byte-identical since this function
+    has exactly one caller and one real value today. Defaulted (rather than
+    required) so write_cko_entries() can pass it explicitly (I-NC38) while
+    existing unit tests that predate this parameter (test_retrieval_units.py
+    RenderEntryTests, do-not-modify) keep calling it without one."""
     heading_title = title if title else vid
     return (
         "---\n"
         f"type: {wtype}\n"
-        "source_type: youtube_video\n"
+        f"source_type: {source_type}\n"
         f"source_id: {vid}\n"
         f"video_id: {vid}\n"
         f"chunk: {idx}\n"
@@ -2059,6 +2090,11 @@ def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
     channel = meta.get("channel") or ""
     url = meta.get("url") or ""
     upload_date = meta.get("upload_date") or ""
+    # DE2E-E1 / ADR-26: computed once, threaded through, rather than two
+    # independent literals (F-39) -- this function's own docstring already
+    # states it is the sole writer for video ingestion today, so this is the
+    # only real value in play; not gated by CKO_LOCATOR, output unchanged.
+    source_type = "youtube_video"
     summary = gen.get("summary") or ""
     tags = gen.get("tags") or []
     tags_json = _json_scalar(tags)
@@ -2074,7 +2110,7 @@ def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
         name = f"{vid}{infix}-{seq:03d}.md"
         content = _render_entry(vid, wtype, kind, seq, title, channel, url,
                                  upload_date, ingested, source, tags_json,
-                                 summary, body)
+                                 summary, body, source_type)
         with open(os.path.join(stage_dir, name), "w", encoding="utf-8") as fh:
             fh.write(content)
         new_set.add(name)
@@ -2125,7 +2161,7 @@ def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
 
     manifest = {
         "source_id": vid,
-        "source_type": "youtube_video",
+        "source_type": source_type,
         "title": title,
         "ingest_timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "transcript_source": source,
@@ -2447,13 +2483,19 @@ def index_endpoint():
         return jsonify(error="indexing already in progress"), 423
     try:
         db = get_db()
+        # DE2E-E1 finding: index_source can now raise something other than
+        # sqlite3.OperationalError (e.g. CKO_LOCATOR=1's missing-source_type
+        # RuntimeError) -- db.close() must run on every path, not just the
+        # one this used to special-case, or the connection leaks and holds
+        # the WAL lock, 503-ing every subsequent /index or /reindex_all call
+        # until the container restarts.
         try:
             n = index_source(sid, db)
             db.commit()
         except sqlite3.OperationalError as exc:
-            db.close()
             return jsonify(error=str(exc)), 503
-        db.close()
+        finally:
+            db.close()
         return jsonify(indexed=n)
     finally:
         _indexing_lock.release()
@@ -2464,13 +2506,15 @@ def reindex_all_endpoint():
         return jsonify(error="indexing already in progress"), 423
     try:
         db = get_db()
-        sids = sorted({s for p in glob.glob(f"{ENTRIES}/*.md") if (s := source_id_of(p))})
-        total = sum(index_source(s, db) for s in sids)
-        db.commit(); db.close()
+        try:
+            sids = sorted({s for p in glob.glob(f"{ENTRIES}/*.md") if (s := source_id_of(p))})
+            total = sum(index_source(s, db) for s in sids)
+            db.commit()
+        finally:
+            db.close()
         return jsonify(sources=len(sids), chunks=total)
     finally:
         _indexing_lock.release()
-    return jsonify(sources=len(sids), chunks=total)
 
 
 def _corrections_summary(sid):
@@ -2612,9 +2656,21 @@ def retrieve_endpoint():
         # key facts_fts already uses, AND (P1-5, I-NC26) stays on the
         # response as the stable chunk key clients need for provenance,
         # block merge keys and write-back -- the sole addition AC-7 covers.
-        ranked.append({"source_id": row[0], "timestamp": row[1],
-                       "content_type": row[2], "text": row[3], "md_path": row[4],
-                       "frame_path": row[5], "chunk_index": row[6]})
+        # DE2E-E1 / ADR-26 (CKO_LOCATOR): md_path (row[4]) still fetched --
+        # nothing else downstream in this function reads the row value, only
+        # the response dict -- but it's added to the dict only when the flag
+        # is off; when on, `locator` (source-type-neutral, CKO-SPEC.md §4.4 --
+        # today's only source type's locator form is byte-identical to
+        # `timestamp`) replaces it instead. Off path is byte-identical to
+        # today.
+        result = {"source_id": row[0], "timestamp": row[1],
+                  "content_type": row[2], "text": row[3],
+                  "frame_path": row[5], "chunk_index": row[6]}
+        if CKO_LOCATOR:
+            result["locator"] = row[1]
+        else:
+            result["md_path"] = row[4]
+        ranked.append(result)
 
     if sids:
         # Scoped query (one or more sources — "tell me about THIS video" or
@@ -2948,6 +3004,13 @@ def digest_endpoint():
     for r in rows:
         chunk = {"timestamp": r[0], "content_type": r[1], "text": r[2],
                  "frame_path": r[3], "chunk_index": r[4]}
+        # DE2E-E1 / ADR-26 (CKO_LOCATOR): additive `locator` field, same
+        # value as `timestamp` (CKO-SPEC.md §4.4 -- today's only source
+        # type's locator form is identical to timestamp). No md_path here to
+        # remove: it was never part of /digest's chunk shape. Off path is
+        # byte-identical to today.
+        if CKO_LOCATOR:
+            chunk["locator"] = r[0]
         if by_key:
             new_text, applied = _apply_corrections(r[1], r[4], chunk["text"], by_key)
             if applied:
