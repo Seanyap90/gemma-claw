@@ -1284,6 +1284,108 @@ answers from and have no explanation.
 
 ---
 
+### ADR-25 — Playwright is the Layer C harness, and UI test hooks are additive **[NEW, 2026-08-16]**
+
+**Status:** Accepted. Ratifies `DE2E-SPEC.md` §5.6 ADR-25, proposed
+2026-08-16 alongside the DE2E characterization program (`DE2E-SPEC.md`,
+`DE2E-BACKLOG.md`). Unblocks `DE2E-BACKLOG.md` DE2E-D1/D2.
+
+**Context.** DE2E is observation-only everywhere else (I-DE1: the
+implementing agent changes no product behavior). Layer C — browser journeys
+for rows 1, 3, 7, 13 and the N-of-M folder-scope indicator — is the one
+exception, because Playwright needs stable selectors and today's frontend
+components carry none: selecting on rendered copy or DOM structure would
+either break on `frontend/STORAGE-IDENTIFIERS.md`-adjacent copy changes or
+require characterizing implementation detail the SPEC doesn't otherwise care
+about. `DECOUPLING-IMPLEMENTATION.md` §6 and Backlog Rule 1 both require an
+ADR before any product-code edit, however small.
+
+**Decision.** Playwright (`KO/playwright.config.ts`, `KO/e2e/**`) is the
+Layer C harness. It is authorized to add `data-testid` attributes — and
+**only** `data-testid` attributes — to eight named components:
+`CreateNoteModal`, `JobProgress`, `NoteView`, `FlashcardsView`,
+`LibraryChat` + `ScopePicker`, `StaleQueue`, `Dashboard`, and `ChatWidgets`
+(`ChatInput`). These are additive markup only: no rendered string changes,
+no component logic changes, no change to any identifier in
+`frontend/STORAGE-IDENTIFIERS.md` (I-DE9). Every Playwright selector must
+resolve to a `data-testid` or an existing `aria-label` — never body copy —
+which is grep-checkable (AC-8 in `DE2E-SPEC.md`). `StaleQueue`'s native
+`window.confirm` is handled by the harness, not replaced with a custom
+dialog.
+
+**Amendment, 2026-08-16.** `Dashboard.tsx` and `ChatWidgets.tsx` added to
+the authorized list after DE2E-D2 groundwork found two of the ADR's own
+target journeys unreachable under the original six-file list: row 1's
+note-creation flow is driven by `Dashboard.tsx`'s source-picker buttons and
+its own `JobOverlay` (a separate component from `JobProgress`, which row 1
+never actually renders — `JobProgress` is only used by `FlashcardsView` and
+an unrelated setup modal), and the N-of-M scope indicator's journey cannot
+send a chat message without `ChatWidgets.tsx`'s `ChatInput`. Same
+constraints as the original six apply without exception.
+
+**Alternatives rejected.** *Selecting on rendered text or CSS classes* —
+rejected: couples the suite to copy and styling, which are expected to
+change independently of behavior, producing false-red failures that erode
+trust in the gate. *A separate test-only component tree or `data-*` shim
+layer* — rejected: more surface than six additive attributes, and it would
+itself need characterizing. *Skip Layer C entirely* — rejected: rows 1, 3, 7,
+13 and the N-of-M indicator are the only rows that exercise the actual user
+journey end-to-end; A-core/A-model/B stop at the API boundary.
+
+---
+
+### ADR-26 — The read contract gains a `locator`; `md_path` leaves it **[NEW, 2026-08-16]**
+
+**Status:** Accepted. Ratifies `DE2E-SPEC.md` §5.6 ADR-26. Gated on the
+condition that document already states — **the DE2E baseline being
+green** — which `DE2E-BACKLOG.md` DE2E-D3 now satisfies (commit `532a86f`,
+`media-worker/tests_e2e/BASELINE-2026-08-16.md`, both AC-9 results
+recorded). Unblocks `DE2E-BACKLOG.md` DE2E-E1; **ratifying this ADR
+authorizes that task to start, it does not itself implement anything.**
+
+**Context.** Invariant #2 requires a source-type-neutral way to locate a
+citation inside a source; `DE2E-SPEC.md` §2.2 found the read contract has
+none. `/retrieve` results carry `timestamp`, `chunk_index`, `frame_path` and
+`md_path`, but `locator` — the field ADR-16 already committed to when it
+generalized Phase F for a second source type — appears nowhere in the read
+seam; its only occurrence in `server.py` is inside `/correct`, as a
+video-timestamp disambiguator. Separately, `md_path` leaks a
+container-absolute filesystem path
+(`/home/goclaw/.goclaw/memory/entries/…`) into a contract capabilities
+consume. Both defects share one root cause (§2.2): the read contract was
+never updated to match what ADR-16 already decided the write side would
+produce. Three `source_type` hardcodes compound this on the write side —
+`server.py:463` (the `index_source` default), `:2016` (`_render_entry`
+frontmatter) and `:2128` (the manifest) — each silently substituting
+`youtube_video` rather than surfacing a missing declaration.
+
+**Decision.** `/retrieve` and `/digest` results gain a `locator` field,
+source-type-neutral per ADR-16's generalization, replacing `timestamp` as
+the citation anchor for all source types — not just video. This ships behind
+the existing `CKO_LOCATOR` flag (§5.2), defaulting to `0` (off, today's
+`timestamp`-only behavior unchanged) per the rollback contract's I-NC47
+requirement and Backlog Rule 4 (additive, flagged, one env var to revert).
+`md_path` is removed from the read contract under the same flag — a client
+that needs the entry file for a reason other than what `locator` already
+covers has no sanctioned path today, and none is added here. The three
+`source_type` hardcodes are replaced with an explicit rejection: an entry
+with no declared `source_type` fails at index time instead of silently
+defaulting to `youtube_video`. This is a write-time behavior change gated
+the same way (`CKO_LOCATOR`), not a silent default swap.
+
+**Alternatives rejected.** *Add `locator` without removing `md_path`* —
+rejected: leaves the filesystem-path leak in place for no reason once a
+proper anchor exists; `DE2E-SPEC.md` §2.2 treats them as one defect, not two.
+*Default `CKO_LOCATOR=1` immediately* — rejected: violates the rollback
+contract's own default-to-safe rule (§5.2) and DE2E-D3's baseline was only
+just established; a flag flip is cheap to do later once DE2E-E1's suite run
+confirms no existing assertion had to move (its own acceptance test, I-DE2).
+*Silently default `source_type` at index time forever* — rejected: this is
+exactly F-39, the defect ADR-16's own preconditions (I-NC37/38/39) already
+required closing before any second source type was written.
+
+---
+
 ## 5.2 Rollback contract **[NEW v3.0 — I-NC47]**
 
 The requirement is that **today's system keeps working while tomorrow's fails.**

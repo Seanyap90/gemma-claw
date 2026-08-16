@@ -144,7 +144,7 @@ export default function StaleQueue() {
       )}
 
       {summary && (
-        <div className="mt-4 rounded-xl border border-edge bg-card px-4 py-3 text-sm font-semibold text-ink-dim shadow-soft">
+        <div data-testid="stale-summary" className="mt-4 rounded-xl border border-edge bg-card px-4 py-3 text-sm font-semibold text-ink-dim shadow-soft">
           {summary}
         </div>
       )}
@@ -165,6 +165,7 @@ export default function StaleQueue() {
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-sm font-semibold text-ink-dim">
               <input
+                data-testid="stale-select-all"
                 type="checkbox"
                 checked={selected.size === items.length && items.length > 0}
                 onChange={toggleAll}
@@ -173,6 +174,7 @@ export default function StaleQueue() {
               Select all ({items.length})
             </label>
             <button
+              data-testid="stale-regenerate-selected"
               onClick={() => void handleRegenerate()}
               disabled={busy || !engine || selected.size === 0}
               className="ml-auto flex items-center gap-2 rounded-xl bg-accent px-4 py-2 font-display text-sm font-bold text-white transition hover:bg-accent-hover disabled:opacity-50"
@@ -181,6 +183,7 @@ export default function StaleQueue() {
               Regenerate selected ({selected.size})
             </button>
             <button
+              data-testid="stale-dismiss"
               onClick={handleDismiss}
               disabled={busy || selected.size === 0}
               className="flex items-center gap-2 rounded-xl border border-edge bg-card px-4 py-2 text-sm font-semibold text-ink-dim shadow-soft hover:bg-card-hover disabled:opacity-50"
@@ -199,6 +202,7 @@ export default function StaleQueue() {
                   className="flex items-center gap-3 rounded-card border border-edge bg-card p-3 shadow-soft sm:p-4"
                 >
                   <input
+                    data-testid={`stale-row-checkbox-${item.note.id}`}
                     type="checkbox"
                     checked={selected.has(item.note.id)}
                     onChange={() => toggle(item.note.id)}
@@ -206,6 +210,7 @@ export default function StaleQueue() {
                     className="size-4 shrink-0 rounded border-edge"
                   />
                   <button
+                    data-testid={`stale-row-title-${item.note.id}`}
                     onClick={() => navigate(`/notes/${item.note.id}/editor`)}
                     className="min-w-0 flex-1 truncate text-left font-display text-sm font-bold hover:underline"
                   >
@@ -222,19 +227,22 @@ export default function StaleQueue() {
                   </span>
                   {regenerationNeedsConfirmation(item.note.blocks) && (
                     <span
+                      data-testid={`stale-row-edited-${item.note.id}`}
                       title="Has content you've edited — preserved, never overwritten"
                       className="shrink-0"
                     >
                       <AlertCircle className="size-4 text-amber-600" />
                     </span>
                   )}
-                  {state === "running" && <Loader2 className="size-4 shrink-0 animate-spin text-accent" />}
-                  {state === "done" && (
-                    <span className="shrink-0 text-xs font-semibold text-emerald-600">Done</span>
-                  )}
-                  {state === "error" && (
-                    <span className="shrink-0 text-xs font-semibold text-danger-ink">Failed</span>
-                  )}
+                  <span data-testid={`stale-row-state-${item.note.id}`} className="shrink-0">
+                    {state === "running" && <Loader2 className="size-4 animate-spin text-accent" />}
+                    {state === "done" && (
+                      <span className="text-xs font-semibold text-emerald-600">Done</span>
+                    )}
+                    {state === "error" && (
+                      <span className="text-xs font-semibold text-danger-ink">Failed</span>
+                    )}
+                  </span>
                 </div>
               );
             })}

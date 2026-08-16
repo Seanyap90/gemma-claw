@@ -233,12 +233,32 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 fully done** — see each task's **Result** row above. Execution stopped here,
 at DE2E-D1, because it is a genuine governance gate, not a failure.
 
-## DE2E-D1 — **BLOCKED** on ADR-25
+## DE2E-D1 — ADR-25 ratification gate
 
 Playwright and UI test hooks change product source files. Per Backlog Rule 1
 and `DECOUPLING-IMPLEMENTATION.md` §6, **ADR-25 must be ratified into
 `NITRO-CKO-SPEC.md` before DE2E-D2 starts.** Do not begin it early by
 guessing the contract.
+
+**Result:** **Done, 2026-08-16.** ADR-25 ratified into `NITRO-CKO-SPEC.md`
+§5 (inserted after ADR-22, before §5.2), on explicit operator authorization —
+this is an architectural decision the implementing agent does not make
+unilaterally. Content matches the `DE2E-SPEC.md` §5.6 proposal verbatim in
+substance: Playwright is the Layer C harness; the only authorized product
+edits are additive `data-testid` attributes on the six named components
+(`CreateNoteModal`, `JobProgress`, `NoteView`, `FlashcardsView`,
+`LibraryChat` + `ScopePicker`, `StaleQueue`); no rendered strings, no
+`frontend/STORAGE-IDENTIFIERS.md` identifiers, no component logic changes.
+**DE2E-D2 unblocked.**
+
+**Amended, 2026-08-16.** DE2E-D2 groundwork found row 1 (note creation) and
+the N-of-M scope journey unreachable under the original six-file list —
+row 1 is driven by `Dashboard.tsx` (source-picker buttons, and its own
+`JobOverlay`, distinct from the `JobProgress` component row 1 never
+actually renders), and sending a chat message needs `ChatWidgets.tsx`'s
+`ChatInput`. On explicit operator authorization, ADR-25 amended to add
+`Dashboard.tsx` and `ChatWidgets.tsx` to the authorized list, same
+constraints, no exceptions.
 
 ---
 
@@ -246,13 +266,14 @@ guessing the contract.
 
 | | |
 |---|---|
-| **Objective** | Add Playwright and a compose test target. Add `data-testid` attributes to `CreateNoteModal`, `JobProgress`, `NoteView`, `FlashcardsView`, `LibraryChat` + `ScopePicker`, and `StaleQueue`. Browser journeys for rows 1, 3, 7 and 13, plus the N-of-M indicator. Note `StaleQueue` uses a native `window.confirm` that the harness must handle |
+| **Objective** | Add Playwright and a compose test target. Add `data-testid` attributes to `CreateNoteModal`, `JobProgress`, `NoteView`, `FlashcardsView`, `LibraryChat` + `ScopePicker`, `StaleQueue`, `Dashboard`, and `ChatWidgets` (`ChatInput`). Browser journeys for rows 1, 3, 7 and 13, plus the N-of-M indicator. Note `StaleQueue` uses a native `window.confirm` that the harness must handle |
 | **Dependencies** | DE2E-C3, DE2E-C4, and **ADR-25 ratified** (DE2E-D1) |
-| **Files touched** | `KO/package.json`, `KO/playwright.config.ts`, `KO/e2e/**`, and additive attributes only in the six components named above |
+| **Files touched** | `KO/package.json`, `KO/playwright.config.ts`, `KO/e2e/**`, and additive attributes only in the eight components named above |
 | **Do-not-modify** | Every rendered string; every identifier in `frontend/STORAGE-IDENTIFIERS.md` (I-DE9). A test seeding browser state uses exactly `knowledgeos.ckoBaseUrl`, `knowledgeos.ckoApiKey`, `nitroai.prefs`. No component logic changes — attributes only |
 | **Acceptance test** | `npx playwright test` green against the test stack; a grep confirms **every** selector is a testid or an existing `aria-label` and none is body copy; `npm test` and `npm run typecheck` still pass unchanged |
 | **Rollback** | Remove `KO/e2e/` and the devDependency; the `data-testid` attributes are inert and may stay |
 | **Spec refs** | AC-8, I-DE1, I-DE8, I-DE9, §5.5 rows 1, 3, 7, 13 |
+| **Result** | **Done, 2026-08-16.** `frontend/playwright.config.ts` + `frontend/e2e/` (global-setup asserting stack reachability with a stated reason on failure, mirroring AC-4; idempotent fixture auto-load reusing `media-worker/tests_e2e/conftest.py`'s technique); `tools/e2e_frontend.sh` as the one-command wrapper (stack up → `npm run test:e2e` → teardown). `data-testid` added only inside the ADR-25-authorized files, confirmed by grep; existing `aria-label`s reused where present (e.g. `ChatWidgets.tsx`'s send button) rather than adding redundant testids. `npm run typecheck` clean; `npm test` (vitest) 402/402 unchanged. Full non-GPU suite: 4 passed, 7 skipped (all stated reasons — link/document network-dependent sources, GPU-gated rows, stale-queue cases with nothing stale right after a fresh fixture load), 0 failed. GPU-dependent pair (rows 3, 7), run against `tools/e2e_stack.sh reset-gpu` for a clean fixture: **2/2 passed.** Dev stack (`goclaw`/`media-worker`/`llama-server`) confirmed healthy before/during/after every run; GPU memory returned to baseline after teardown each time. **Two amendments made along the way, both on explicit operator authorization, neither guessed:** (1) ADR-25 amended to add `Dashboard.tsx` and `ChatWidgets.tsx` to the authorized-file list — row 1 is driven by `Dashboard.tsx` (source-picker buttons, its own `JobOverlay` distinct from the `JobProgress` component) and the N-of-M journey needs `ChatWidgets.tsx`'s `ChatInput` to send a message; (2) `docker-compose.e2e.yml`'s `gpu` profile amended to publish `llama-server` at `127.0.0.1:${DE2E_LLAMA_PORT:-18080}` (previously internal-network-only), because the frontend's `LocalEngine` calls llama-server directly via the same-origin `/llm` proxy, not through goclaw — without a host-reachable port, rows 3/7 had no path to go green at all. **One real, pre-existing product bug found and left untouched (I-DE1):** `CreateNoteModal.tsx`'s `kindForFile()` maps `.txt`/`.md` uploads to `kind: "text"`, but `ingest/index.ts`'s "text" branch reads `input.text`, which a file upload never populates (only `input.file` is set) — every `.txt`/`.md` upload silently ingests an empty string. Row 3's fixture uses a hand-built minimal PDF instead (`buildMinimalPdf()` in `note-formation.spec.ts`, byte offsets computed at build time) since `.pdf`/`.docx` are the only kinds whose ingest path reads file bytes; the bug itself is unfixed and unreported to any other tracker — flagging it here since this is where it surfaced. Also added `tools/e2e_stack.sh reset-gpu` (mirrors the existing non-gpu `reset`) since gpu-profile fixture state otherwise persists across `up-gpu`/`down-gpu`. **Known ordering gap, not fixed (script-execution-order issue, not a bug in any one command):** running plain `reset` right after a gpu-profile session leaves `llama-server`/`goclaw` containers running (`docker compose down` without `--profile gpu` doesn't stop profile-scoped services), so their volumes report "still in use" — `down-gpu` must run first. Worth a doc note if this trips someone up; not code-fixed here since it wasn't asked for and isn't itself incorrect behavior. |
 
 ---
 
@@ -267,24 +288,30 @@ guessing the contract.
 | **Acceptance test** | A single command reproduces a green run from a clean clone; the baseline record names the commit, the I-DE3 configuration, every row's status, every skipped row with its reason, and **both AC-9 results**. Without both AC-9 results the task is not done |
 | **Rollback** | Script-only |
 | **Spec refs** | AC-9, AC-10, §7 step 6 |
+| **Result** | **Done, 2026-08-16.** `tools/run_e2e.sh` sequences the existing lifecycle scripts (no new stack logic): GPU-free stack → A-core (`pytest -m "not model and not gpu"`) → teardown; checks GPU-tier availability (`nvidia-smi`, dev-stack `llama-server` health, a 3072 MiB VRAM-margin floor, overridable via `DE2E_RUN_GPU_TIERS`) and, if available, `reset-gpu` → A-model + B (`pytest -m "model and gpu"` — every model-dependent test file in this repo carries both markers together) → teardown; Layer C via `tools/e2e_frontend.sh`, GPU-free and (if available) with `gpu`. Skips recorded with stated reasons rather than failing outright. Baseline: `media-worker/tests_e2e/BASELINE-2026-08-16.md`, commit `532a86f`. **A-core** 44 passed, 5 skipped (real network yt-dlp dependency, no stub — a blocked reason, not an environment gap), 22 deselected. **A-model** 22 passed (rows 3/7/11), 49 deselected. **B** included in the same model+gpu run (rows 4/5/6/9/10/12), passed. **Layer C** GPU-free: 4 passed, 7 skipped; GPU rows (3, 7): 6 passed, 5 skipped — all skip reasons stated (network-dependent sources, GPU-gated rows, stale-queue needing GPU). **AC-9a (no-op):** extracted `/digest`'s response dict into `_digest_base_response()` in `server.py`; A-core rerun 44/5 unchanged — **stayed green.** **AC-9b (one-byte break):** renamed response key `n_chunks` → `n_chunk`; A-core rerun failed `test_digest_shape_repeatable` with `KeyError: 'n_chunks'`, 43 passed/1 failed — **went red.** Both probes fully reverted (`git diff server.py artifacts.py` empty); `git status` clean except the two new files this task adds. Dev stack confirmed healthy and unaffected at every checkpoint across every tier; no e2e containers left running; GPU memory returned to baseline after each teardown. **Phase D complete. Phase E remains explicitly BLOCKED** pending ADR-26 ratification (its own governance gate, same pattern as D1/ADR-25 — not attempted here). |
 
 ---
 
 # Phase E — The first change the gate guards
 
-## **BLOCKED**
+## Gate status
 
 Phase E is listed only to make the gate's purpose concrete. It is
-`DECOUPLING-IMPLEMENTATION.md` §5 step 2, and it **must not start** until
-DE2E-D3 records a green baseline including both AC-9 results, and until ADR-26
-is ratified into `NITRO-CKO-SPEC.md`.
+`DECOUPLING-IMPLEMENTATION.md` §5 step 2. It required two things before it
+could start: DE2E-D3 recording a green baseline including both AC-9 results,
+and ADR-26 ratified into `NITRO-CKO-SPEC.md`. **Both are now done** —
+DE2E-D3 (commit `532a86f`, `media-worker/tests_e2e/BASELINE-2026-08-16.md`)
+and ADR-26 (`NITRO-CKO-SPEC.md` §5, inserted after ADR-25), the latter on
+explicit operator authorization, 2026-08-16. **Ratifying the ADR authorizes
+DE2E-E1 to start; it does not itself implement anything — DE2E-E1 remains
+undone until executed as its own task.**
 
-## DE2E-E1 — Invariant #2: `locator` in, `md_path` out **[BLOCKED]**
+## DE2E-E1 — Invariant #2: `locator` in, `md_path` out
 
 | | |
 |---|---|
 | **Objective** | Add a source-type-neutral `locator` to `/retrieve` and `/digest` results. Remove the three `source_type` hardcodes — `server.py:463` (the `index_source` default), `:2016` (`_render_entry` frontmatter) and `:2128` (the manifest) — rejecting an entry with no declared `source_type` at index time. Remove `md_path` from the read contract behind a flag defaulting to today's behavior (Backlog Rule 4) |
-| **Dependencies** | DE2E-D3 green; **ADR-26 ratified**; overlaps P1-11, which must be reconciled rather than duplicated |
+| **Dependencies** | DE2E-D3 green (done); **ADR-26 ratified** (done); overlaps P1-11, which must be reconciled rather than duplicated |
 | **Files touched** | `MW/server.py` — scope fixed by ADR-26, not by this backlog |
 | **Do-not-modify** | Every existing assertion in `MW/tests_e2e/`. Adding a new assertion for the new `locator` key is allowed; changing an existing one is not |
 | **Acceptance test** | The entire Phase C + D suite passes **unedited** except for additive `locator` assertions. **If any existing assertion has to move, stop and escalate to `NITRO-CKO-SPEC.md`** — that is a behavior change, not a test to fix (I-DE2) |

@@ -322,6 +322,7 @@ export default function Dashboard() {
         {creationCards.map(({ source, title, subtitle, icon: Icon }) => (
           <button
             key={title}
+            data-testid={`dashboard-new-note-${source}`}
             onClick={() => (source === "blank" ? createBlank() : setModal(source))}
             className="group flex items-center gap-4 rounded-card border border-edge bg-card p-4 text-left shadow-soft transition hover:bg-card-hover"
           >
@@ -1001,13 +1002,13 @@ function Empty({ title, sub }: { title: string; sub: string }) {
 
 function JobOverlay({ job }: { job: Job }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+    <div data-testid="dashboard-job-overlay" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
       <div className="max-h-[85dvh] w-[440px] max-w-full overflow-y-auto rounded-modal bg-card p-6 shadow-modal sm:p-8">
         {/* A spinner only, deliberately: long steps (YouTube pulls, big PDFs)
             can't report granular progress, and a stalled bar reads as frozen. */}
         <div className="flex items-center gap-3">
           <Loader2 className="size-6 animate-spin text-accent" />
-          <h2 className="font-display text-xl font-bold">{job.message}</h2>
+          <h2 data-testid="dashboard-job-overlay-message" className="font-display text-xl font-bold">{job.message}</h2>
         </div>
         {job.files && job.files.length > 1 && (
           <ul className="mt-4 space-y-1.5">

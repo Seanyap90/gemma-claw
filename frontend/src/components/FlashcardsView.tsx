@@ -210,7 +210,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
           </p>
         </div>
       ) : outage ? (
-        <div className="mx-auto mt-16 max-w-md text-center">
+        <div data-testid="flashcards-outage" className="mx-auto mt-16 max-w-md text-center">
           <p className="font-display text-lg font-semibold text-ink-dim">
             Can't reach the server
           </p>
@@ -221,13 +221,13 @@ export default function FlashcardsView({ note }: { note: Note }) {
           </p>
         </div>
       ) : !loaded ? (
-        <div className="mt-16 flex justify-center text-ink-faint">
+        <div data-testid="flashcards-loading" className="mt-16 flex justify-center text-ink-faint">
           <Loader2 className="size-6 animate-spin" />
         </div>
       ) : cards.length === 0 ? (
-        <div className="mx-auto mt-16 max-w-md text-center">
+        <div data-testid="flashcards-empty" className="mx-auto mt-16 max-w-md text-center">
           {generating || job?.status === "error" ? (
-            <div className="rounded-card border border-edge bg-card p-6 text-left shadow-soft">
+            <div data-testid="flashcards-job-progress" className="rounded-card border border-edge bg-card p-6 text-left shadow-soft">
               <JobProgress
                 icon={<Sparkles className="size-5 text-accent" />}
                 title={
@@ -248,6 +248,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
             </div>
           ) : (
             <button
+              data-testid="flashcards-generate"
               onClick={handleGenerate}
               className="mx-auto flex items-center gap-2 rounded-xl bg-accent px-6 py-3 font-display font-bold text-white transition hover:bg-accent-hover"
             >
@@ -266,11 +267,12 @@ export default function FlashcardsView({ note }: { note: Note }) {
         <div className="mx-auto mt-8 max-w-2xl">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
-              <Pill label="New" count={counts.new} className="text-ink-dim" />
-              <Pill label="Learning" count={counts.learning} className="text-callout-ink" />
-              <Pill label="Mastered" count={counts.mastered} className="text-green-600" />
+              <Pill label="New" count={counts.new} className="text-ink-dim" testId="flashcards-count-new" />
+              <Pill label="Learning" count={counts.learning} className="text-callout-ink" testId="flashcards-count-learning" />
+              <Pill label="Mastered" count={counts.mastered} className="text-green-600" testId="flashcards-count-mastered" />
             </div>
             <button
+              data-testid="flashcards-regenerate"
               onClick={generating ? handleCancel : handleGenerate}
               className="flex items-center gap-1.5 rounded-lg border border-edge px-3 py-1.5 text-xs font-semibold text-ink-dim shadow-soft hover:bg-card-hover hover:text-ink"
             >
@@ -293,14 +295,15 @@ export default function FlashcardsView({ note }: { note: Note }) {
           <div className="mt-8">
             {current && sessionActive ? (
               <>
-                <p className="mb-3 text-center text-sm font-semibold text-ink-faint">
+                <p data-testid="flashcards-card-counter" className="mb-3 text-center text-sm font-semibold text-ink-faint">
                   Card {reviewedSoFar + 1} of {sessionTotal}
                 </p>
                 <button
+                  data-testid="flashcards-card"
                   onClick={() => setFlipped((f) => !f)}
                   className="flex min-h-56 w-full flex-col items-center justify-center gap-4 rounded-card border border-edge bg-card p-6 text-center shadow-soft transition hover:shadow-md lg:min-h-64 lg:p-10"
                 >
-                  <span className="text-xs font-semibold uppercase tracking-wide text-ink-faint">
+                  <span data-testid="flashcards-card-side" className="text-xs font-semibold uppercase tracking-wide text-ink-faint">
                     {flipped ? "Answer" : "Question"}
                   </span>
                   <p className="font-display text-lg font-semibold break-words text-ink lg:text-xl">
@@ -316,6 +319,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
                     {RATINGS.map(({ rating, label, className }) => (
                       <button
                         key={rating}
+                        data-testid={`flashcards-rate-${rating}`}
                         onClick={() => handleRate(rating)}
                         className={`rounded-xl px-4 py-2.5 font-display text-sm font-bold transition ${className}`}
                       >
@@ -333,6 +337,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
                 </p>
                 <p className="text-ink-dim">No cards are due for review right now.</p>
                 <button
+                  data-testid="flashcards-study-again"
                   onClick={handleStudyAgain}
                   className="rounded-xl bg-accent px-6 py-3 font-display text-sm font-bold text-white hover:bg-accent-hover"
                 >
@@ -351,14 +356,16 @@ function Pill({
   label,
   count,
   className,
+  testId,
 }: {
   label: string;
   count: number;
   className: string;
+  testId?: string;
 }) {
   return (
     <div className="flex items-center gap-1.5 rounded-full border border-edge bg-card px-3 py-1 text-xs font-semibold shadow-soft">
-      <span className={className}>{count}</span>
+      <span data-testid={testId} className={className}>{count}</span>
       <span className="text-ink-faint">{label}</span>
     </div>
   );

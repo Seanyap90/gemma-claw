@@ -160,7 +160,7 @@ export default function NoteView() {
       <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {!note ? (
           outage ? (
-            <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
+            <div data-testid="note-view-outage" className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
               <p className="font-display text-lg font-semibold text-ink-dim">
                 Can't reach the server
               </p>
@@ -171,7 +171,7 @@ export default function NoteView() {
               </p>
             </div>
           ) : (
-            <div className="flex h-full items-center justify-center gap-2.5 text-ink-faint">
+            <div data-testid="note-view-loading" className="flex h-full items-center justify-center gap-2.5 text-ink-faint">
               <Loader2 className="size-5 animate-spin text-accent" />
               <span>Loading…</span>
             </div>
@@ -265,6 +265,7 @@ function EditorView({
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 px-3 py-3 lg:px-6 lg:py-4">
           <input
+            data-testid="note-view-title-input"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             onBlur={() => persist({ title: title.trim() || "Untitled Document" })}

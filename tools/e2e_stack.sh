@@ -95,12 +95,20 @@ case "$CMD" in
     docker compose -f "$COMPOSE_FILE" down -v
     "$0" up
     ;;
+  reset-gpu)
+    # DE2E-D2: the gpu profile's fixture-derived state (e.g. generated
+    # flashcards) persists across plain up-gpu/down-gpu, since down-gpu
+    # doesn't pass -v. Playwright runs that need a clean fixture (row 7)
+    # use this instead of up-gpu directly.
+    docker compose -f "$COMPOSE_FILE" --profile gpu down -v
+    "$0" up-gpu
+    ;;
   status)
     docker compose -f "$COMPOSE_FILE" ps
     curl -s "http://localhost:${PORT}/health" 2>&1; echo
     ;;
   *)
-    echo "usage: e2e_stack.sh up|down|reset|status|up-gpu|down-gpu" >&2
+    echo "usage: e2e_stack.sh up|down|reset|status|up-gpu|down-gpu|reset-gpu" >&2
     exit 2
     ;;
 esac

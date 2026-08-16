@@ -42,11 +42,12 @@ export function JobProgress({
           <TriangleAlert className="size-6 text-danger-ink" />
           <h2 className="font-display text-xl font-bold">{title}</h2>
         </div>
-        <p className="mt-3 text-sm text-ink-dim">{error}</p>
+        <p data-testid="job-progress-error" className="mt-3 text-sm text-ink-dim">{error}</p>
         {(onCancel || onRetry) && (
           <div className="mt-6 flex gap-3">
             {onCancel && (
               <button
+                data-testid="job-progress-cancel"
                 onClick={onCancel}
                 className="flex-1 rounded-xl bg-panel py-3 font-display font-semibold text-ink-dim hover:bg-card-hover"
               >
@@ -55,6 +56,7 @@ export function JobProgress({
             )}
             {onRetry && (
               <button
+                data-testid="job-progress-retry"
                 onClick={onRetry}
                 className="flex-1 rounded-xl bg-accent py-3 font-display font-bold text-white hover:bg-accent-hover"
               >
@@ -81,12 +83,12 @@ export function JobProgress({
 
       <div className="mt-6 flex items-center gap-2.5 text-sm text-ink">
         <Loader2 className="size-4 animate-spin text-accent" />
-        <span>{message}</span>
+        <span data-testid="job-progress-message">{message}</span>
       </div>
       {detail && <p className="mt-1 pl-6 text-xs text-ink-faint">{detail}</p>}
 
       {percent != null && (
-        <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-panel">
+        <div data-testid="job-progress-bar" className="mt-4 h-1.5 overflow-hidden rounded-full bg-panel">
           <div
             className="h-full rounded-full bg-accent transition-all"
             style={{ width: `${percent}%` }}
@@ -96,6 +98,7 @@ export function JobProgress({
 
       {onCancel && (
         <button
+          data-testid="job-progress-cancel"
           onClick={onCancel}
           className="mt-6 w-full rounded-xl bg-panel py-3 font-display font-semibold text-ink-dim hover:bg-card-hover"
         >

@@ -100,6 +100,12 @@ services:
     image: gemma-openclaw-llama-server:latest   # reuses the dev stack's build cache
     container_name: gemma-openclaw-e2e-llama-server
     networks: [e2e-net]
+    # 127.0.0.1-bound only, no Tailscale bind (DE2E-SPEC.md §5.2) -- DE2E-D2's
+    # Playwright rows 3/7 need a host-reachable llama-server distinct from the
+    # dev stack's 8080, since LocalEngine calls llama-server directly via the
+    # frontend's same-origin /llm proxy, not through goclaw.
+    ports:
+      - "127.0.0.1:${DE2E_LLAMA_PORT:-18080}:8080"
     volumes:
       - ${MODEL_DIR}:/models:ro
       - ./llama/templates:/templates:ro
