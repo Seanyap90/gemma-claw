@@ -140,6 +140,41 @@ nothing can succeed while a manifest is `proposed` (docstring,
   media-worker with `INGEST_VISUAL=0`, **no `--gpus`**, on a fresh volume, and
   completed `/reindex_all` (59 sources / 2,908 chunks) and `/retrieve`.
 
+### 2.8 Two findings from executing Phase C (2026-08-16), not present anywhere else
+
+**[V] `propose_capability` checks `runnable` before ever creating a
+proposal — a `proposed` capability cannot be NL-proposed at all, only
+reported as an error.** Live-verified against the real e2e goclaw
+(`gemma-openclaw-e2e-goclaw`): asking the agent to propose
+`generate_flashcards` while it was still `proposed` (not yet promoted)
+produced a `tool_result` carrying `"error":"capability
+\"generate_flashcards\" exists but is \"proposed\", not runnable yet (needs
+promotion)"` — no `capability_proposal` WS event ever appeared; the model
+only relayed the error in prose. `capability_proposal.go`'s `lookupCapability`
+gates on `Runnable` before constructing any proposal. This means §2.5's
+"nothing is runnable, so three rows deadlock" finding reaches one layer
+further than documented there: it blocks NL proposal itself (row 12), not
+just direct `/run` calls — every DE2E-C5 test that expects a real proposal
+must promote the capability first via the same HTTP lifecycle §2.5/row 11
+already characterizes. See `media-worker/tests_e2e/test_agent_proposal.py`.
+
+**[V] The gpu-profile `llama-server`'s effective per-request context is set
+by `--parallel`, not `-c` alone — a naive small `-c` wastes VRAM without
+shrinking usable context.** `llama.cpp`'s server divides (or, observed here,
+multiplies) KV-cache reservation across `n_slots` (default parallel count),
+not across `-c`'s value alone: a bare `-c 4096` with no `--parallel` produced
+`n_slots=4, n_ctx_slot=4096` — 4× 4096 tokens of KV cache reserved
+(~7.4/8GB VRAM, most of the card) while the *effective* per-request context
+was still only 4096, which truncated a 4046-token real prompt and produced
+`empty_result` on every `llm` stage. Adding `--parallel 1` fixed both
+problems at once: `-c 8192` with `--parallel 1` gave the genuine, full 8192
+tokens to one request while using no more VRAM than the broken 4×4096
+config did. `docker-compose.e2e.yml`'s gpu-profile `llama-server` command
+carries this as `-c 8192 --parallel 1`; see its inline comment for the
+measured before/after. Relevant to anyone sizing a second llama-server
+instance against a VRAM-constrained card: `-c` alone is not the memory
+knob to reason about.
+
 ---
 
 ## 3. Invariants

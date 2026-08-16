@@ -16,8 +16,8 @@ Usage:
 """
 import argparse
 import asyncio
+import functools
 import json
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -27,7 +27,16 @@ import websockets
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from queries import CASES
 
-WS_URL = "ws://127.0.0.1:18789/ws"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# DE2E-C5 (DE2E-BACKLOG.md): extracted into eval/ws_driver.py so this file
+# and DE2E's Layer B agent tests share one WS-driving implementation.
+# Behavior here is unchanged -- WS_URL/cleanup_session/send_and_wait_done are
+# the module's own defaults; NEGATIVE_GRACE_SEC still lives here and is
+# passed through explicitly, exactly as before the extraction.
+from ws_driver import DEFAULT_WS_URL as WS_URL
+from ws_driver import cleanup_session, send_and_wait_done
+from ws_driver import send_and_wait_routing as _send_and_wait_routing
+
 EVAL_ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = EVAL_ROOT / "runs" / "routing"
 
@@ -38,73 +47,7 @@ OUT_DIR = EVAL_ROOT / "runs" / "routing"
 # turn before any streamed prose in every observed case).
 NEGATIVE_GRACE_SEC = 12
 
-
-def cleanup_session(session_key):
-    subprocess.run(["docker", "exec", "goclaw", "sh", "-c",
-                    f"rm -f /home/goclaw/.goclaw/sessions/default/{session_key}.jsonl"],
-                   capture_output=True)
-
-
-async def send_and_wait_done(ws, session_key, text, msg_id):
-    await ws.send(json.dumps({
-        "jsonrpc": "2.0", "method": "chat.send",
-        "params": {"agentId": "default", "sessionKey": session_key, "text": text},
-        "id": msg_id}))
-    tool_calls = []
-    while True:
-        resp = json.loads(await ws.recv())
-        if resp.get("id") != msg_id:
-            continue
-        r = resp.get("result", {})
-        t = r.get("type")
-        if t == "tool_result":
-            tool_calls.append((r.get("input") or {}).get("command", r.get("tool")))
-        elif t in ("done", "aborted", "error"):
-            return tool_calls, r
-
-
-async def send_and_wait_routing(ws, session_key, text, msg_id, expect_none):
-    """For the scored turn: return as soon as the routing decision is known —
-    the first tool_result (tool_call_start's own `input` is always null on
-    this deployment; the real command only appears once the call finishes)
-    — then abort. If expect_none, wait out NEGATIVE_GRACE_SEC of no tool call
-    instead (there is nothing to detect "early" when the correct answer is
-    "no tool")."""
-    await ws.send(json.dumps({
-        "jsonrpc": "2.0", "method": "chat.send",
-        "params": {"agentId": "default", "sessionKey": session_key, "text": text},
-        "id": msg_id}))
-
-    # 150s, not 60s: a live check (2026-08-13 debug run) showed
-    # transcribe_and_store.sh's OWN idempotent-ingest short-circuit for an
-    # already-ingested video legitimately took 105s end to end under
-    # concurrent load on the shared model/GPU slot (P5-1's single-slot
-    # assumption) -- that is real routing latency to wait out, not a sign
-    # the router failed to route.
-    deadline = time.monotonic() + (NEGATIVE_GRACE_SEC if expect_none else 150)
-    tool_calls = []
-    terminal = None
-    while time.monotonic() < deadline:
-        try:
-            raw = await asyncio.wait_for(ws.recv(), timeout=max(0.1, deadline - time.monotonic()))
-        except asyncio.TimeoutError:
-            break
-        resp = json.loads(raw)
-        if resp.get("id") != msg_id:
-            continue
-        r = resp.get("result", {})
-        t = r.get("type")
-        if t == "tool_result":
-            tool_calls.append((r.get("input") or {}).get("command", r.get("tool")))
-            if not expect_none:
-                break
-        elif t in ("done", "aborted", "error"):
-            terminal = t
-            break
-
-    await ws.send(json.dumps({"jsonrpc": "2.0", "method": "chat.abort", "params": {}, "id": "abort"}))
-    await ws.recv()
-    return tool_calls, terminal
+send_and_wait_routing = functools.partial(_send_and_wait_routing, grace_sec=NEGATIVE_GRACE_SEC)
 
 
 async def run_case(case):

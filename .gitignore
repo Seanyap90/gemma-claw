@@ -3,6 +3,8 @@
 profile.big-gpu.env
 profile.local-8gb.env
 media-worker/__pycache__/*
+media-worker/tests_e2e/__pycache__/
+media-worker/tests_e2e/.pytest_cache/
 gochat_frame_current_situation.png
 *.md
 !README.md
@@ -16,9 +18,13 @@ gochat_frame_current_situation.png
 # fixtures) is source, and the blanket rule above must not eat it silently.
 !goclaw/vendor/**/*.md
 !frontend/**/*.md
+# DE2E-B2 fixture entry files are CKO data (real ingest/correction output),
+# not documentation -- the blanket rule above would otherwise eat them.
+!media-worker/tests_e2e/**/*.md
 eval/runs/
 eval/groundtruth/
 eval/prompts/
+eval/__pycache__/
 eval/oracle/__pycache__/
 eval/routing/__pycache__/
 corpus-backups/
@@ -31,3 +37,4 @@ artifacts-backups/
 KnowledgeOS_8MDs_Revised_SQLite_Current_Elastic_Future/
 DECOUPLING-IMPLEMENTATION.md
 INGESTION-PDF-WEBPAGE-DOC.md
+media-worker/tests_e2e/fixtures

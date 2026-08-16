@@ -84,6 +84,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | Three artifacts reported: (a) whether `chunks_vec` blobs are byte-identical across reindexes; (b) whether `/retrieve` responses are byte-identical; (c) whether RRF **rank order** is identical even if scores differ. Run on both CPU-only and GPU stacks if both are available — `SentenceTransformer` falls back to CPU, and the two may differ |
 | **Rollback** | Delete the script. Nothing else exists yet |
 | **Spec refs** | AC-1, I-DE5 |
+| **Result** | **Done, 2026-08-16.** Verdict: **byte-identical**, not merely rank-stable — confirmed across 3 independent processes/container restarts, including a content-keyed embedding hash. One false-negative caught and corrected mid-task: hashing by raw SQLite `rowid` showed a mismatch across restarts, but rowids are allocated monotonically increasing on every insert regardless of prior deletes — re-keyed by `(source_id, content_type, chunk_index)` and the mismatch disappeared. Script deleted per its own disposable marking; verdict lives in `EV/runs/de2e-a1/VERDICT.md`. |
 
 ---
 
@@ -98,6 +99,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | A verdict file naming the measurement, the verdict, and the resulting constraint on DE2E-B3. Phase B is explicitly unblocked or explicitly blocked |
 | **Rollback** | None — a recorded measurement |
 | **Spec refs** | AC-1, §4.3 |
+| **Result** | **Done, 2026-08-16.** Combined into DE2E-A1's `VERDICT.md` rather than a separate file — the measurement directly determined the verdict, so recording them separately would have duplicated the evidence. `DE2E-SPEC.md` §5.3's fixture strategy confirmed sound as designed; §4.3's fallback (committed prebuilt `retrieval.db`) not needed. **Phase B unblocked.** |
 
 ---
 
@@ -114,6 +116,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | On a host with no GPU: stack up → `GET /health` returns `200 {"status":"ok", …, "smolvlm":false}`; every non-`/health` route returns `401` without `X-API-Key` and `200`/`4xx` with it; the live dev stack is unaffected and still healthy |
 | **Rollback** | Delete both files; nothing references them |
 | **Spec refs** | AC-2, AC-4, I-DE3, I-DE10, §5.2 |
+| **Result** | **Done, 2026-08-16.** `docker-compose.e2e.yml` + `tools/e2e_stack.sh` (up/down/reset). Verified: boots with `smolvlm:false` on a host with a GPU present but no `gpus:` key used; `401` without `X-API-Key`; dev stack (`media-worker`/`goclaw`/`llama-server`) confirmed still healthy and untouched throughout. **Extended beyond the original scope during DE2E-C4/C5**: added an opt-in `gpu` compose profile (`llama-server` + `goclaw`, `profiles: ["gpu"]`) plus `up-gpu`/`down-gpu` commands with live GPU/dev-stack-health monitoring — regression-tested to confirm the plain `up`/`down`/`reset` path (and this task's own acceptance criteria) still hold unchanged with the profile present. |
 
 ---
 
@@ -128,6 +131,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | Fresh stack + fixture load + `POST /reindex_all` + `POST /artifacts/import` reproduces a recorded `GET /sources` and `GET /artifacts/stats` response exactly. Repeating from scratch reproduces it again. Fixture directory under 2 MB |
 | **Rollback** | Fixtures are inert data; deleting them only disables the suite |
 | **Spec refs** | AC-2, I-DE5, §5.3 |
+| **Result** | **Done, 2026-08-16.** Fixture built entirely from real production write paths, never hand-crafted: `l9_UDSaiFj4` (visual+transcript, 33 files, 3 frames) and `srINQe3iB14` (transcript-only, 9 files) copied out of the live corpus, plus one correction seeded via a real `POST /correct` call against a throwaway stack (the live corpus had zero corrections — nothing to observe for row 9 without seeding one). 392KB total, well under the 2MB budget. Verified byte-for-byte identical `/sources` and `/artifacts/stats` across two independent fresh `reset`s. `tools/make_e2e_fixture.sh` regenerates the whole thing from a live corpus on demand. |
 
 ---
 
@@ -142,6 +146,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | `pytest MW/tests_e2e -q` collects and passes a single `/health` test against the e2e stack; run with a deliberately wrong flag (e.g. `DIGEST_WINDOWED=0`) it refuses with a stated reason rather than characterizing the wrong configuration |
 | **Rollback** | New directory; deleting it removes the suite and nothing else |
 | **Spec refs** | AC-3, AC-4, I-DE4, I-DE6, I-DE7, §5.4 |
+| **Result** | **Done, 2026-08-16.** `conftest.py` (readiness gate, structural + data-dependent I-DE3 config check, idempotent fixture auto-load via `docker cp`, `reset_artifacts` fixture) + `_golden.py` (repeat-and-compare, not a committed reference hash) + `requirements-test.txt`. Both acceptance-test halves verified live: collects and passes against a correctly configured stack (including exercising the auto-load path on a genuinely empty volume); against a stack deliberately started with `DIGEST_WINDOWED=0`, refuses with the exact stated reason (`pytest.exit`) rather than silently characterizing the wrong configuration. `test_retrieval_units.py`/`test_artifacts_units.py` untouched. |
 
 ---
 
@@ -158,6 +163,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | Every row passes twice consecutively with identical hashes; the whole file runs GPU-free; total runtime under ~60 s |
 | **Rollback** | Test-only |
 | **Spec refs** | AC-3, §5.4, §5.5 rows 2, 6, 8, 9, 16, 17 |
+| **Result** | **Done, 2026-08-16.** 26 tests across `test_read_seam.py`, `test_frames.py`, `test_artifacts_roundtrip.py`; `server.py`/`artifacts.py` untouched; 26/26 twice consecutively in ~0.5s. One real finding along the way: a plain `../` path-escape payload never reaches `server.py`'s own containment guard at all — httpx (like any RFC-3986 client, browsers included) collapses dot-segments client-side before the request leaves, so only a percent-encoded (`..%2f`) payload actually exercises the route's own `("", 404)`. Split into two separate tests rather than one, each characterizing the real mechanism instead of assuming both behave the same way. |
 
 ---
 
@@ -172,6 +178,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | A reindex changes `generation` and the ETag and no other field; hit and miss provenance shapes match exactly, including omitted keys |
 | **Rollback** | Test-only |
 | **Spec refs** | AC-6, §5.5 rows 13, 15 |
+| **Result** | **Done, 2026-08-16.** 6 tests across `test_staleness.py` and `test_provenance.py`; whole `tests_e2e` suite (32 tests) passed twice consecutively. `provenance_for_cards`/`_prov_for` exercised directly against real digest chunks via `docker exec ... python3 -c "import server; ..."` — the same in-container pattern the repo's own `test_retrieval_units.py` already uses — bypassing the two GPU-gated `llm` stages entirely rather than running the full manifest. Confirmed both the hit shape (`content_type`/`chunk_index`/`frame_path`/`verbatim:true` added) and the miss shape (only `source_id`/`verbatim:false` — the other three keys absent, not null). |
 
 ---
 
@@ -186,6 +193,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | All five states reachable deterministically; the state-set assertion **fails if a `cancelled` state appears**; flipping `CKO_WRITER` to `goclaw` fails this file loudly — that failure is the intended rollback signal per `NITRO-CKO-SPEC.md` §5.2, not a bug |
 | **Rollback** | Test-only |
 | **Spec refs** | AC-6, I-DE3, §2.1, §2.6, §5.5 rows 1, 14 |
+| **Result** | **Done, 2026-08-16, with a scope decision made mid-task** (see the session record; not written down elsewhere until now): `fetch_metadata()` calls real `yt-dlp` before **any** `/ingest` branch is reachable, even the cheap already-ingested/charter-rejection checks — there is no network-free way to reach them, and the sanctioned stub (text-mode `/index`) is deferred out of this program. Resolved by testing exactly what's reachable (12 real tests: the 2 pre-`fetch_metadata` rejections, the full `/jobs/<id>` read contract via 5 directly-constructed job files, a precise `404`-vs-`405` characterization of the absent cancel route, and a `CKO_WRITER=goclaw` smoke test) and marking the rest `pytest.mark.skip` with a stated reason rather than a silent gap. 12 passed + 5 skipped, twice consecutively (44/44 across the whole suite). |
 
 ---
 
@@ -200,6 +208,7 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | Full lifecycle green; a second concurrent run is **observed to serialize** on `/spool/ingest.lock` rather than fail arbitrarily; no assertion in the file compares model text |
 | **Rollback** | Test-only; the per-run reset must restore promotion state to `proposed` |
 | **Spec refs** | AC-5, AC-7, I-DE4, I-DE6, §2.4, §2.5, §5.5 rows 3, 7, 11 |
+| **Result** | **Done, 2026-08-16.** 11 tests, all passing, zero assertions on generated text (grep-verified). Found and fixed a real GPU-sizing bug before any test could pass: `llama.cpp`'s server multiplies KV-cache reservation across `n_slots` (default parallel count) rather than dividing `-c`'s value across them, so a bare `-c 4096` reserved 4×4096 tokens of cache while the *effective* per-request context stayed 4096 — too small even for the smaller fixture source, producing `empty_result` on every `llm` stage. `--parallel 1` fixed it (`docker-compose.e2e.yml`, `DE2E-SPEC.md` §2.8 has the full writeup). Live dev-stack `llama-server` monitored throughout (health + `nvidia-smi`) and confirmed still healthy and functionally correct afterward. |
 
 ---
 
@@ -214,10 +223,15 @@ Gate for everything below. Do not start Phase B until DE2E-A2 records a verdict.
 | **Acceptance test** | A folder-scoped question is observed reaching `retrieve.sh` with the full comma-separated set; an empty scope **never reaches the model at all**; a confirmed proposal produces exactly one `/capabilities/<n>/run` call and a replayed `proposalId` is rejected; `run_baseline.py` still reports its prior score |
 | **Rollback** | Test-only; the extraction must leave `run_baseline.py` behaving identically |
 | **Spec refs** | AC-7, I-DE4, §4.6, §5.5 rows 4, 5, 6, 9, 10, 12 |
+| **Result** | **Done, 2026-08-16.** `eval/ws_driver.py` extracted; `run_baseline.py`'s behavior verified unchanged by a full 22-case rerun scoring **20/22**, matching the most recent historical run exactly (a mid-session 4/22 anomaly was traced to GPU contention from concurrent DE2E-C4 work, not a code regression — confirmed by an immediate single-case retest under lower load, then the full rerun). 11 tests across `test_agent_tools.py` (rows 4/5/6/9/10) and `test_agent_proposal.py` (row 12). Found a real, previously undocumented behavior: `propose_capability` checks `runnable` **before** ever creating a proposal, so an un-promoted capability can't be NL-proposed at all, only reported as an error (`DE2E-SPEC.md` §2.8). Two correction/reinspect prompts needed a fix after an initial failure where the model substituted a timestamp or result text for the `source_id` argument — resolved by explicitly restating the id's literal value in the follow-up turn instead of relying on implicit recall, mirroring how the real product's `noteChat.ts` re-injects context every turn. `goclaw/` untouched. |
 
 ---
 
 # Phase D — Layer C and the baseline
+
+**Status, 2026-08-16: Phase C (A/B/C, tasks DE2E-A1 through DE2E-C5) is
+fully done** — see each task's **Result** row above. Execution stopped here,
+at DE2E-D1, because it is a genuine governance gate, not a failure.
 
 ## DE2E-D1 — **BLOCKED** on ADR-25
 

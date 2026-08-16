@@ -1,0 +1,160 @@
+# DE2E-B1 (DE2E-BACKLOG.md) — the GPU-free E2E characterization test stack.
+#
+# Standalone file, not an override of docker-compose.yml or
+# docker-compose.dev.yml: compose merges, so an override cannot unset
+# `gpus: all` (DE2E-SPEC.md §5.2). This stack never runs `gpus:` at all.
+#
+# media-worker only in the default (GPU-free) target -- no goclaw, no
+# llama-server. It carries none of docker-compose.yml's portability traps:
+# no Tailscale-bound port, no `gpus: all` for docker-compose.dev.yml to try
+# and fail to remove.
+#
+# `name:` gives this its own compose project namespace, so `docker compose
+# -f docker-compose.e2e.yml up` never touches the dev stack's containers,
+# volumes, or network, with no `-p` flag required.
+#
+# DE2E-C4/C5 (DE2E-BACKLOG.md) need llama-server (and C5 also goclaw) for the
+# model-dependent tier. Those two services live below behind
+# `profiles: ["gpu"]` -- absent from a plain `up`/`down`/`reset` (DE2E-B1's
+# GPU-free acceptance criteria, AC-2, stay true by construction; the profile
+# is opt-in via `docker compose -f docker-compose.e2e.yml --profile gpu up`
+# or `tools/e2e_stack.sh up-gpu`). Deliberately a SMALL context (8192, not
+# the dev stack's 32768) with `--parallel 1` -- decided 2026-08-16 because
+# the live llama-server already held ~4.2/8GB VRAM and a second full-size
+# instance risked OOM or starving it. Measured live: the default parallel
+# slot count (4) multiplies KV-cache reservation by n_slots, so a bare
+# `-c 4096` with no `--parallel` reserved 4x4096 tokens of KV cache (~7.4GB
+# total, most of the 8GB card) while the EFFECTIVE per-request context was
+# still only 4096 -- too small even for the smaller fixture source's ~2.6K
+# raw digest tokens once prompt/schema/generation overhead is added
+# (observed: 4046-token prompt against a 4096 slot, truncated, empty_result
+# on the topics llm stage). `--parallel 1` fixes both problems at once: all
+# of `-c`'s budget serves one request instead of being divided/multiplied
+# across unused slots, so 8192 with parallel=1 uses LESS VRAM than the
+# broken 4096x4 config did while giving comfortably more usable context.
+# This is monitored manually while up, never left running.
+# Fully isolated: its own network, its own memory/sessions volumes, never
+# goclaw-memory/goclaw-sessions -- the live CKO and live chat history are
+# never touched by anything in this file.
+name: gemma-openclaw-e2e
+
+networks:
+  e2e-net:
+    driver: bridge
+
+volumes:
+  e2e-memory:            # retrieval.db + entries/ + frames/ + jobs/ — fresh every run
+  e2e-artifacts:         # artifacts.db — fresh every run
+  e2e-spool:             # /spool: ingest.lock + capability run scratch dirs
+  e2e-goclaw-sessions:   # gpu profile only — chat session JSONL, never the live volume
+
+services:
+  media-worker:
+    build: ./media-worker
+    container_name: gemma-openclaw-e2e-media-worker
+    networks: [e2e-net]
+    # Deliberately no `gpus:` key (DE2E-SPEC.md AC-2). The image still prints
+    # the "NVIDIA Driver was not detected" CUDA-base-image banner and keeps
+    # running -- that banner is expected, not a failure.
+    ports:
+      - "${DE2E_MEDIA_WORKER_PORT:-19000}:9000"
+    environment:
+      - MEDIA_WORKER_API_KEY=${DE2E_MEDIA_WORKER_API_KEY:-de2e-test-key}
+      - MEDIA_WORKER_REQUIRE_AUTH=1
+      - MEDIA_WORKER_DEV_CORS_ORIGIN=
+      # I-DE3's pinned configuration -- the suite refuses to run (DE2E-B3,
+      # AC-4) if a stack does not present exactly this flag matrix.
+      - CKO_WRITER=media-worker
+      - CKO_CORRECTIONS=1
+      - CKO_LEVEL1A=0
+      - CKO_LEVEL1B=0
+      - DIGEST_WINDOWED=1
+      - DIGEST_WINDOW_SEC=180
+      - DIGEST_COLLAPSE_VISUAL=0
+      # No GGUF is ever fetched: entrypoint.sh skips init_models.sh unless
+      # this is truthy, which is what makes `smolvlm: false` and a GPU-free
+      # boot possible (AC-2). Visual-pass and /reinspect rows are therefore
+      # exercised only for their headless 503/423 paths (DE2E-C3, row 10).
+      - INGEST_VISUAL=0
+      - WHISPER_MODEL=small
+      - SPOOL_DIR=/spool
+      - LLAMA_URL=http://llama-server:8080
+      - LLAMA_MODEL_NAME=local-model
+    volumes:
+      - e2e-memory:/home/goclaw/.goclaw/memory
+      - e2e-artifacts:/artifacts
+      - e2e-spool:/spool
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  # ── gpu profile: DE2E-C4/C5's model-dependent tier (I-DE4) ────────────────
+  llama-server:
+    profiles: ["gpu"]
+    build:
+      context: ./llama
+    image: gemma-openclaw-llama-server:latest   # reuses the dev stack's build cache
+    container_name: gemma-openclaw-e2e-llama-server
+    networks: [e2e-net]
+    volumes:
+      - ${MODEL_DIR}:/models:ro
+      - ./llama/templates:/templates:ro
+    command: >
+      -m /models/${LLAMA_MODEL}
+      --alias local-model
+      -ngl ${LLAMA_N_GPU_LAYERS}
+      -c 8192
+      --parallel 1
+      --temp ${LLAMA_TEMP}
+      --jinja
+      --host 0.0.0.0
+      --port 8080
+      --flash-attn on
+      --cache-type-k q8_0
+      --cache-type-v q8_0
+    gpus: all
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+
+  goclaw:
+    profiles: ["gpu"]
+    build:
+      context: ./goclaw
+    container_name: gemma-openclaw-e2e-goclaw
+    networks: [e2e-net]
+    depends_on:
+      - llama-server
+      - media-worker
+    # 127.0.0.1-bound only, no Tailscale bind (DE2E-SPEC.md §5.2, the F12
+    # portability trap docker-compose.yml:185 has) -- DE2E-C5's ws_driver.py
+    # needs a host-reachable WS endpoint distinct from the dev stack's 18789.
+    ports:
+      - "127.0.0.1:${DE2E_GOCLAW_PORT:-18790}:18789"
+    environment:
+      - LLAMA_URL=http://llama-server:8080
+      - LLAMA_MODEL_NAME=local-model
+      - LLAMA_MODEL=${LLAMA_MODEL}
+      - MEDIA_URL=http://media-worker:9000
+      - MEDIA_WORKER_API_KEY=${DE2E_MEDIA_WORKER_API_KEY:-de2e-test-key}
+      - MEM_DIR=/home/goclaw/.goclaw/memory/entries
+      - TOOLS_DIR=/tools
+      - INGEST_VISUAL=0
+      - CKO_LEVEL1A=0
+      - CKO_LEVEL1B=0
+    volumes:
+      - ./goclaw/goclaw.json5:/home/goclaw/.goclaw/goclaw.json5:ro
+      - ./goclaw/workspace-default:/home/goclaw/.goclaw/workspace-default:ro
+      # Same e2e-memory volume media-worker uses (the live architecture's own
+      # shared-volume pattern, DE2E-SPEC.md §2.3) -- NEVER goclaw-memory.
+      - e2e-memory:/home/goclaw/.goclaw/memory
+      - e2e-goclaw-sessions:/home/goclaw/.goclaw/sessions
+    restart: "no"
