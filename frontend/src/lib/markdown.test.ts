@@ -197,6 +197,19 @@ describe("frame blocks (P2-5, AC-8)", () => {
     expect(reparsed[2].type).toBe("frame");
     expect(reparsed[2].framePath).toBe("abc/frame_0002.jpg");
   });
+
+  it("strips a hallucinated scheme+host prefix off a /frames/ path (observed live: http://localhost:5173/frames/...)", () => {
+    const blocks = markdownToBlocks("![04:39](http://localhost:5173/frames/abc123/abc123-visual-034.jpg)");
+    expect(blocks[0]).toMatchObject({
+      type: "frame",
+      framePath: "/frames/abc123/abc123-visual-034.jpg",
+    });
+  });
+
+  it("leaves an already-relative /frames/ path untouched", () => {
+    const blocks = markdownToBlocks("![04:39](/frames/abc123/abc123-visual-034.jpg)");
+    expect(blocks[0].framePath).toBe("/frames/abc123/abc123-visual-034.jpg");
+  });
 });
 
 describe("plainText", () => {
