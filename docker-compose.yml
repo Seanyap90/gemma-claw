@@ -44,6 +44,8 @@ services:
       --flash-attn on
       --cache-type-k ${LLAMA_CACHE_TYPE_K:-q8_0}
       --cache-type-v ${LLAMA_CACHE_TYPE_V:-q8_0}
+      --repeat-penalty ${LLAMA_REPEAT_PENALTY:-1.1}
+      --dry-multiplier ${LLAMA_DRY_MULTIPLIER:-0.5}
     gpus: all
     restart: unless-stopped
     healthcheck:
