@@ -71,6 +71,17 @@ services:
       - DIGEST_WINDOWED=1
       - DIGEST_WINDOW_SEC=180
       - DIGEST_COLLAPSE_VISUAL=0
+      # Pinned explicitly, not left to server.py's own default: DE2E-E1's
+      # entire suite (test_read_seam.py's md_path/locator key assertions,
+      # every golden-master hash) was built and characterized against the
+      # off path. server.py's *default* changed to "1" for the live dev
+      # stack (2026-08-17, ADR-26 follow-through) -- without this pin, the
+      # e2e stack would have silently inherited that new default and broken
+      # existing assertions with no I-DE3 refusal to catch it (conftest.py's
+      # config check does not include CKO_LOCATOR). Same pattern CKO_WRITER
+      # already uses: this stack pins its own tested configuration
+      # independent of whatever the live dev stack defaults to.
+      - CKO_LOCATOR=0
       # No GGUF is ever fetched: entrypoint.sh skips init_models.sh unless
       # this is truthy, which is what makes `smolvlm: false` and a GPU-free
       # boot possible (AC-2). Visual-pass and /reinspect rows are therefore

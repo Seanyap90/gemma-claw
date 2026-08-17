@@ -792,10 +792,16 @@ if CKO_WRITER not in ("goclaw", "media-worker"):
 
 # DE2E-E1 / ADR-26 / NITRO-CKO-SPEC.md §5.2: source-type-neutral `locator` in
 # /retrieve and /digest, `md_path` out of /retrieve, and the three
-# source_type hardcodes replaced with an explicit index-time rejection. Off
-# (default) = today's timestamp-only/md_path-present/silent-default behavior,
-# byte-unchanged; one env var to revert per the rollback contract.
-CKO_LOCATOR = os.environ.get("CKO_LOCATOR", "0") not in ("0", "", None)
+# source_type hardcodes replaced with an explicit index-time rejection.
+# Defaulted on 2026-08-17: DE2E-E1's off-path was proven byte-identical and
+# the on-path was fully characterized (47 tests) before this flip -- see
+# DE2E-BACKLOG.md's DE2E-E1 result and NITRO-CKO-SPEC.md ADR-26. Verified
+# safe against the live corpus first: all 2882 real entries already declare
+# source_type (youtube_video, the only value present), so the index-time
+# fail-closed check this flag also gates introduces no failures. One env
+# var back to "0" reverts to today's timestamp-only/md_path-present
+# behavior, byte-unchanged, per the rollback contract (§5.2).
+CKO_LOCATOR = os.environ.get("CKO_LOCATOR", "1") not in ("0", "", None)
 
 # CKO C2 / I-CKO6: structured fields must be emitted by Qwen3-VL directly, in
 # a call separate from _describe_frame's prose caption -- never post-processed

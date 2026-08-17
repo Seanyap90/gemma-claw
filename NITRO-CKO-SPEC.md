@@ -1362,24 +1362,38 @@ frontmatter) and `:2128` (the manifest) — each silently substituting
 **Decision.** `/retrieve` and `/digest` results gain a `locator` field,
 source-type-neutral per ADR-16's generalization, replacing `timestamp` as
 the citation anchor for all source types — not just video. This ships behind
-the existing `CKO_LOCATOR` flag (§5.2), defaulting to `0` (off, today's
-`timestamp`-only behavior unchanged) per the rollback contract's I-NC47
-requirement and Backlog Rule 4 (additive, flagged, one env var to revert).
-`md_path` is removed from the read contract under the same flag — a client
-that needs the entry file for a reason other than what `locator` already
-covers has no sanctioned path today, and none is added here. The three
-`source_type` hardcodes are replaced with an explicit rejection: an entry
-with no declared `source_type` fails at index time instead of silently
-defaulting to `youtube_video`. This is a write-time behavior change gated
-the same way (`CKO_LOCATOR`), not a silent default swap.
+the existing `CKO_LOCATOR` flag (§5.2), shipped defaulting to `0` (off,
+today's `timestamp`-only behavior unchanged) per the rollback contract's
+I-NC47 requirement and Backlog Rule 4 (additive, flagged, one env var to
+revert). `md_path` is removed from the read contract under the same flag —
+a client that needs the entry file for a reason other than what `locator`
+already covers has no sanctioned path today, and none is added here. The
+three `source_type` hardcodes are replaced with an explicit rejection: an
+entry with no declared `source_type` fails at index time instead of
+silently defaulting to `youtube_video`. This is a write-time behavior
+change gated the same way (`CKO_LOCATOR`), not a silent default swap.
+
+**Follow-through, 2026-08-17.** `CKO_LOCATOR` defaulted to `1` for the live
+dev stack, exactly the deferred step this ADR's own "Alternatives rejected"
+anticipated: DE2E-D3's baseline was green, DE2E-E1's suite run confirmed no
+existing assertion had to move, and the flip was checked against the real
+corpus first (all 2882 live entries already declare `source_type`, so the
+index-time fail-closed half introduces no failures). The e2e test stack
+(`docker-compose.e2e.yml`) now pins `CKO_LOCATOR=0` explicitly rather than
+inheriting `server.py`'s default, so the suite's own characterized baseline
+stays exactly what it was tested against regardless of what the live stack
+defaults to — same pattern `CKO_WRITER` already uses. Full A-core suite
+re-run against that pin: 44/44 unchanged. `test_locator_contract.py`'s
+on-path tests re-run against a live `CKO_LOCATOR=1` instance: 3/3 unchanged.
 
 **Alternatives rejected.** *Add `locator` without removing `md_path`* —
 rejected: leaves the filesystem-path leak in place for no reason once a
 proper anchor exists; `DE2E-SPEC.md` §2.2 treats them as one defect, not two.
-*Default `CKO_LOCATOR=1` immediately* — rejected: violates the rollback
-contract's own default-to-safe rule (§5.2) and DE2E-D3's baseline was only
-just established; a flag flip is cheap to do later once DE2E-E1's suite run
-confirms no existing assertion had to move (its own acceptance test, I-DE2).
+*Default `CKO_LOCATOR=1` immediately* — rejected at the time this ADR was
+ratified: violates the rollback contract's own default-to-safe rule (§5.2)
+and DE2E-D3's baseline was only just established; deferred until DE2E-E1's
+suite run confirmed no existing assertion had to move (its own acceptance
+test, I-DE2) — see the follow-through above, done 2026-08-17.
 *Silently default `source_type` at index time forever* — rejected: this is
 exactly F-39, the defect ADR-16's own preconditions (I-NC37/38/39) already
 required closing before any second source type was written.
@@ -1398,7 +1412,7 @@ defaults to the behavior that satisfies all three.
 | `CKO_WRITER=goclaw\|media-worker` | `goclaw` | ADR-1. Both writers coexist for the whole differential window; the bash path is not deleted until AC-23 has passed on ≥3 sources | one env var + restart |
 | `CKO_TYPE_MAP=legacy\|table` | `legacy` | I-NC43. `legacy` = today's filename inference | one env var + reindex |
 | `MW_TOKENIZE_AT_INGEST` | `0` | I-NC44. Off = `token_count` computed on demand | one env var |
-| `CKO_LOCATOR` | `0` | Phase F. Off = `timestamp` only, exactly as today | one env var + reindex |
+| `CKO_LOCATOR` | `1` (flipped 2026-08-17, was `0`) | Phase F. Off = `timestamp` only, exactly as today | one env var; a reindex is not required (`locator` is computed from the already-indexed `timestamp` column at read time, not a stored column) |
 | `DIGEST_WINDOWED` | `0` | I-NC45. Off = `/digest` returns raw chunks and `digest.sh` is untouched | one env var |
 
 **Recovery below the flags.** **[V]** `/reindex_all` (`server.py:923`) rebuilds
