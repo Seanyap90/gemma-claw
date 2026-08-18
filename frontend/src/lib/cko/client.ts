@@ -110,12 +110,19 @@ export class CkoError extends Error {
 export async function ckoFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const { baseUrl, apiKey } = loadCkoConfig();
 
+  /* IV2-3-3: a FormData body (multipart upload) must NOT get an explicit
+     Content-Type here -- fetch/the browser sets one itself, including the
+     multipart boundary parameter, which is impossible to know in advance.
+     A hardcoded "application/json" would make the server unable to parse
+     the multipart body at all. */
+  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+
   let res: Response;
   try {
     res = await fetch(`${baseUrl}${path}`, {
       ...init,
       headers: {
-        "Content-Type": "application/json",
+        ...(isFormData ? {} : { "Content-Type": "application/json" }),
         "X-API-Key": apiKey,
         ...(init.headers ?? {}),
       },
@@ -156,6 +163,24 @@ export async function ckoIngest(
       ...(opts.sourceType ? { source_type: opts.sourceType } : {}),
     }),
   });
+  return res.json() as Promise<CkoJob>;
+}
+
+/* IV2-3-3 (INGESTION-V2-BACKLOG.md, INGESTION-V2-SPEC.md §2.1): the upload
+   counterpart to ckoIngest. media-worker's /ingest reads the file from a
+   multipart "upload" part (not a "url" field) plus form fields for
+   source_type/force -- see server.py's ingest() route. sourceType defaults
+   to "pdf_born" since that is the only upload-shaped source_type today. */
+export async function ckoIngestUpload(
+  file: File | Blob,
+  filename: string,
+  opts: { force?: boolean; sourceType?: string } = {},
+): Promise<CkoJob> {
+  const form = new FormData();
+  form.append("upload", file, filename);
+  form.append("source_type", opts.sourceType ?? "pdf_born");
+  if (opts.force) form.append("force", "true");
+  const res = await ckoFetch("/ingest", { method: "POST", body: form });
   return res.json() as Promise<CkoJob>;
 }
 

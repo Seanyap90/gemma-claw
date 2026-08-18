@@ -5,7 +5,7 @@
    — there's no UI opt-out for that source_type. */
 
 import type { CkoJob, VisualStatus } from "./client";
-import { ckoGetSource, ckoIngest } from "./client";
+import { ckoGetSource, ckoIngest, ckoIngestUpload } from "./client";
 import { pollCkoJob } from "./job";
 
 export interface CkoIngestResult {
@@ -52,5 +52,35 @@ export async function ingestCkoSource(
     title: source.manifest.title || "Untitled",
     visualStatus: source.visual_status,
     degraded,
+  };
+}
+
+/* IV2-3-3: the upload counterpart to ingestCkoSource above -- same
+   ingest -> poll -> read-source shape, but for a File instead of a URL.
+   No isVideo/degraded concept applies to any upload-shaped source_type
+   today (mirrors ingestCkoSource's own "article" branch, which also never
+   reports degraded -- pdf_born's manifest carries no visual_distinct_count
+   either). */
+export async function ingestCkoUpload(
+  file: File | Blob,
+  filename: string,
+  onUpdate?: (job: CkoJob) => void,
+  signal?: AbortSignal,
+  sourceType = "pdf_born",
+): Promise<CkoIngestResult> {
+  const started = await ckoIngestUpload(file, filename, { sourceType });
+  onUpdate?.(started);
+
+  const final = await pollCkoJob(started.job_id, onUpdate, signal);
+  if (final.state === "failed") {
+    throw new Error(final.error || "Ingestion failed.");
+  }
+
+  const source = await ckoGetSource(final.source_id);
+  return {
+    sourceId: final.source_id,
+    title: source.manifest.title || "Untitled",
+    visualStatus: source.visual_status,
+    degraded: false,
   };
 }

@@ -10,7 +10,8 @@ import type { Flashcard, Job, JobFile, Note, SourceKind } from "../types";
 import { uuid, now } from "../ids";
 import { ingest, type IngestInput } from "../ingest";
 import { generateFlashcards, generateNoteBody, generateTitle } from "./index";
-import { ingestCkoSource } from "../cko/ingest";
+import { ingestCkoSource, ingestCkoUpload } from "../cko/ingest";
+import type { CkoJob } from "../cko/client";
 import { ckoGetSource, sourceStampFrom } from "../cko/client";
 import { stampGeneratedBlocks } from "./identity";
 import { ckoDigestContent } from "../cko/content";
@@ -70,20 +71,26 @@ export async function createNoteFromSources(
   };
   await emit({});
 
-  // A "youtube" or "url" input is a CKO source (P2-2, NITRO-CKO-BACKLOG.md;
-  // "url" added IV2-2-4, INGESTION-V2-SPEC.md): both go through
-  // media-worker's real ingest job, not the client-side scrape ingest/
-  // paths use. media-worker itself decides source_type (explicit below, or
-  // its own URL-shape inference) and whether article ingestion is actually
-  // enabled (INGEST_ARTICLE) -- no frontend-side flag gates this, per this
-  // codebase's own "no VITE_-prefixed config" policy (lib/cko/config.ts) and
-  // its "failures are surfaced, never silently routed around" convention: if
-  // the deployment hasn't opted in, the ingest fails with a clear,
-  // actionable error rather than silently falling back to the CORS-limited
-  // browser path. Every other kind is a non-CKO upload path (ADR-8) and
-  // keeps its exact existing behavior below, untouched.
+  // A "youtube"/"url"/"pdf" input is a CKO source (P2-2, NITRO-CKO-
+  // BACKLOG.md; "url" added IV2-2-4, "pdf" added IV2-3-3,
+  // INGESTION-V2-SPEC.md): all three go through media-worker's real ingest
+  // job, not the client-side scrape ingest/ paths use. media-worker itself
+  // decides source_type (explicit below) and whether pdf_born ingestion is
+  // actually enabled (INGEST_PDF_BORN) -- no frontend-side flag gates this,
+  // per this codebase's own "no VITE_-prefixed config" policy
+  // (lib/cko/config.ts) and its "failures are surfaced, never silently
+  // routed around" convention: if the deployment hasn't opted in, the
+  // ingest fails with a clear, actionable error rather than silently
+  // falling back to the browser-only extraction path (ADR-16 reverses
+  // ADR-8's "PDF stays non-CKO" stance now that the server-side path
+  // exists; INGESTION-V2-SPEC.md §7.4 keeps lib/ingest/pdf.ts around only
+  // as a fallback the default UI path no longer calls). Every other kind
+  // is a non-CKO upload path (ADR-8) and keeps its exact existing behavior
+  // below, untouched -- notably "docx", which stays on the old path here
+  // even though media-worker's pdf_born extractor now also handles DOCX,
+  // since IV2-3-3's own UI scope (and V-16's acceptance test) is PDF only.
   const ckoIndices = inputs.reduce<number[]>((acc, inp, i) => {
-    if (inp.kind === "youtube" || inp.kind === "url") acc.push(i);
+    if (inp.kind === "youtube" || inp.kind === "url" || inp.kind === "pdf") acc.push(i);
     return acc;
   }, []);
   const otherIndices = inputs
@@ -150,23 +157,35 @@ export async function createNoteFromSources(
         file.status = "running";
         await emit({});
         try {
-          const result = await ingestCkoSource(
-            inputs[i].url ?? "",
-            (ckoJob) => {
-              // Only reflect in-flight states here — the terminal state is
-              // set below, after the Note this job produced actually exists.
-              const st = ckoStateToJobStatus(ckoJob.state);
-              if (st === "queued" || st === "running") {
-                file.status = st;
-                void emit({ stage: ckoStageToJobStage(ckoJob.stage) });
-              }
-            },
-            opts.signal,
-            // IV2-2-4: explicit for "url" so media-worker doesn't have to
-            // infer from the URL shape; "youtube" keeps its own explicit
-            // value (byte-identical to the pre-IV2-2-4 default).
-            inputs[i].kind === "youtube" ? "youtube_video" : "article",
-          );
+          const onCkoJob = (ckoJob: CkoJob) => {
+            // Only reflect in-flight states here — the terminal state is
+            // set below, after the Note this job produced actually exists.
+            const st = ckoStateToJobStatus(ckoJob.state);
+            if (st === "queued" || st === "running") {
+              file.status = st;
+              void emit({ stage: ckoStageToJobStage(ckoJob.stage) });
+            }
+          };
+          // IV2-3-3: "pdf" uploads a File through ingestCkoUpload; "youtube"
+          // and "url" ingest by URL through ingestCkoSource exactly as
+          // before. IV2-2-4: source_type is explicit for "url" so
+          // media-worker doesn't have to infer from the URL shape;
+          // "youtube" keeps its own explicit value (byte-identical to the
+          // pre-IV2-2-4 default).
+          const result =
+            inputs[i].kind === "pdf"
+              ? await ingestCkoUpload(
+                  inputs[i].file!,
+                  inputs[i].filename ?? "upload.pdf",
+                  onCkoJob,
+                  opts.signal,
+                )
+              : await ingestCkoSource(
+                  inputs[i].url ?? "",
+                  onCkoJob,
+                  opts.signal,
+                  inputs[i].kind === "youtube" ? "youtube_video" : "article",
+                );
 
           // P2-3: the note body is grounded fresh on the digest, not on any
           // cached text (I-NC7). A failure here (source gone, no windowed

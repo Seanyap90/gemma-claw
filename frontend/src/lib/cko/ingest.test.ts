@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ingestCkoSource } from "./ingest";
+import { ingestCkoSource, ingestCkoUpload } from "./ingest";
 import { clearCkoConfig, saveCkoConfig } from "./config";
 
 /* Tests run in the node environment, which has no localStorage — stub the
@@ -235,5 +235,70 @@ describe("ingestCkoSource", () => {
     await expect(
       ingestCkoSource("https://example.com/x", undefined, undefined, "article"),
     ).rejects.toThrow("fetch failed: 404");
+  });
+});
+
+describe("ingestCkoUpload", () => {
+  it("IV2-3-3: uploads a file and returns the source, never reporting degraded", async () => {
+    stubIngestSequence({
+      sourceId: "pdfb-abc123",
+      title: "A Report",
+      sourceType: "pdf_born",
+      visualStatus: "unknown",
+    });
+
+    const result = await ingestCkoUpload(new Blob(["%PDF-1.4"]), "report.pdf");
+
+    expect(result).toEqual({
+      sourceId: "pdfb-abc123",
+      title: "A Report",
+      visualStatus: "unknown",
+      degraded: false,
+    });
+  });
+
+  it("IV2-3-3: sends the upload as multipart form data with source_type=pdf_born by default", async () => {
+    const fetchMock = stubIngestSequence({
+      sourceId: "pdfb-abc123",
+      title: "A Report",
+      sourceType: "pdf_born",
+      visualStatus: "unknown",
+    });
+
+    await ingestCkoUpload(new Blob(["%PDF-1.4"]), "report.pdf");
+
+    const ingestCall = fetchMock.mock.calls.find((c: unknown[]) => (c[0] as string).endsWith("/ingest"))!;
+    const form = ingestCall[1].body as FormData;
+    expect(form.get("source_type")).toBe("pdf_born");
+    expect((form.get("upload") as File).name).toBe("report.pdf");
+  });
+
+  it("IV2-3-3: throws on a failed job with the server's error message", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.endsWith("/ingest")) {
+          return Promise.resolve(
+            jsonResponse({ job_id: "j1", source_id: "pdfb-abc123", state: "queued" }),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            job_id: "j1",
+            source_id: "pdfb-abc123",
+            state: "failed",
+            stage: null,
+            stages: [],
+            error: "fatal_content=empty_text_layer: average 12.0 chars/page",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+        );
+      }),
+    );
+
+    await expect(
+      ingestCkoUpload(new Blob(["x"]), "report.pdf"),
+    ).rejects.toThrow("fatal_content=empty_text_layer");
   });
 });
