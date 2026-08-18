@@ -161,6 +161,17 @@ services:
       # exactly one writer ever (write_and_index_from_payload), unlike
       # video's goclaw/media-worker dual-writer distinction.
       - INGEST_ARTICLE=${INGEST_ARTICLE:-1}
+      # IV2-3-1/IV2-3-2: enables source_type=pdf_born ingestion via /ingest
+      # (PDF/DOCX/PPTX upload -- multipart or JSON content_b64 -- through
+      # PyMuPDF/python-docx/python-pptx). Default "1" flipped 2026-08-18 so
+      # the frontend's "document" dropzone (lib/generation/pipeline.ts)
+      # actually reaches the CKO for .pdf uploads rather than staying on
+      # the browser-only lib/ingest/pdf.ts fallback. Same CKO_WRITER-
+      # independence reasoning as INGEST_ARTICLE above: pdf_born has
+      # exactly one writer ever.
+      - INGEST_PDF_BORN=${INGEST_PDF_BORN:-1}
+      # IV2-3-2: admission-time cap on an uploaded file's decoded size.
+      - INGEST_UPLOAD_MAX_MB=${INGEST_UPLOAD_MAX_MB:-32}
       # P1-1: media-worker's own text-LLM client (enrichment: summary/tags),
       # only exercised when CKO_WRITER=media-worker. Same defaults as goclaw's.
       - LLAMA_URL=http://llama-server:8080
