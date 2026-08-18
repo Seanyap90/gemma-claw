@@ -1040,6 +1040,24 @@ class PdfBornIngestAdmissionTests(unittest.TestCase):
         self.assertEqual(r2.get_json()["state"], "already_ingested")
         self.assertEqual(r1.get_json()["source_id"], r2.get_json()["source_id"])
 
+    def test_multipart_force_field_reingests(self):
+        # Regression: an earlier version of the multipart branch hardcoded
+        # body={}, so force=true sent as a form field was silently dropped
+        # and this always returned already_ingested instead of re-queueing.
+        pdf_bytes = self._build_pdf(self._LONG_PARAGRAPH + " Force-reingest variant.")
+        with server.app.test_client() as client:
+            r1 = client.post(
+                "/ingest", data={"upload": (io.BytesIO(pdf_bytes), "r.pdf")},
+                content_type="multipart/form-data", headers=self._headers)
+            self._wait_for_job(client, r1.get_json()["job_id"])
+            r2 = client.post(
+                "/ingest", data={"upload": (io.BytesIO(pdf_bytes), "r.pdf"), "force": "true"},
+                content_type="multipart/form-data", headers=self._headers)
+            self.assertEqual(r2.status_code, 202)
+            self.assertEqual(r2.get_json()["state"], "queued")
+            jr2 = self._wait_for_job(client, r2.get_json()["job_id"])
+        self.assertEqual(jr2["state"], "succeeded", jr2.get("error"))
+
     def test_rejected_when_flag_off(self):
         server.INGEST_PDF_BORN = False
         with server.app.test_client() as client:

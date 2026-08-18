@@ -2839,7 +2839,7 @@ def _run_article_ingest_job(job_id, source_id, url):
         _update_job(job_id, state="failed", stage=None, error=str(exc))
 
 
-def _run_pdf_born_ingest_job(job_id, source_id, content, ext, filename):
+def _run_pdf_born_ingest_job(job_id, source_id, content, ext, filename, force):
     """IV2-3-2: the pdf_born ingestion transaction: extract -> write+index
     -> terminal. No acquire stage -- unlike article/video, the bytes are
     already in hand at admission time (upload path only; see
@@ -2877,6 +2877,12 @@ def _run_pdf_born_ingest_job(job_id, source_id, content, ext, filename):
                  "locator": e["locator"], "text": e["text"]}
                 for i, e in enumerate(extracted["entries"], start=1)
             ],
+            # Threaded through from admission: without this,
+            # write_and_index_from_payload's own already-exists check
+            # would reject a force=true re-ingest of an existing source_id
+            # even though _ingest_pdf_born already decided to bypass the
+            # admission-level already_ingested short-circuit for it.
+            "force": force,
         }
         if not _indexing_lock.acquire(blocking=True, timeout=60):
             raise RuntimeError("indexing lock unavailable after 60s")
@@ -2920,7 +2926,7 @@ def _job_worker():
             elif item["kind"] == "pdf_born":
                 _run_pdf_born_ingest_job(item["job_id"], item["source_id"],
                                          item["content"], item["ext"],
-                                         item["filename"])
+                                         item["filename"], item["force"])
         except Exception:  # noqa: BLE001 - must never kill the worker thread
             app.logger.exception("job %s crashed outside its own handler",
                                  item.get("job_id"))
@@ -3031,7 +3037,8 @@ def _ingest_pdf_born(upload_bytes, upload_filename, url, body):
         _job_queue.put_nowait(
             {"kind": "pdf_born", "job_id": job["job_id"],
              "content": upload_bytes, "ext": ext,
-             "filename": upload_filename, "source_id": source_id})
+             "filename": upload_filename, "source_id": source_id,
+             "force": force})
     except queue.Full:
         return jsonify(error="ingest queue is full, try again later"), 503
     return jsonify(job_id=job["job_id"], source_id=job["source_id"],
@@ -3050,7 +3057,20 @@ def ingest():
     if upload_file is not None:
         upload_filename = upload_file.filename
         upload_bytes = upload_file.read()
-        body = {}
+        # Fields that would normally live in a JSON body have to travel as
+        # form fields alongside a multipart file part -- folded into `body`
+        # here so every lookup below (url/visual/source_type/force) has
+        # exactly ONE place to read from regardless of transport, rather
+        # than every later line needing its own "or request.form.get(...)"
+        # fallback (a real gap this closes: force was previously read only
+        # from the JSON-only `body`, so a multipart caller's force=true was
+        # silently dropped).
+        body = {
+            "url": request.form.get("url"),
+            "source_type": request.form.get("source_type"),
+            "visual": request.form.get("visual", "").lower() in ("1", "true"),
+            "force": request.form.get("force", "").lower() in ("1", "true"),
+        }
     else:
         body = request.get_json(force=True, silent=True) or {}
         upload_meta = body.get("upload") or {}
@@ -3064,7 +3084,7 @@ def ingest():
         else:
             upload_bytes = None
 
-    url = (body.get("url") or request.form.get("url") or "").strip()
+    url = (body.get("url") or "").strip()
     want_visual = bool(body.get("visual", False))
 
     if upload_bytes is not None:
@@ -3078,7 +3098,7 @@ def ingest():
     # pdf_born directly (its filename, not a url, carries the signal);
     # everything else infers from the url exactly as before.
     effective_source_type = (
-        body.get("source_type") or request.form.get("source_type") or
+        body.get("source_type") or
         ("pdf_born" if upload_bytes is not None else None) or
         _infer_source_type(url))
 
