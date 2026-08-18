@@ -8,7 +8,9 @@ where those succeed -- inside the media-worker container:
 The test bodies themselves exercise only pure functions: no network, model
 inference, or database access happens inside a test method.
 """
+import base64
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -930,6 +932,169 @@ class IngestAdmissionTests(unittest.TestCase):
         self.assertIn("metadata", body)
         m_meta.assert_called_once()
         m_acq.assert_called_once()
+
+
+class PdfBornIngestAdmissionTests(unittest.TestCase):
+    """IV2-3-2: /ingest's pdf_born admission + full job lifecycle, over
+    HTTP, mirroring IngestAdmissionTests' scratch-ENTRIES/DB_PATH isolation
+    (the already-running background worker thread picks up any queued job
+    for real). Uses a real tiny PDF/DOCX built on the fly rather than
+    mocking the extractor -- unlike article's fetch/extract (network +
+    trafilatura), pdf_born's extractors are pure and fast enough that
+    mocking them would only hide a real wiring bug (e.g. an
+    extension/module mismatch in _PDF_BORN_EXTRACTORS)."""
+
+    def setUp(self):
+        self._orig_pdf_born = server.INGEST_PDF_BORN
+        self._orig_max_mb = server.INGEST_UPLOAD_MAX_MB
+        self._headers = {"X-API-Key": server.API_KEY}
+        server.INGEST_PDF_BORN = True
+
+        self.mem_dir = tempfile.mkdtemp(prefix="pdfborn-admission-test-")
+        self.db_path = tempfile.mktemp(prefix="pdfborn-admission-test-", suffix=".db")
+        self._orig_entries = server.ENTRIES
+        self._orig_db_path = server.DB_PATH
+        self._orig_type_map = server.CKO_TYPE_MAP
+        server.ENTRIES = self.mem_dir
+        server.DB_PATH = self.db_path
+        server.CKO_TYPE_MAP = "table"
+        server.init_db()
+
+    def tearDown(self):
+        server.INGEST_PDF_BORN = self._orig_pdf_born
+        server.INGEST_UPLOAD_MAX_MB = self._orig_max_mb
+        server.ENTRIES = self._orig_entries
+        server.DB_PATH = self._orig_db_path
+        server.CKO_TYPE_MAP = self._orig_type_map
+        shutil.rmtree(self.mem_dir, ignore_errors=True)
+        for ext in ("", "-wal", "-shm"):
+            try:
+                os.remove(self.db_path + ext)
+            except FileNotFoundError:
+                pass
+
+    # Well clear of pdf_born.EMPTY_TEXT_LAYER_CHARS_PER_PAGE (100 chars/page)
+    # with margin -- a shorter fixture text (~90-120 chars) was found to
+    # sometimes land under threshold and trip EmptyTextLayerError instead of
+    # exercising the happy path this class is testing.
+    _LONG_PARAGRAPH = (
+        "This is a realistic paragraph of body text, long enough to clear "
+        "the born-digital text-layer threshold with a comfortable margin, "
+        "used as fixture content across this test class's PDF uploads.")
+
+    @staticmethod
+    def _build_pdf(text):
+        import pymupdf
+        doc = pymupdf.open()
+        doc.new_page().insert_textbox(pymupdf.Rect(72, 72, 500, 400), text)
+        b = doc.tobytes()
+        doc.close()
+        return b
+
+    def _wait_for_job(self, client, job_id):
+        jr = None
+        for _ in range(50):
+            jr = client.get(f"/jobs/{job_id}", headers=self._headers).get_json()
+            if jr["state"] in ("succeeded", "failed"):
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("pdf_born job did not reach a terminal state in time")
+        return jr
+
+    def test_multipart_upload_happy_path_writes_and_indexes(self):
+        pdf_bytes = self._build_pdf(self._LONG_PARAGRAPH)
+        with server.app.test_client() as client:
+            r = client.post(
+                "/ingest",
+                data={"upload": (io.BytesIO(pdf_bytes), "report.pdf")},
+                content_type="multipart/form-data", headers=self._headers)
+            self.assertEqual(r.status_code, 202)
+            body = r.get_json()
+            self.assertTrue(body["source_id"].startswith("pdfb-"))
+            jr = self._wait_for_job(client, body["job_id"])
+        self.assertEqual(jr["state"], "succeeded", jr.get("error"))
+
+    def test_json_content_b64_upload_happy_path(self):
+        pdf_bytes = self._build_pdf(self._LONG_PARAGRAPH + " Base64 path variant.")
+        with server.app.test_client() as client:
+            r = client.post("/ingest", json={
+                "upload": {"filename": "report.pdf",
+                          "content_b64": base64.b64encode(pdf_bytes).decode()}},
+                headers=self._headers)
+            self.assertEqual(r.status_code, 202)
+            jr = self._wait_for_job(client, r.get_json()["job_id"])
+        self.assertEqual(jr["state"], "succeeded", jr.get("error"))
+
+    def test_idempotent_on_identical_upload(self):
+        pdf_bytes = self._build_pdf(self._LONG_PARAGRAPH + " Idempotency variant.")
+        with server.app.test_client() as client:
+            r1 = client.post(
+                "/ingest", data={"upload": (io.BytesIO(pdf_bytes), "r.pdf")},
+                content_type="multipart/form-data", headers=self._headers)
+            self._wait_for_job(client, r1.get_json()["job_id"])
+            r2 = client.post(
+                "/ingest", data={"upload": (io.BytesIO(pdf_bytes), "r.pdf")},
+                content_type="multipart/form-data", headers=self._headers)
+        self.assertEqual(r2.status_code, 202)
+        self.assertEqual(r2.get_json()["state"], "already_ingested")
+        self.assertEqual(r1.get_json()["source_id"], r2.get_json()["source_id"])
+
+    def test_rejected_when_flag_off(self):
+        server.INGEST_PDF_BORN = False
+        with server.app.test_client() as client:
+            r = client.post(
+                "/ingest", data={"upload": (io.BytesIO(b"%PDF-1.4 x"), "r.pdf")},
+                content_type="multipart/form-data", headers=self._headers)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("INGEST_PDF_BORN", r.get_json()["error"])
+
+    def test_upload_size_cap_enforced(self):
+        server.INGEST_UPLOAD_MAX_MB = 0
+        with server.app.test_client() as client:
+            r = client.post(
+                "/ingest", data={"upload": (io.BytesIO(b"%PDF-1.4 x"), "r.pdf")},
+                content_type="multipart/form-data", headers=self._headers)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("INGEST_UPLOAD_MAX_MB", r.get_json()["error"])
+
+    def test_html_masquerading_as_pdf_rejected(self):
+        with server.app.test_client() as client:
+            r = client.post(
+                "/ingest",
+                data={"upload": (io.BytesIO(b"<html>404</html>"), "fake.pdf")},
+                content_type="multipart/form-data", headers=self._headers)
+        self.assertEqual(r.status_code, 400)
+
+    def test_unsupported_extension_rejected(self):
+        with server.app.test_client() as client:
+            r = client.post(
+                "/ingest", data={"upload": (io.BytesIO(b"hi"), "notes.txt")},
+                content_type="multipart/form-data", headers=self._headers)
+        self.assertEqual(r.status_code, 400)
+
+    def test_bare_pdf_url_without_upload_returns_clear_400(self):
+        with server.app.test_client() as client:
+            r = client.post("/ingest", json={"url": "https://example.com/report.pdf"},
+                            headers=self._headers)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("upload", r.get_json()["error"])
+
+    def test_docx_upload_dispatches_to_docx_extractor(self):
+        import docx as pydocx
+        doc = pydocx.Document()
+        doc.add_paragraph("A realistic docx paragraph, long enough to be "
+                          "non-trivial, for the extractor-dispatch test.")
+        buf = io.BytesIO()
+        doc.save(buf)
+        with server.app.test_client() as client:
+            r = client.post(
+                "/ingest", data={"upload": (io.BytesIO(buf.getvalue()), "n.docx")},
+                content_type="multipart/form-data", headers=self._headers)
+            self.assertEqual(r.status_code, 202)
+            self.assertTrue(r.get_json()["source_id"].startswith("pdfb-"))
+            jr = self._wait_for_job(client, r.get_json()["job_id"])
+        self.assertEqual(jr["state"], "succeeded", jr.get("error"))
 
 
 class JobStorageTests(unittest.TestCase):

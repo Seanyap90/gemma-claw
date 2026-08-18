@@ -60,6 +60,15 @@ import fetchers
 # this program.
 import fetchers.article
 import extractors.article
+# IV2-3-2: same direct-call discipline as article above -- pdf_born/docx/ppt
+# share ONE fetcher (fetchers.pdf_born) and ONE source_type ("pdf_born" is
+# the request contract's only doc-upload enum value, INGESTION-V2-SPEC.md
+# §2.1) but THREE extractor modules, selected by file extension at the
+# /ingest wiring layer (_PDF_BORN_EXTRACTORS below).
+import fetchers.pdf_born
+import extractors.pdf_born
+import extractors.docx
+import extractors.ppt
 
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 MODELS_DIR = os.environ.get("WHISPER_MODELS_DIR", "/models")
@@ -903,6 +912,29 @@ INDEX_TEXT_MODE = os.environ.get("INDEX_TEXT_MODE", "0") not in ("0", "", None)
 # which itself requires CKO_TYPE_MAP=table (checked there, not duplicated
 # here).
 INGEST_ARTICLE = os.environ.get("INGEST_ARTICLE", "0") not in ("0", "", None)
+
+# IV2-3-2 (INGESTION-V2-BACKLOG.md, INGESTION-V2-SPEC.md §4.2): same
+# default-off/rollback shape as INGEST_ARTICLE, gating source_type=pdf_born
+# (PDF/DOCX/PPTX uploads). Same CKO_WRITER=media-worker + INDEX_TEXT_MODE=1
+# + CKO_TYPE_MAP=table preconditions apply, enforced at the same call site
+# (write_and_index_from_payload), not duplicated here.
+INGEST_PDF_BORN = os.environ.get("INGEST_PDF_BORN", "0") not in ("0", "", None)
+
+# Admission-time cap on an uploaded file's decoded size (multipart part or
+# content_b64), enforced in the /ingest handler before any bytes are hashed
+# into a source_id or queued (INGESTION-V2-BACKLOG.md's IV2-3-2 acceptance,
+# V-15).
+INGEST_UPLOAD_MAX_MB = int(os.environ.get("INGEST_UPLOAD_MAX_MB", "32"))
+
+# Extension -> extractor module for an uploaded pdf_born source. All three
+# formats share source_type=pdf_born (there is no separate docx/ppt value in
+# the request contract's enum); this table is the only place that decides
+# WHICH extractor a given upload's bytes go through.
+_PDF_BORN_EXTRACTORS = {
+    ".pdf": extractors.pdf_born,
+    ".docx": extractors.docx,
+    ".pptx": extractors.ppt,
+}
 
 # type -> content_type. Deliberately narrow to the two values the corpus
 # carries today (AC-42): a new source type's `type` value is added here
@@ -2807,15 +2839,73 @@ def _run_article_ingest_job(job_id, source_id, url):
         _update_job(job_id, state="failed", stage=None, error=str(exc))
 
 
+def _run_pdf_born_ingest_job(job_id, source_id, content, ext, filename):
+    """IV2-3-2: the pdf_born ingestion transaction: extract -> write+index
+    -> terminal. No acquire stage -- unlike article/video, the bytes are
+    already in hand at admission time (upload path only; see
+    _ingest_pdf_born). Extractor selection is by file extension
+    (_PDF_BORN_EXTRACTORS), not by any per-format source_type -- all three
+    formats share source_type=pdf_born. Does NOT hold LOCK_PATH, same
+    reasoning as article (pure CPU, no GPU contention); DOES hold
+    _indexing_lock for the write+index step, same as article."""
+    _update_job(job_id, state="running")
+    try:
+        _stage_start(job_id, "extract")
+        extractor = _PDF_BORN_EXTRACTORS[ext]
+        try:
+            extracted = extractor.extract(content)
+        except extractors.pdf_born.EmptyTextLayerError as exc:
+            # INGESTION-V2-BACKLOG.md's own stated fallback for Phase 3
+            # without Phase 4 (no OCR upgrade path exists yet): fail the
+            # job with a labeled reason rather than silently guessing.
+            raise RuntimeError(f"fatal_content=empty_text_layer: {exc}") from exc
+        _stage_end(job_id, "extract")
+
+        _stage_start(job_id, "write")
+        payload = {
+            "source_id": source_id,
+            "source_type": "pdf_born",
+            "manifest": {
+                "title": extracted["title"] or filename,
+                "url": None,
+                "ingested": time.strftime("%Y-%m-%d", time.gmtime()),
+                "source": "upload",
+                "filename": filename,
+            },
+            "entries": [
+                {"content_type": "text", "chunk_index": i,
+                 "locator": e["locator"], "text": e["text"]}
+                for i, e in enumerate(extracted["entries"], start=1)
+            ],
+        }
+        if not _indexing_lock.acquire(blocking=True, timeout=60):
+            raise RuntimeError("indexing lock unavailable after 60s")
+        try:
+            db = get_db()
+            try:
+                write_and_index_from_payload(payload, db)
+                db.commit()
+            finally:
+                db.close()
+        finally:
+            _indexing_lock.release()
+        _stage_end(job_id, "write")
+
+        _update_job(job_id, state="succeeded", stage=None)
+    except Exception as exc:  # noqa: BLE001 - the job record IS the error surface
+        _update_job(job_id, state="failed", stage=None, error=str(exc))
+
+
 def _job_worker():
     """Single background worker -- ingestion stays serialized to one active
     job (I-NC25; the GPU and model server are single-slot). A bounded queue
     (not this thread) is what makes admission beyond capacity explicit.
 
-    IV2-2-3: dispatches on the queue item's "kind" -- "video" (unchanged
-    _run_ingest_job) or "article" (_run_article_ingest_job). Article jobs
-    share this SAME single-worker serialization even though they don't need
-    the GPU lock, matching Stage 1's documented =1 ingest concurrency
+    IV2-2-3/IV2-3-2: dispatches on the queue item's "kind" -- "video"
+    (unchanged _run_ingest_job), "article" (_run_article_ingest_job), or
+    "pdf_born" (_run_pdf_born_ingest_job). Non-video jobs share this SAME
+    single-worker serialization even though they don't need the GPU lock,
+    matching Stage 1's documented =1 ingest concurrency
     (INGESTION-V2-SPEC.md §5) rather than introducing concurrent ingestion
     now."""
     while True:
@@ -2827,6 +2917,10 @@ def _job_worker():
             elif item["kind"] == "article":
                 _run_article_ingest_job(item["job_id"], item["source_id"],
                                         item["url"])
+            elif item["kind"] == "pdf_born":
+                _run_pdf_born_ingest_job(item["job_id"], item["source_id"],
+                                         item["content"], item["ext"],
+                                         item["filename"])
         except Exception:  # noqa: BLE001 - must never kill the worker thread
             app.logger.exception("job %s crashed outside its own handler",
                                  item.get("job_id"))
@@ -2850,13 +2944,18 @@ _YOUTUBE_URL_RE = re.compile(
 
 
 def _infer_source_type(url):
-    """IV2-2-3 (INGESTION-V2-SPEC.md §2.1's inference table, partial): only
-    youtube_video has a real pattern rule so far. Anything else defaults to
-    "article" -- the only other source_type with a real fetcher/extractor
-    pair built so far (Phase 2); repo/pdf_born/pdf_ocr's inference rules are
-    added when THEIR fetchers exist (Phase 3+), not speculatively here."""
+    """IV2-2-3/IV2-3-2 (INGESTION-V2-SPEC.md §2.1's inference table):
+    youtube_video and pdf_born (by URL extension) have real pattern rules;
+    everything else defaults to "article". repo/pdf_ocr's inference rules
+    are added when THEIR fetchers exist, not speculatively here. Upload
+    presence (no url at all) is handled separately in ingest() -- this
+    function only ever sees a url string, which is all it needs since a
+    bare upload's source_type is set explicitly by the caller before this
+    is even reached."""
     if _YOUTUBE_URL_RE.match(url or ""):
         return "youtube_video"
+    if fetchers.pdf_born.ext_of(url):
+        return "pdf_born"
     return "article"
 
 
@@ -2889,19 +2988,104 @@ def _ingest_article(url, body):
                    state=job["state"]), 202
 
 
+def _ingest_pdf_born(upload_bytes, upload_filename, url, body):
+    """IV2-3-2: admission for source_type=pdf_born. Upload path only for
+    now (matches V-15's own acceptance scope, "multipart upload path"):
+    the bytes already exist synchronously at request time, so -- like
+    article's URL-hash id -- source_id can be computed and idempotency/
+    charter checked BEFORE any queue entry (same precondition every other
+    source_type's admission relies on). A bare url with no upload is
+    correctly classified as pdf_born by _infer_source_type but has no bytes
+    to hash yet; deferred rather than silently mishandled -- a remote
+    fetch's source_id would only be knowable AFTER the (async) job runs it,
+    which breaks the check-before-queueing invariant every other type
+    relies on, and is its own future task rather than squeezed into this
+    one."""
+    if upload_bytes is None:
+        return jsonify(error="pdf_born ingestion currently requires an "
+                       "upload (multipart 'upload' field or JSON "
+                       "upload.content_b64); remote-URL fetch is not yet "
+                       "implemented"), 400
+
+    try:
+        fetched = fetchers.pdf_born.from_upload(upload_bytes, upload_filename)
+    except fetchers.pdf_born.FatalContentError as exc:
+        return jsonify(error=str(exc)), 400
+    ext = fetched["ext"]
+
+    force = bool(body.get("force", False))
+    source_id = source_id_for("pdf_born", {"content_bytes": upload_bytes})
+
+    existing_ids = _existing_source_ids()
+    if source_id in existing_ids and not force:
+        job = _new_job(source_id, upload_filename, False, state="already_ingested")
+        return jsonify(job_id=job["job_id"], source_id=job["source_id"],
+                       state=job["state"]), 202
+    if source_id not in existing_ids:
+        charter_error = _validate_source_id_charter(source_id, existing_ids)
+        if charter_error:
+            return jsonify(error=charter_error), 400
+
+    job = _new_job(source_id, upload_filename, False)
+    try:
+        _job_queue.put_nowait(
+            {"kind": "pdf_born", "job_id": job["job_id"],
+             "content": upload_bytes, "ext": ext,
+             "filename": upload_filename, "source_id": source_id})
+    except queue.Full:
+        return jsonify(error="ingest queue is full, try again later"), 503
+    return jsonify(job_id=job["job_id"], source_id=job["source_id"],
+                   state=job["state"]), 202
+
+
 @app.post("/ingest")
 def ingest():
-    body = request.get_json(force=True, silent=True) or {}
-    url = (body.get("url") or "").strip()
+    # IV2-3-2 (INGESTION-V2-SPEC.md §2.1): a multipart request (the
+    # "upload" file part) is checked FIRST -- request.get_json(force=True)
+    # on a multipart body returns None/silently fails, so body safely
+    # becomes {} below either way; request.form carries any accompanying
+    # fields (source_type, force, url) for the multipart case, since they
+    # can't live in a JSON body alongside a file part.
+    upload_file = request.files.get("upload")
+    if upload_file is not None:
+        upload_filename = upload_file.filename
+        upload_bytes = upload_file.read()
+        body = {}
+    else:
+        body = request.get_json(force=True, silent=True) or {}
+        upload_meta = body.get("upload") or {}
+        upload_filename = upload_meta.get("filename")
+        b64 = upload_meta.get("content_b64")
+        if b64:
+            try:
+                upload_bytes = base64.b64decode(b64, validate=True)
+            except ValueError:
+                return jsonify(error="upload.content_b64 is not valid base64"), 400
+        else:
+            upload_bytes = None
+
+    url = (body.get("url") or request.form.get("url") or "").strip()
     want_visual = bool(body.get("visual", False))
-    if not url:
-        return jsonify(error="missing url"), 400
+
+    if upload_bytes is not None:
+        max_bytes = INGEST_UPLOAD_MAX_MB * 1024 * 1024
+        if len(upload_bytes) > max_bytes:
+            return jsonify(error=f"upload exceeds INGEST_UPLOAD_MAX_MB "
+                           f"({INGEST_UPLOAD_MAX_MB} MB)"), 400
 
     # IV2-2-3 (INGESTION-V2-SPEC.md §2.1): explicit source_type wins;
-    # otherwise inferred from the URL. Checked BEFORE the visual-pass
-    # requirement below, which is youtube-specific and must not apply to a
-    # non-video source.
-    effective_source_type = body.get("source_type") or _infer_source_type(url)
+    # otherwise inferred. An upload with no explicit source_type infers
+    # pdf_born directly (its filename, not a url, carries the signal);
+    # everything else infers from the url exactly as before.
+    effective_source_type = (
+        body.get("source_type") or request.form.get("source_type") or
+        ("pdf_born" if upload_bytes is not None else None) or
+        _infer_source_type(url))
+
+    if effective_source_type == "pdf_born" and upload_bytes is not None:
+        pass  # upload supplies the content; url is optional for this type.
+    elif not url:
+        return jsonify(error="missing url"), 400
 
     if effective_source_type != "youtube_video":
         # Article ingestion (and any future non-video type) dispatches here,
@@ -2930,6 +3114,11 @@ def ingest():
                 return jsonify(error="article ingestion is not enabled "
                                "(INGEST_ARTICLE=0)"), 400
             return _ingest_article(url, body)
+        if effective_source_type == "pdf_born":
+            if not INGEST_PDF_BORN:
+                return jsonify(error="pdf_born ingestion is not enabled "
+                               "(INGEST_PDF_BORN=0)"), 400
+            return _ingest_pdf_born(upload_bytes, upload_filename, url, body)
         return jsonify(error=f"unsupported source_type: "
                        f"{effective_source_type!r}"), 400
 
