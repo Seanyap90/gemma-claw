@@ -40,8 +40,18 @@ WORKDIR /app
 COPY server.py /app/server.py
 COPY artifacts.py /app/artifacts.py
 COPY capabilities/ /app/capabilities/
+# IV2-0-1/IV2-0-3/IV2-2-1/IV2-2-2 (INGESTION-V2-BACKLOG.md): the locator
+# ladder module and the fetcher/extractor packages server.py imports.
+COPY locator.py /app/locator.py
+COPY fetchers/ /app/fetchers/
+COPY extractors/ /app/extractors/
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
+# Same-container pure-function regression suites (CKO A2), run via
+# `docker exec media-worker python3 /app/test_*.py` -- not imported by
+# server.py, but kept in the image so that workflow needs no extra step.
+COPY test_retrieval_units.py test_locator_units.py test_registry_units.py \
+     test_fetchers_article_units.py test_extractors_article_units.py /app/
 RUN python -c "import sqlite3, sqlite_vec; c=sqlite3.connect(':memory:'); \
     c.enable_load_extension(True); sqlite_vec.load(c); \
     c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')"     # FTS5 + vec both present

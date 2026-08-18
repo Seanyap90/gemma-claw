@@ -141,11 +141,20 @@ export async function ckoFetch(path: string, init: RequestInit = {}): Promise<Re
 
 export async function ckoIngest(
   url: string,
-  opts: { visual?: boolean; force?: boolean } = {},
+  opts: { visual?: boolean; force?: boolean; sourceType?: string } = {},
 ): Promise<CkoJob> {
   const res = await ckoFetch("/ingest", {
     method: "POST",
-    body: JSON.stringify({ url, visual: opts.visual ?? true, force: opts.force ?? false }),
+    body: JSON.stringify({
+      url,
+      visual: opts.visual ?? true,
+      force: opts.force ?? false,
+      /* IV2-2-4: additive. Explicit source_type lets the server skip its own
+         URL-shape inference (media-worker's _infer_source_type) and is
+         required for any non-youtube_video ingest -- omitted here keeps
+         today's youtube-only callers byte-identical. */
+      ...(opts.sourceType ? { source_type: opts.sourceType } : {}),
+    }),
   });
   return res.json() as Promise<CkoJob>;
 }

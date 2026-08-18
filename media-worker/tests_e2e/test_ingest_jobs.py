@@ -36,16 +36,27 @@ def test_ingest_missing_url_400(client):
 def test_ingest_visual_false_rejected_ine2(client):
     """I-NC2: under CKO_WRITER=media-worker, a CKO ingest without a visual
     pass is rejected -- checked before fetch_metadata (server.py:2374-2376),
-    so this needs no real URL and makes no network call."""
-    r = client.post("/ingest", json={"url": "https://example.com/de2e-test", "visual": False})
+    so this needs no real URL and makes no network call.
+
+    IV2-2-3: the URL must be youtube-shaped. I-NC2's visual-pass rule is
+    inherently youtube-specific (no "visual pass" concept exists for any
+    other source_type); a non-youtube-shaped URL is now inferred as
+    source_type=article (INGESTION-V2-SPEC.md §2.1) and hits the
+    INGEST_ARTICLE gate first instead, per that spec's own dispatch order.
+    This is the DE2E-sanctioned kind of fixture fix (the test still proves
+    I-NC2, unedited in substance) -- see DECOUPLING-IMPLEMENTATION.md's own
+    rule that a new source type must never require editing an existing
+    row's ASSERTION, only what makes the row exercise the same behavior."""
+    r = client.post("/ingest", json={"url": "https://youtube.com/watch?v=de2e-test-id", "visual": False})
     assert r.status_code == 400
     assert "visual pass is rejected" in r.json()["error"]
 
 
 def test_ingest_visual_omitted_defaults_false_and_is_rejected(client):
     """visual defaults to False (server.py:2361) -- omitting it entirely
-    must hit the same I-NC2 rejection as visual:false."""
-    r = client.post("/ingest", json={"url": "https://example.com/de2e-test"})
+    must hit the same I-NC2 rejection as visual:false. IV2-2-3: youtube-
+    shaped URL, see test_ingest_visual_false_rejected_ine2's docstring."""
+    r = client.post("/ingest", json={"url": "https://youtube.com/watch?v=de2e-test-id"})
     assert r.status_code == 400
     assert "visual pass is rejected" in r.json()["error"]
 

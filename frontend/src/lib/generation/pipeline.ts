@@ -70,12 +70,20 @@ export async function createNoteFromSources(
   };
   await emit({});
 
-  // A "youtube" input is a CKO source (P2-2, NITRO-CKO-BACKLOG.md): it goes
-  // through media-worker's real ingest job, not the client-side scrape
-  // ingest/ paths use. Every other kind is a non-CKO upload path (ADR-8) and
+  // A "youtube" or "url" input is a CKO source (P2-2, NITRO-CKO-BACKLOG.md;
+  // "url" added IV2-2-4, INGESTION-V2-SPEC.md): both go through
+  // media-worker's real ingest job, not the client-side scrape ingest/
+  // paths use. media-worker itself decides source_type (explicit below, or
+  // its own URL-shape inference) and whether article ingestion is actually
+  // enabled (INGEST_ARTICLE) -- no frontend-side flag gates this, per this
+  // codebase's own "no VITE_-prefixed config" policy (lib/cko/config.ts) and
+  // its "failures are surfaced, never silently routed around" convention: if
+  // the deployment hasn't opted in, the ingest fails with a clear,
+  // actionable error rather than silently falling back to the CORS-limited
+  // browser path. Every other kind is a non-CKO upload path (ADR-8) and
   // keeps its exact existing behavior below, untouched.
   const ckoIndices = inputs.reduce<number[]>((acc, inp, i) => {
-    if (inp.kind === "youtube") acc.push(i);
+    if (inp.kind === "youtube" || inp.kind === "url") acc.push(i);
     return acc;
   }, []);
   const otherIndices = inputs
@@ -154,6 +162,10 @@ export async function createNoteFromSources(
               }
             },
             opts.signal,
+            // IV2-2-4: explicit for "url" so media-worker doesn't have to
+            // infer from the URL shape; "youtube" keeps its own explicit
+            // value (byte-identical to the pre-IV2-2-4 default).
+            inputs[i].kind === "youtube" ? "youtube_video" : "article",
           );
 
           // P2-3: the note body is grounded fresh on the digest, not on any
@@ -193,7 +205,10 @@ export async function createNoteFromSources(
           const note: Note = {
             id: uuid(),
             title: result.title,
-            sourceKind: "youtube",
+            // IV2-2-4: reflects the actual input kind ("youtube" or "url"),
+            // not a hardcoded literal -- was always "youtube" pre-IV2-2-4
+            // since that was the only CKO-eligible kind.
+            sourceKind: inputs[i].kind,
             sourceText: "", // I-NC7: no cached source text for a CKO-backed note
             sourceId: result.sourceId,
             sourceMeta: { url: inputs[i].url, visualStatus: result.visualStatus },

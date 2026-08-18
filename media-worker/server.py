@@ -29,9 +29,11 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 
 import requests
+import sentence_transformers
 import sqlite_vec
 from flask import Flask, Response, jsonify, request, send_file
 from sentence_transformers import SentenceTransformer
@@ -41,6 +43,23 @@ from sentence_transformers import SentenceTransformer
 # and it imports nothing from here, so /reindex_all structurally cannot reach
 # it (I-NC29's "never touched by reindex").
 import artifacts
+# IV2-0-1 (INGESTION-V2-BACKLOG.md): the locator ladder's canonical parser.
+# Pure module, no side effects, no imports from server.py.
+import locator
+# IV2-0-3 (INGESTION-V2-BACKLOG.md): the fetcher registry. server.py
+# registers into it (below); it does not import from server.py (avoids a
+# circular import).
+import fetchers
+# IV2-2-3: fetchers.article/extractors.article are called DIRECTLY here,
+# NOT through the fetchers.py/extractors.py registry -- that registry has
+# never been exercised by any real caller (IV2-0-3's own finding: routing a
+# live code path through untested dispatch machinery for a registry with
+# one entry is risk for no benefit). Registering article properly into the
+# registry is deferred until a second real fetcher (Phase 3+) exists to
+# validate the abstraction against, same discipline as everywhere else in
+# this program.
+import fetchers.article
+import extractors.article
 
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 MODELS_DIR = os.environ.get("WHISPER_MODELS_DIR", "/models")
@@ -133,7 +152,17 @@ SKIP_PREFIXES = ("WEBVTT", "Kind:", "Language:", "NOTE", "STYLE")
 MEMORY_ROOT = "/home/goclaw/.goclaw/memory"
 ENTRIES = f"{MEMORY_ROOT}/entries"
 DB_PATH = f"{MEMORY_ROOT}/retrieval.db"
-model   = SentenceTransformer("all-MiniLM-L6-v2")   # baked into the image at build
+EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+model   = SentenceTransformer(EMBEDDING_MODEL_NAME)   # baked into the image at build
+
+# P1-14 (NITRO-CKO-BACKLOG.md, I-NC40): recorded on every chunk row at index
+# time (mirrors I-CKO7's extraction_method) so a future embedder swap is
+# DETECTABLE without a full reindex -- a row whose embedding_method differs
+# from this value was embedded by something else. Replacing the model itself
+# is out of scope for this constant; it only names whichever one is pinned.
+EMBEDDING_METHOD = (
+    f"sentence-transformers:{EMBEDDING_MODEL_NAME}"
+    f"@{sentence_transformers.__version__}")
 
 TS_RETRIEVAL_RE = re.compile(r"\[(\d+):(\d{2})\]")
 SRC_RE = re.compile(r"^(.+?)-(?:visual-)?\d{3}\.md$")   # filename -> source_id
@@ -178,6 +207,14 @@ def init_db():
     except sqlite3.OperationalError as e:
         if "duplicate column" not in str(e).lower():
             raise
+    try:
+        # P1-14 (I-NC40): same idiom as frame_path above -- additive column,
+        # NULL for any row indexed before this landed (an absent value is
+        # "unknown provenance", never fabricated as a match).
+        db.execute("ALTER TABLE chunks ADD COLUMN embedding_method TEXT;")
+    except sqlite3.OperationalError as e:
+        if "duplicate column" not in str(e).lower():
+            raise
     db.commit()
     db.close()
 
@@ -208,6 +245,23 @@ def first_timestamp(body):
 
 def content_type_for(path):
     return "visual" if "-visual-" in os.path.basename(path) else "transcript"
+
+def content_type_for_entry(fm, path):
+    """P1-10 (revised): CKO_TYPE_MAP=legacy (default) delegates to
+    content_type_for()'s filename heuristic, unchanged. CKO_TYPE_MAP=table
+    instead maps the entry's declared `type` frontmatter key through
+    TYPE_MAP, raising when it is absent or unlisted -- the same
+    surface-the-failure contract CKO_LOCATOR already established for a
+    missing source_type, rather than a new source type silently falling
+    through the binary transcript/visual filename guess."""
+    if CKO_TYPE_MAP == "legacy":
+        return content_type_for(path)
+    entry_type = fm.get("type")
+    if entry_type not in TYPE_MAP:
+        raise RuntimeError(
+            f"{path}: unrecognized type {entry_type!r} in frontmatter "
+            f"(CKO_TYPE_MAP=table requires a value in TYPE_MAP)")
+    return TYPE_MAP[entry_type]
 
 def source_id_of(path):
     m = SRC_RE.match(os.path.basename(path))
@@ -447,7 +501,7 @@ def index_source(sid, db):
             chunk_index = int(fm.get("chunk", "0"))
         except ValueError:
             chunk_index = 0
-        content_type = content_type_for(path)
+        content_type = content_type_for_entry(fm, path)
         frame_path = None
         if content_type == "visual":
             basename = os.path.basename(path)
@@ -472,11 +526,24 @@ def index_source(sid, db):
                     f"(CKO_LOCATOR=1 requires an explicit declaration)")
         else:
             entry_source_type = fm.get("source_type", "youtube_video")
+        # IV2-1-2 finding: first_timestamp(body) extracts a [mm:ss]-shaped
+        # substring from the BODY TEXT -- correct for youtube_video (whose
+        # chunk bodies always contain an inline timestamp from vtt_to_text)
+        # but structurally unable to represent any other locator form
+        # (e.g. an article's "§Intro"): no [mm:ss] substring exists in that
+        # body at all, so first_timestamp silently returns None for every
+        # non-video entry. A `locator:` frontmatter key -- written by
+        # _render_text_mode_entry, never by _render_entry (verified against
+        # the live corpus: zero of 2882 entries carry one) -- takes priority
+        # when present; the fallback keeps this byte-identical for the
+        # entire existing corpus, which never has one.
         cur = db.execute(
             "INSERT INTO chunks(source_id,source_type,chunk_index,timestamp,"
-            "content_type,text,md_path,frame_path) VALUES (?,?,?,?,?,?,?,?)",
+            "content_type,text,md_path,frame_path,embedding_method) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
             (sid, entry_source_type, chunk_index,
-             first_timestamp(body), content_type, body, path, frame_path))
+             fm.get("locator") or first_timestamp(body), content_type, body,
+             path, frame_path, EMBEDDING_METHOD))
         db.execute("INSERT INTO chunks_vec(rowid,embedding) VALUES (?,?)",
                    (cur.lastrowid, serialize_vec(model.encode(body).tolist())))
         n += 1
@@ -802,6 +869,59 @@ if CKO_WRITER not in ("goclaw", "media-worker"):
 # var back to "0" reverts to today's timestamp-only/md_path-present
 # behavior, byte-unchanged, per the rollback contract (§5.2).
 CKO_LOCATOR = os.environ.get("CKO_LOCATOR", "1") not in ("0", "", None)
+
+# P1-10 (revised) (NITRO-CKO-BACKLOG.md, I-NC43): "legacy" (default) keeps
+# content_type_for()'s filename-derived `-visual-` heuristic untouched --
+# byte-identical for the whole existing corpus. "table" instead reads the
+# entry's declared `type` frontmatter key through TYPE_MAP below and FAILS
+# indexing (surfaced by /index and /reindex_all's existing uncaught-exception
+# handling, same pattern CKO_LOCATOR already established) on a `type` not in
+# the table, rather than letting a new source type (e.g. "article") silently
+# fall through the binary transcript/visual filename guess. Fails closed on
+# typos rather than silently falling back to a default, matching
+# CKO_WRITER/CKO_LOCATOR's own pattern.
+CKO_TYPE_MAP = os.environ.get("CKO_TYPE_MAP", "legacy")
+if CKO_TYPE_MAP not in ("legacy", "table"):
+    raise RuntimeError(
+        f"CKO_TYPE_MAP must be 'legacy' or 'table', got {CKO_TYPE_MAP!r}")
+
+# IV2-1-2 (INGESTION-V2-BACKLOG.md, INGESTION-V2-SPEC.md §2.2): default "0"
+# -- /index accepts only {source_id} (today's sole behavior, Path A),
+# byte-unchanged. "1" additionally accepts a text-mode payload (Path B:
+# {source_id, source_type, manifest, entries, sidecar_records}), detected by
+# the presence of `entries` in the request body. Path A is untouched either
+# way; this flag only widens what /index additionally accepts.
+INDEX_TEXT_MODE = os.environ.get("INDEX_TEXT_MODE", "0") not in ("0", "", None)
+
+# IV2-2-3 (INGESTION-V2-BACKLOG.md, INGESTION-V2-SPEC.md §2.1): default "0"
+# -- /ingest rejects a non-youtube_video source_type outright (see
+# _infer_source_type below), byte-unchanged for the existing youtube-only
+# path. "1" additionally routes source_type=article (explicit or inferred)
+# to the article fetcher/extractor via the job queue. Requires
+# CKO_WRITER=media-worker AND INDEX_TEXT_MODE=1 regardless of this flag --
+# article ingestion writes through write_and_index_from_payload (IV2-1-2),
+# which itself requires CKO_TYPE_MAP=table (checked there, not duplicated
+# here).
+INGEST_ARTICLE = os.environ.get("INGEST_ARTICLE", "0") not in ("0", "", None)
+
+# type -> content_type. Deliberately narrow to the two values the corpus
+# carries today (AC-42): a new source type's `type` value is added here
+# explicitly as that type is built, never inferred from its name.
+#
+# IV2-1-2 finding: "text" is added here now because text-mode /index (any
+# non-video source_type) HARD-REQUIRES CKO_TYPE_MAP=table to index
+# correctly -- content_type_for()'s legacy filename heuristic is binary
+# (transcript/visual via "-visual-" in the filename) and has no way to
+# represent "text"; every text-mode chunk would silently resolve to
+# "transcript" under legacy mode. write_and_index_from_payload enforces
+# this precondition explicitly (fails loudly, not silently) rather than
+# letting a misconfigured deployment write CKO entries that then
+# misclassify at every future /reindex_all.
+TYPE_MAP = {
+    "video_transcript": "transcript",
+    "video_visual": "visual",
+    "text": "text",
+}
 
 # CKO C2 / I-CKO6: structured fields must be emitted by Qwen3-VL directly, in
 # a call separate from _describe_frame's prose caption -- never post-processed
@@ -2069,6 +2189,77 @@ def _render_entry(vid, wtype, kind, idx, title, channel, url, upload_date,
     )
 
 
+# IV2-1-1 (INGESTION-V2-BACKLOG.md): the three atomic-write mechanics
+# extracted from write_cko_entries below, so IV2-1-2's future text-mode
+# /index payload writer can share them rather than reimplementing the same
+# stage-dir/rename/stale-cleanup idiom a second time. Deliberately NOT a
+# single write_cko_entries_from_normalized(normalized_doc) covering
+# frontmatter/manifest CONSTRUCTION too: youtube_video's manifest carries
+# fields (transcript_source, visual_pass, visual_distinct_count) with no
+# obvious generic shape, and there is still only one real source_type to
+# design a shared schema against -- exactly the "wrong abstraction from one
+# example" risk IV2-0-1 already found once this session (the /digest
+# windowing-gate branch). What genuinely IS identical regardless of
+# source_type is the WRITE MECHANICS (how entries/sidecar/manifest reach
+# disk safely), so that's what's shared; content construction stays with
+# each caller.
+
+
+def _atomic_write_entries(mem_dir, source_id, entries):
+    """Stage every (filename, content) pair in a temp dir under mem_dir,
+    then atomically rename each into place only once all are staged
+    successfully (a mid-write crash never leaves a partial entry set
+    visible), then remove any stale ${source_id}-*.md file NOT in this
+    write's name set (existing re-ingest/regenerate cleanup semantics).
+    Raises without renaming anything if staging any entry fails. Returns
+    the set of filenames written."""
+    stage_dir = tempfile.mkdtemp(prefix=f".stage-{source_id}.", dir=mem_dir)
+    new_set = {name for name, _ in entries}
+    try:
+        for name, content in entries:
+            with open(os.path.join(stage_dir, name), "w", encoding="utf-8") as fh:
+                fh.write(content)
+        for name in new_set:
+            os.replace(os.path.join(stage_dir, name), os.path.join(mem_dir, name))
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+    for old in glob.glob(f"{mem_dir}/{source_id}-*.md"):
+        if os.path.basename(old) not in new_set:
+            os.remove(old)
+    return new_set
+
+
+def _atomic_write_sidecar(mem_dir, source_id, structured_records):
+    """Atomically write ${source_id}-sidecar.json when structured_records is
+    non-empty, else remove any stale sidecar from a prior ingest that no
+    longer has Level-1a/1b content. Callers gate structured_records'
+    CONTENTS on whatever flag applies to them (e.g. CKO_LEVEL1A) before
+    calling this -- this function only checks non-emptiness, not any flag,
+    so it stays correct for any future caller's own gating."""
+    sidecar_path = f"{mem_dir}/{source_id}-sidecar.json"
+    if structured_records:
+        sidecar = json.dumps({"source_id": source_id, "records": structured_records},
+                              ensure_ascii=False, separators=(",", ":"))
+        tmp = f"{sidecar_path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(sidecar)
+        os.replace(tmp, sidecar_path)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(sidecar_path)
+
+
+def _atomic_write_manifest(mem_dir, source_id, manifest_dict):
+    """Atomically write ${source_id}-manifest.json (temp file + rename,
+    matching every other CKO write path's idiom)."""
+    manifest_path = f"{mem_dir}/{source_id}-manifest.json"
+    tmp = f"{manifest_path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(manifest_dict, ensure_ascii=False, separators=(",", ":")))
+    os.replace(tmp, manifest_path)
+
+
 def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
     """P1-1 (NITRO-CKO-BACKLOG.md, ADR-1, I-NC24): ports
     goclaw/tools/_write_memory_entries.sh (chunking, frontmatter, staged
@@ -2078,6 +2269,12 @@ def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
     fields AC-23 exempts (ingested, summary, tags, ingest_timestamp). Only
     called when CKO_WRITER=media-worker; the bash path is untouched and
     remains the default.
+
+    IV2-1-1: the write MECHANICS (stage/rename/cleanup, sidecar, manifest)
+    now live in the three _atomic_write_* helpers above, shared with
+    IV2-1-2's future text-mode writer. Frontmatter/manifest CONSTRUCTION
+    below is unchanged -- still youtube_video-specific, still calls
+    _render_entry exactly as before.
 
     Level 1b (transcript fact extraction) is NOT ported here: it is gated by
     CKO_LEVEL1B, which is 0 across the entire corpus today (I-NC17 -- fact
@@ -2106,21 +2303,15 @@ def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
     tags_json = _json_scalar(tags)
     ingested = time.strftime("%Y-%m-%d", time.gmtime())
 
-    stage_dir = tempfile.mkdtemp(prefix=f".stage-{vid}.", dir=mem_dir)
-    new_set: set[str] = set()
-    total = 0
+    entries = []          # [(filename, content), ...] for _atomic_write_entries
     structured_records = []
 
-    def _write(wtype, kind, infix, seq, body, frame=None):
-        nonlocal total
+    def _add(wtype, kind, infix, seq, body, frame=None):
         name = f"{vid}{infix}-{seq:03d}.md"
         content = _render_entry(vid, wtype, kind, seq, title, channel, url,
                                  upload_date, ingested, source, tags_json,
                                  summary, body, source_type)
-        with open(os.path.join(stage_dir, name), "w", encoding="utf-8") as fh:
-            fh.write(content)
-        new_set.add(name)
-        total += 1
+        entries.append((name, content))
         if kind == "visual" and CKO_LEVEL1A and frame is not None:
             structured_records.append({
                 "source_id": vid, "content_type": "visual", "chunk_index": seq,
@@ -2132,33 +2323,17 @@ def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
             })
 
     frames = (visual or {}).get("frames") or []
-    try:
-        for seqnum, body in enumerate(_chunk_stream(raw), start=1):
-            _write("video_transcript", "transcript", "", seqnum, body)
-        for frame in frames:
-            ts, text = frame["timestamp"], frame["text"]
-            _write("video_visual", "visual", "-visual", frame["seq"],
-                   f"{ts} {text}", frame=frame)
-        for name in new_set:
-            os.replace(os.path.join(stage_dir, name), os.path.join(mem_dir, name))
-    finally:
-        shutil.rmtree(stage_dir, ignore_errors=True)
+    for seqnum, body in enumerate(_chunk_stream(raw), start=1):
+        _add("video_transcript", "transcript", "", seqnum, body)
+    for frame in frames:
+        ts, text = frame["timestamp"], frame["text"]
+        _add("video_visual", "visual", "-visual", frame["seq"],
+             f"{ts} {text}", frame=frame)
 
-    for old in glob.glob(f"{mem_dir}/{vid}-*.md"):
-        if os.path.basename(old) not in new_set:
-            os.remove(old)
+    new_set = _atomic_write_entries(mem_dir, vid, entries)
+    total = len(new_set)
 
-    sidecar_path = f"{mem_dir}/{vid}-sidecar.json"
-    if CKO_LEVEL1A and structured_records:
-        sidecar = json.dumps({"source_id": vid, "records": structured_records},
-                              ensure_ascii=False, separators=(",", ":"))
-        tmp = f"{sidecar_path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(sidecar)
-        os.replace(tmp, sidecar_path)
-    else:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(sidecar_path)
+    _atomic_write_sidecar(mem_dir, vid, structured_records)
 
     distinct_count = _distinct_visual_count([f.get("text", "") for f in frames])
     visual_manifest = ({k: v for k, v in visual.items() if k != "frames"}
@@ -2177,13 +2352,137 @@ def write_cko_entries(meta, gen, raw, source, visual, mem_dir=None):
     }
     manifest["visual_distinct_count"] = distinct_count
 
-    manifest_path = f"{mem_dir}/{vid}-manifest.json"
-    tmp = f"{manifest_path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
-    os.replace(tmp, manifest_path)
+    _atomic_write_manifest(mem_dir, vid, manifest)
 
     return total
+
+
+def _render_text_mode_entry(source_id, source_type, chunk_index, locator_val,
+                             title, url, ingested, source, tags_json, summary, text):
+    """IV2-1-2 (INGESTION-V2-SPEC.md §2.4): frontmatter for a text-mode
+    entry (article/pdf_born/pdf_ocr/repo). Deliberately separate from
+    _render_entry (youtube's 13-key, positional, video-specific renderer --
+    left completely untouched, zero risk to the existing corpus) rather
+    than retrofitted with a per-source-type key-omission table bolted onto
+    it: the same "don't design a shared abstraction from one example"
+    caution IV2-1-1 already applied to the write mechanics, applied here to
+    frontmatter shape. `video_id`, `channel`, `upload_date` are never
+    emitted (spec §2.4: none has meaning for a non-video source). `type` is
+    always "text" -- the only content_type any Stage-1 per-medium runbook
+    in the spec produces; TYPE_MAP maps it to content_type="text" (added
+    alongside this function)."""
+    lines = [
+        "---",
+        "type: text",
+        f"source_type: {source_type}",
+        f"source_id: {source_id}",
+        f"chunk: {chunk_index}",
+        f"locator: {locator_val}",
+        f"title: {_json_scalar(title)}",
+    ]
+    if url:
+        lines.append(f"url: {url}")
+    lines.append(f"ingested: {ingested}")
+    lines.append(f"source: {source}")
+    lines.append(f"tags: {tags_json}")
+    lines.append(f"summary: {_json_scalar(summary)}")
+    lines.append("---")
+    lines.append("")
+    lines.append(f"# {title or source_id} — part {chunk_index}")
+    lines.append("")
+    lines.append(text)
+    return "\n".join(lines)
+
+
+def write_and_index_from_payload(payload, db, mem_dir=None):
+    """IV2-1-2 (INGESTION-V2-BACKLOG.md, INGESTION-V2-SPEC.md §2.2): the
+    shared write seam for any non-video source_type. Text-mode ingestion
+    HARD-REQUIRES CKO_TYPE_MAP=table (see TYPE_MAP's own comment) -- checked
+    here, first, before anything is written, so a misconfigured deployment
+    fails loudly rather than silently writing chunks that misclassify at
+    every future /reindex_all.
+
+    Idempotency and the source_id charter mirror /ingest's own P1-3 logic
+    exactly (existing_ids computed once; already-indexed without `force` is
+    a no-op rejection; charter is checked only for a genuinely new id).
+
+    Raises ValueError for a malformed payload or a charter violation (caller
+    maps to 400), FileExistsError when already indexed without `force`
+    (caller maps to 409) -- index_source's own exceptions (e.g.
+    sqlite3.OperationalError) propagate unchanged, same as Path A.
+
+    Returns (source_id, source_type, n_indexed)."""
+    if CKO_TYPE_MAP != "table":
+        raise ValueError(
+            "text-mode /index requires CKO_TYPE_MAP=table -- under 'legacy', "
+            "every text-mode chunk's content_type would silently resolve to "
+            "'transcript' via the filename heuristic")
+
+    mem_dir = mem_dir or ENTRIES
+    os.makedirs(mem_dir, exist_ok=True)
+
+    source_id = payload.get("source_id")
+    source_type = payload.get("source_type")
+    entries_in = payload.get("entries") or []
+    manifest_in = payload.get("manifest") or {}
+    sidecar_records = payload.get("sidecar_records") or []
+    force = bool(payload.get("force", False))
+
+    if not source_id:
+        raise ValueError("missing source_id")
+    if not source_type:
+        raise ValueError("missing source_type")
+    if not entries_in:
+        raise ValueError("missing entries")
+
+    existing_ids = _existing_source_ids()
+    if source_id in existing_ids and not force:
+        raise FileExistsError(source_id)
+    if source_id not in existing_ids:
+        charter_error = _validate_source_id_charter(source_id, existing_ids)
+        if charter_error:
+            raise ValueError(charter_error)
+
+    title = manifest_in.get("title") or ""
+    url = manifest_in.get("url") or ""
+    ingested = manifest_in.get("ingested") or time.strftime("%Y-%m-%d", time.gmtime())
+    source = manifest_in.get("source") or ""
+    tags_json = _json_scalar(manifest_in.get("tags") or [])
+    summary = manifest_in.get("summary") or ""
+
+    entries_out = []
+    for e in entries_in:
+        if "chunk_index" not in e:
+            raise ValueError(f"entry missing chunk_index: {e!r}")
+        try:
+            chunk_index = int(e["chunk_index"])
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"entry chunk_index must be an integer: {e['chunk_index']!r}") from None
+        name = f"{source_id}-{chunk_index:03d}.md"
+        content = _render_text_mode_entry(
+            source_id=source_id, source_type=source_type, chunk_index=chunk_index,
+            locator_val=e.get("locator") or "", title=title, url=url,
+            ingested=ingested, source=source, tags_json=tags_json,
+            summary=summary, text=e.get("text") or "")
+        entries_out.append((name, content))
+
+    new_set = _atomic_write_entries(mem_dir, source_id, entries_out)
+    total = len(new_set)
+
+    _atomic_write_sidecar(mem_dir, source_id, sidecar_records)
+
+    manifest = {
+        "source_id": source_id,
+        "source_type": source_type,
+        "title": title,
+        "ingest_timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "chunks_written": total,
+    }
+    _atomic_write_manifest(mem_dir, source_id, manifest)
+
+    n = index_source(source_id, db)
+    return source_id, source_type, n
 
 
 def _acquire_transcript_and_visual(url, workdir, want_visual, source_id):
@@ -2204,6 +2503,25 @@ def _acquire_transcript_and_visual(url, workdir, want_visual, source_id):
             download_video(url, workdir, max_height=source_max_height),
             workdir, source_id=source_id)
     return transcript, source, visual
+
+
+# IV2-0-3 (INGESTION-V2-BACKLOG.md): registers the youtube_video fetcher in
+# fetchers.py's registry. Additive only -- /ingest below still calls
+# fetch_metadata and _acquire_transcript_and_visual directly, unchanged; this
+# registration has no reader anywhere in this file today. It exists so
+# fetchers.Fetcher's two-phase calling convention is pinned and testable
+# ahead of Phase 2 registering a second, real fetcher.
+def _youtube_resolve_meta(url):
+    return fetch_metadata(url)
+
+
+def _youtube_acquire(url, workdir, meta, want_visual, source_id):
+    transcript, source, visual = _acquire_transcript_and_visual(
+        url, workdir, want_visual, source_id)
+    return {"transcript": transcript, "source": source, "visual": visual}
+
+
+fetchers.register("youtube_video", fetchers.Fetcher(_youtube_resolve_meta, _youtube_acquire))
 
 
 # P1-3 (NITRO-CKO-BACKLOG.md, I-NC1, I-NC24, I-NC39): idempotency and the
@@ -2234,6 +2552,70 @@ def _validate_source_id_charter(source_id, existing_ids):
             return (f"source_id {source_id!r} is a prefix of, or prefixed "
                     f"by, existing source_id {existing!r} -- rejected "
                     f"(stale-chunk cleanup globs on the id, I-NC39)")
+    return None
+
+
+# IV2-0-2 (INGESTION-V2-BACKLOG.md, ADR-29): tracking query params stripped
+# during URL canonicalization for article source_id derivation below. Not
+# used for the actual fetch URL (Phase 2's fetcher uses the URL as given) --
+# only for computing a stable id independent of how a link was shared.
+_TRACKING_PARAM_PREFIXES = ("utm_",)
+_TRACKING_PARAMS = frozenset({"fbclid", "gclid"})
+
+
+def canonicalize_url(url):
+    """INGESTION-V2-SPEC.md §3.1: lowercase host, strip the scheme's default
+    port, drop #fragment, strip tracking query params (utm_*, fbclid,
+    gclid). Path case is retained. Two URLs differing only in these respects
+    (e.g. shared with and without a utm_source tag) must hash to the same
+    source_id."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    default_port = {"http": 80, "https": 443}.get(parts.scheme)
+    netloc = host if parts.port in (None, default_port) else f"{host}:{parts.port}"
+    kept = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+            if not k.lower().startswith(_TRACKING_PARAM_PREFIXES)
+            and k.lower() not in _TRACKING_PARAMS]
+    return urllib.parse.urlunsplit(
+        (parts.scheme.lower(), netloc, parts.path, urllib.parse.urlencode(kept), ""))
+
+
+def source_id_for(source_type, meta):
+    """IV2-0-2 (INGESTION-V2-BACKLOG.md, ADR-29): deterministic source_id
+    derivation for source types beyond youtube_video/course_recording --
+    those two keep their existing derivation (yt-dlp's video_id, resolved
+    and charter-validated at /ingest's one existing call site, unchanged and
+    not duplicated here). Returns None for youtube_video/course_recording or
+    any type/meta combination with no defined derivation; the caller decides
+    what an unhandled case means (there is no live caller yet -- Phase 2+
+    builds the /ingest handling that will call this; pinned now, same
+    precedent as locator.py's article/pdf_born/pdf_ocr/repo ladder entries,
+    so the formula is fixed and unit-tested ahead of the first real ingest
+    of that type). Every prefix below is charter-safe by construction
+    (SOURCE_ID_RE, _validate_source_id_charter's bidirectional-prefix rule):
+    a distinct short literal prefix per source_type makes a cross-type
+    collision structurally impossible, on top of the hash collision already
+    being astronomically unlikely within one type."""
+    if source_type == "article":
+        url = meta.get("url")
+        if not url:
+            return None
+        digest = hashlib.sha1(canonicalize_url(url).encode()).hexdigest()[:16]
+        return f"art-{digest}"
+    if source_type in ("pdf_born", "pdf_ocr"):
+        content = meta.get("content_bytes")
+        if not content:
+            return None
+        prefix = "pdfb" if source_type == "pdf_born" else "pdfo"
+        digest = hashlib.sha1(content).hexdigest()[:16]
+        return f"{prefix}-{digest}"
+    if source_type == "repo":
+        owner, name, commit_sha = (
+            meta.get("owner"), meta.get("name"), meta.get("commit_sha"))
+        if not (owner and name and commit_sha):
+            return None
+        digest = hashlib.sha1(f"{owner}/{name}@{commit_sha}".encode()).hexdigest()[:16]
+        return f"repo-{digest}"
     return None
 
 
@@ -2373,16 +2755,81 @@ def _run_ingest_job(job_id, meta, url, want_visual):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def _run_article_ingest_job(job_id, source_id, url):
+    """IV2-2-3: the article ingestion transaction: fetch -> extract ->
+    write+index -> terminal. Does NOT hold LOCK_PATH (the GPU/whisper lock)
+    -- article fetch/extract is pure CPU+network, no GPU contention, unlike
+    video's transcript/visual passes -- but DOES hold _indexing_lock for the
+    write+index step, matching /index's own Path B (both write through
+    write_and_index_from_payload, so both must serialize against it and
+    against /reindex_all the same way)."""
+    _update_job(job_id, state="running")
+    try:
+        _stage_start(job_id, "acquire")
+        fetched = fetchers.article.fetch(url)
+        _stage_end(job_id, "acquire")
+
+        _stage_start(job_id, "extract")
+        extracted = extractors.article.extract(fetched["html"])
+        _stage_end(job_id, "extract")
+
+        _stage_start(job_id, "write")
+        payload = {
+            "source_id": source_id,
+            "source_type": "article",
+            "manifest": {
+                "title": extracted["title"] or url,
+                "url": url,
+                "ingested": time.strftime("%Y-%m-%d", time.gmtime()),
+                "source": "server-fetch",
+            },
+            "entries": [
+                {"content_type": "text", "chunk_index": i,
+                 "locator": e["locator"], "text": e["text"]}
+                for i, e in enumerate(extracted["entries"], start=1)
+            ],
+        }
+        if not _indexing_lock.acquire(blocking=True, timeout=60):
+            raise RuntimeError("indexing lock unavailable after 60s")
+        try:
+            db = get_db()
+            try:
+                write_and_index_from_payload(payload, db)
+                db.commit()
+            finally:
+                db.close()
+        finally:
+            _indexing_lock.release()
+        _stage_end(job_id, "write")
+
+        _update_job(job_id, state="succeeded", stage=None)
+    except Exception as exc:  # noqa: BLE001 - the job record IS the error surface
+        _update_job(job_id, state="failed", stage=None, error=str(exc))
+
+
 def _job_worker():
     """Single background worker -- ingestion stays serialized to one active
     job (I-NC25; the GPU and model server are single-slot). A bounded queue
-    (not this thread) is what makes admission beyond capacity explicit."""
+    (not this thread) is what makes admission beyond capacity explicit.
+
+    IV2-2-3: dispatches on the queue item's "kind" -- "video" (unchanged
+    _run_ingest_job) or "article" (_run_article_ingest_job). Article jobs
+    share this SAME single-worker serialization even though they don't need
+    the GPU lock, matching Stage 1's documented =1 ingest concurrency
+    (INGESTION-V2-SPEC.md §5) rather than introducing concurrent ingestion
+    now."""
     while True:
-        job_id, meta, url, want_visual = _job_queue.get()
+        item = _job_queue.get()
         try:
-            _run_ingest_job(job_id, meta, url, want_visual)
+            if item["kind"] == "video":
+                _run_ingest_job(item["job_id"], item["meta"], item["url"],
+                                item["want_visual"])
+            elif item["kind"] == "article":
+                _run_article_ingest_job(item["job_id"], item["source_id"],
+                                        item["url"])
         except Exception:  # noqa: BLE001 - must never kill the worker thread
-            app.logger.exception("job %s crashed outside its own handler", job_id)
+            app.logger.exception("job %s crashed outside its own handler",
+                                 item.get("job_id"))
         finally:
             _job_queue.task_done()
 
@@ -2398,6 +2845,50 @@ def get_job(job_id):
     return jsonify(**record)
 
 
+_YOUTUBE_URL_RE = re.compile(
+    r"^https?://(www\.)?(youtube\.com/|youtu\.be/)", re.IGNORECASE)
+
+
+def _infer_source_type(url):
+    """IV2-2-3 (INGESTION-V2-SPEC.md §2.1's inference table, partial): only
+    youtube_video has a real pattern rule so far. Anything else defaults to
+    "article" -- the only other source_type with a real fetcher/extractor
+    pair built so far (Phase 2); repo/pdf_born/pdf_ocr's inference rules are
+    added when THEIR fetchers exist (Phase 3+), not speculatively here."""
+    if _YOUTUBE_URL_RE.match(url or ""):
+        return "youtube_video"
+    return "article"
+
+
+def _ingest_article(url, body):
+    """IV2-2-3: admission for source_type=article. Fast (no network):
+    source_id is a pure hash of the canonicalized URL (ADR-29), so
+    idempotency/charter can be checked before any queue entry -- unlike
+    youtube's fetch_metadata, no network round trip is needed first."""
+    force = bool(body.get("force", False))
+    source_id = source_id_for("article", {"url": url})
+
+    existing_ids = _existing_source_ids()
+    if source_id in existing_ids and not force:
+        job = _new_job(source_id, url, False, state="already_ingested")
+        return jsonify(job_id=job["job_id"], source_id=job["source_id"],
+                       state=job["state"]), 202
+    if source_id not in existing_ids:
+        charter_error = _validate_source_id_charter(source_id, existing_ids)
+        if charter_error:
+            return jsonify(error=charter_error), 400
+
+    job = _new_job(source_id, url, False)
+    try:
+        _job_queue.put_nowait(
+            {"kind": "article", "job_id": job["job_id"], "url": url,
+             "source_id": source_id})
+    except queue.Full:
+        return jsonify(error="ingest queue is full, try again later"), 503
+    return jsonify(job_id=job["job_id"], source_id=job["source_id"],
+                   state=job["state"]), 202
+
+
 @app.post("/ingest")
 def ingest():
     body = request.get_json(force=True, silent=True) or {}
@@ -2405,6 +2896,42 @@ def ingest():
     want_visual = bool(body.get("visual", False))
     if not url:
         return jsonify(error="missing url"), 400
+
+    # IV2-2-3 (INGESTION-V2-SPEC.md §2.1): explicit source_type wins;
+    # otherwise inferred from the URL. Checked BEFORE the visual-pass
+    # requirement below, which is youtube-specific and must not apply to a
+    # non-video source.
+    effective_source_type = body.get("source_type") or _infer_source_type(url)
+
+    if effective_source_type != "youtube_video":
+        # Article ingestion (and any future non-video type) dispatches here,
+        # BEFORE the youtube-only synchronous path below, so it can never
+        # fall through to fetch_metadata/_acquire_transcript_and_visual
+        # (yt-dlp/whisper-specific) regardless of CKO_WRITER's value.
+        #
+        # CKO_WRITER deliberately plays NO role in this branch. It exists to
+        # choose between TWO writer implementations of the SAME thing for
+        # video (goclaw's bash script vs. media-worker's Python path,
+        # ADR-1) -- a distinction that only exists because goclaw's bash
+        # writer predates media-worker's and both still need to coexist
+        # until AC-23 passes. Articles (and every other non-video type) have
+        # exactly ONE writer, ever: media-worker's own
+        # write_and_index_from_payload (IV2-1-2), called directly by
+        # _run_article_ingest_job -- goclaw's bash scripts are 100%
+        # youtube-specific and have no article equivalent to coexist with.
+        # An earlier version of this branch incorrectly gated article
+        # ingestion on CKO_WRITER=media-worker by over-generalizing from the
+        # video case; fixed 2026-08-18 after it produced exactly the
+        # confusing, unnecessary rejection this comment now explains against
+        # on the live stack (which runs CKO_WRITER=goclaw for video, for
+        # reasons that never applied to articles in the first place).
+        if effective_source_type == "article":
+            if not INGEST_ARTICLE:
+                return jsonify(error="article ingestion is not enabled "
+                               "(INGEST_ARTICLE=0)"), 400
+            return _ingest_article(url, body)
+        return jsonify(error=f"unsupported source_type: "
+                       f"{effective_source_type!r}"), 400
 
     # P1-4 (I-NC2): a CKO ingest without a visual pass is a product defect,
     # not a variant -- rejected, not silently accepted. Only enforced when
@@ -2446,7 +2973,9 @@ def ingest():
 
         job = _new_job(source_id, url, want_visual)
         try:
-            _job_queue.put_nowait((job["job_id"], meta, url, want_visual))
+            _job_queue.put_nowait(
+                {"kind": "video", "job_id": job["job_id"], "meta": meta,
+                 "url": url, "want_visual": want_visual})
         except queue.Full:
             return jsonify(error="ingest queue is full, try again later"), 503
         return jsonify(job_id=job["job_id"], source_id=job["source_id"],
@@ -2482,7 +3011,41 @@ _indexing_lock = threading.Lock()
 
 @app.post("/index")
 def index_endpoint():
-    sid = (request.get_json(force=True, silent=True) or {}).get("source_id")
+    payload = request.get_json(force=True, silent=True) or {}
+    sid = payload.get("source_id")
+
+    # IV2-1-2 (INGESTION-V2-SPEC.md §2.2): text-mode payload (Path B),
+    # detected by the presence of `entries`. Path A (below) is the ONLY path
+    # reachable when INDEX_TEXT_MODE is off (default) or `entries` is
+    # absent -- byte-identical to pre-IV2-1-2 behavior in that case.
+    if INDEX_TEXT_MODE and payload.get("entries") is not None:
+        if not _indexing_lock.acquire(blocking=False):
+            return jsonify(error="indexing already in progress"), 423
+        try:
+            db = get_db()
+            # Same db.close()-on-every-path discipline as Path A below (DE2E-E1
+            # finding): write_and_index_from_payload's own index_source() call
+            # can raise something other than the three caught here (e.g.
+            # CKO_LOCATOR=1's missing-source_type RuntimeError, which cannot
+            # actually occur for a text-mode entry since source_type is always
+            # written, but the propagation discipline must match Path A's
+            # documented "index_source's own exceptions propagate unchanged"
+            # contract regardless).
+            try:
+                source_id, source_type, n = write_and_index_from_payload(payload, db)
+                db.commit()
+            except FileExistsError:
+                return jsonify(error="already_indexed", source_id=sid), 409
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
+            except sqlite3.OperationalError as exc:
+                return jsonify(error=str(exc)), 503
+            finally:
+                db.close()
+            return jsonify(indexed=n, source_id=source_id, source_type=source_type)
+        finally:
+            _indexing_lock.release()
+
     if not sid:
         return jsonify(error="missing source_id"), 400
     if not _indexing_lock.acquire(blocking=False):
@@ -2766,9 +3329,27 @@ def retrieve_endpoint():
 def _ts_seconds(ts):
     """'[mm:ss]' -> int seconds for timeline ordering; unparseable sorts last.
     Handles unbounded minutes (a 90-min video yields '[90:12]'), unlike
-    TS_RETRIEVAL_RE which caps minutes at two digits."""
-    m = re.match(r"\[(\d+):(\d+)\]", ts or "")
-    return int(m.group(1)) * 60 + int(m.group(2)) if m else 1 << 30
+    TS_RETRIEVAL_RE which caps minutes at two digits.
+
+    IV2-0-1: thin wrapper over locator.parse("youtube_video", ...) --
+    verified byte-identical against every one of the 1572 distinct
+    `chunks.timestamp` values in the live corpus before this wrapper
+    existed (locator.py's module docstring), so this function's return
+    value is unchanged for any real input. No production call site invokes
+    it anymore: /digest's sort now calls locator.sort_key(source_type)
+    directly, since it must order by whichever locator form the source
+    actually has, not just youtube_video's. Retained as a standalone,
+    separately-unit-tested pure function (AC-2's regression-coverage
+    requirement, and its historical name referenced elsewhere in the
+    docs/comments).
+
+    One narrowing on a synthetic (never-real) input: this used a
+    non-anchored re.match before IV2-0-1 and silently tolerated trailing
+    garbage ("[12:34]junk" -> 754); locator.py's grammar rejects it (matches
+    _digest_secs, which already did). Safe only because this function has
+    zero production callers left -- see TimestampParserConsistencyTests."""
+    parsed = locator.parse("youtube_video", ts)
+    return parsed[0] * 60 + parsed[1] if parsed is not None else locator.SENTINEL_LAST
 
 
 # P2-1 (NITRO-CKO-BACKLOG.md, I-NC4, I-NC5, I-NC30): port of
@@ -2787,28 +3368,22 @@ def _ts_seconds(ts):
 # placed + unplaced == n_chunks always (AC-22). For every source in the
 # current corpus every chunk has a parseable timestamp, so this section is
 # always empty today and never perturbs byte parity with digest.sh (AC-39).
-_DIGITS_RE = re.compile(r"^[0-9]+$")
 _CAPTION_HEADING_RE = re.compile(r"^#[^\n]*\n\n")
 _CAPTION_TS_RE = re.compile(r"^\[[0-9]+:[0-9]{2}\][ ]*")
 
 
 def _digest_secs(ts):
-    """Port of digest.sh's `secs`: strips at most one leading '[' and one
-    trailing ']', splits on ':', and requires exactly two all-digit parts of
-    ANY length (not capped at 2, unlike _ts_seconds/TS_RETRIEVAL_RE
-    elsewhere in this file -- a different, more lenient rule specific to
-    this renderer, ported as-is)."""
-    if ts is None:
-        return None
-    s = ts
-    if s.startswith("["):
-        s = s[1:]
-    if s.endswith("]"):
-        s = s[:-1]
-    parts = s.split(":")
-    if len(parts) != 2 or not _DIGITS_RE.match(parts[0]) or not _DIGITS_RE.match(parts[1]):
-        return None
-    return int(parts[0]) * 60 + int(parts[1])
+    """Port of digest.sh's `secs` (AC-39's byte-parity target).
+
+    IV2-0-1: thin wrapper over locator.parse("youtube_video", ...) -- the
+    grammar locator._parse_mmss implements IS this function's original
+    body, moved verbatim; verified byte-identical against every one of the
+    1572 distinct `chunks.timestamp` values in the live corpus before this
+    wrapper existed, so AC-39's byte-parity commitment with digest.sh is
+    unaffected. The one addition (ss<60) matches what the live corpus
+    already satisfies universally -- see locator.py's module docstring."""
+    parsed = locator.parse("youtube_video", ts)
+    return parsed[0] * 60 + parsed[1] if parsed is not None else None
 
 
 def _digest_fmt(total_seconds):
@@ -2972,6 +3547,48 @@ def render_windowed_digest(chunks, window_sec=180, collapse=False):
     return "\n".join(values) + "\n"
 
 
+def _render_unwindowed_item(item):
+    """IV2-0-1 sibling of _render_digest_item, for a source_type outside
+    locator.uses_minute_windowing. Does not call _digest_tshow: that
+    function's bracket-wrap is a [mm:ss]-specific display convention
+    (digest.sh's `tshow`), and forcing e.g. an article's `§Intro#2` locator
+    through it would render the nonsensical `[§Intro#2]`. Shows the raw
+    locator string as-is instead."""
+    loc = item.get("locator") or item.get("timestamp") or "(no locator)"
+    line = f"{loc} ({item.get('content_type')}) {item.get('text')}"
+    fp = item.get("frame_path")
+    if fp:
+        line += f"\nframe: /{_strip_one_leading_slash(fp)}"
+    line += _digest_corrected_line(item)
+    line += "\n---"
+    return line
+
+
+def render_unwindowed_digest(chunks):
+    """INGESTION-V2-SPEC.md §3.2 Stage-1 fallback: for a source_type whose
+    locator is not minute-windowable (locator.uses_minute_windowing is
+    False), the digest is every chunk in locator sort order with no window
+    buckets -- there is no minute axis to bucket against. `chunks` is
+    already locator-sorted by digest_endpoint's own ordering (IV2-0-1), so
+    this only renders; it never re-sorts.
+
+    No real non-youtube_video/course_recording source exists in the corpus
+    yet (INGESTION-V2-BACKLOG.md IV2-0-1's own scope note), so this path is
+    exercised only by synthetic unit-test fixtures until a later phase
+    lands a real second source_type; it is otherwise dead code on today's
+    corpus, by construction (uses_minute_windowing is true for every real
+    row today)."""
+    ntot = len(chunks)
+    values = [f"=== DIGEST — {ntot} chunk(s), locator order "
+              f"(no minute windowing for this source type) ===", ""]
+    if not chunks:
+        values.append("(no indexed content for this source)")
+    else:
+        for item in chunks:
+            values.append(_render_unwindowed_item(item))
+    return "\n".join(values) + "\n"
+
+
 @app.post("/digest")
 def digest_endpoint():
     """Whole-video read path (Option 1). Unlike /retrieve's top-k relevance slice,
@@ -2986,12 +3603,25 @@ def digest_endpoint():
         return jsonify(source_id=sid, chunks=[])
     db = get_db()
     rows = db.execute(
-        "SELECT timestamp, content_type, text, frame_path, chunk_index "
-        "FROM chunks WHERE source_id=?", (sid,)).fetchall()
+        "SELECT timestamp, content_type, text, frame_path, chunk_index, "
+        "source_type FROM chunks WHERE source_id=?", (sid,)).fetchall()
     db.close()
-    # Timeline order; ties (same [mm:ss], or unstamped) fall back to chunk_index so a
-    # video's transcript and visual streams interleave coherently and deterministically.
-    rows = sorted(rows, key=lambda r: (_ts_seconds(r[0]), r[1], r[4]))
+    # IV2-0-1 (INGESTION-V2-SPEC.md §3.2): a source's rows all share one
+    # source_type (set once at index time, per row -- see index_source).
+    # Default to youtube_video for an empty/unknown sid so the pre-IV2-0-1
+    # windowed path (today's only real case) is unaffected when no rows are
+    # found -- byte-identical to prior behavior for that case.
+    effective_source_type = rows[0][5] if rows else "youtube_video"
+    # Timeline order; ties (same locator, or unplaceable) fall back to
+    # chunk_index so a source's transcript and visual streams interleave
+    # coherently and deterministically. Routed through locator.sort_key so a
+    # non-mm:ss source_type orders by its own ladder form (CKO-SPEC.md §4.4)
+    # rather than being coerced through the mm:ss grammar -- verified
+    # byte-identical to the prior _ts_seconds-only sort for every value in
+    # the live corpus (IV2-0-1; youtube_video is the only source_type any
+    # real row has, so this is the only path actually exercised today).
+    rows = sorted(rows, key=lambda r: (
+        locator.sort_key(effective_source_type)(r[0]), r[1], r[4]))
 
     # CKO Phase E / E3: same overlay as /retrieve, applied to /digest's chunk
     # list. chunk_index (r[4]) is used for correction matching here too,
@@ -3026,8 +3656,20 @@ def digest_endpoint():
         chunks.append(chunk)
     resp = {"source_id": sid, "chunks": chunks, "n_chunks": len(chunks)}
     if DIGEST_WINDOWED:
-        resp["windowed"] = render_windowed_digest(
-            chunks, window_sec=DIGEST_WINDOW_SEC, collapse=DIGEST_COLLAPSE_VISUAL)
+        # IV2-0-1: the historical minute-based windowing renderer is
+        # meaningful only for a source_type whose locator IS minute-based
+        # (CKO-SPEC.md §4.4 -- youtube_video and course_recording share that
+        # form); every other source_type falls back to a plain locator-sort
+        # rendering with no window buckets (INGESTION-V2-SPEC.md §3.2's
+        # Stage-1 minimum-viable behavior). No real non-mm:ss source exists
+        # in the corpus yet, so only the first branch is exercised against
+        # real data today; the second is covered by synthetic unit tests
+        # ahead of a later phase landing a real second source_type.
+        if locator.uses_minute_windowing(effective_source_type):
+            resp["windowed"] = render_windowed_digest(
+                chunks, window_sec=DIGEST_WINDOW_SEC, collapse=DIGEST_COLLAPSE_VISUAL)
+        else:
+            resp["windowed"] = render_unwindowed_digest(chunks)
     return jsonify(**resp)
 
 
@@ -3039,7 +3681,22 @@ REINSPECT_PROMPT_TEMPLATE = (
 
 
 def parse_ts_seconds(ts):
-    """Parse '[mm:ss]' or 'mm:ss' into total seconds, or None if malformed."""
+    """Parse '[mm:ss]' or 'mm:ss' into total seconds, or None if malformed.
+
+    IV2-0-1: deliberately NOT routed through locator.py, unlike _ts_seconds
+    and _digest_secs. This is the /reinspect and /correct HTTP-boundary
+    validator, and REQ_TS_RE is strictly narrower than locator.py's lenient
+    internal-ordering grammar in two ways that matter for external input:
+    it requires ss to be EXACTLY two digits (locator.parse accepts any
+    width, e.g. "12:5"), and it is fully anchored (^...$, no trailing
+    garbage, e.g. "12:34]junk" is rejected here but locator's historical
+    _ts_seconds sibling would have matched its prefix). Routing this
+    function through the lenient core would silently WIDEN what /reinspect
+    and /correct accept as a valid timestamp from a client -- a real
+    behavior change at an HTTP boundary, not an internal refactor. Every
+    real chunks.timestamp value already satisfies this stricter grammar too
+    (IV2-0-1's live-corpus check), so this divergence only matters for
+    external input, never for DB-sourced values."""
     if not ts:
         return None
     m = REQ_TS_RE.match(ts.strip())

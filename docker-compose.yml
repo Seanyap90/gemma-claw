@@ -143,6 +143,24 @@ services:
       # "media-worker" makes /ingest the complete ingestion transaction.
       # SPEC §5.2's rollback contract: reverting costs one env var + restart.
       - CKO_WRITER=${CKO_WRITER:-goclaw}
+      # P1-10 (revised) / IV2-1-2 / IV2-2-3: "table" reads the entry's
+      # declared `type` frontmatter key through TYPE_MAP instead of the
+      # legacy filename heuristic. Flipped to "table" 2026-08-18: verified
+      # against the live corpus first (all 2882 real entries resolve
+      # identically under both modes -- P1-10's AC-42 check), and required
+      # for article ingestion to classify content_type="text" correctly
+      # (the legacy filename heuristic has no way to represent "text",
+      # only transcript/visual).
+      - CKO_TYPE_MAP=${CKO_TYPE_MAP:-table}
+      # IV2-2-3/IV2-2-4: enables source_type=article ingestion via /ingest
+      # (server-side fetch + trafilatura extraction, no CORS wall). Default
+      # "1" flipped 2026-08-18 so the frontend's existing "Website link"
+      # input (lib/generation/pipeline.ts) actually works end-to-end rather
+      # than being correctly-gated-but-inert. Deliberately NOT gated on
+      # CKO_WRITER (2026-08-18 fix, server.py /ingest): articles have
+      # exactly one writer ever (write_and_index_from_payload), unlike
+      # video's goclaw/media-worker dual-writer distinction.
+      - INGEST_ARTICLE=${INGEST_ARTICLE:-1}
       # P1-1: media-worker's own text-LLM client (enrichment: summary/tags),
       # only exercised when CKO_WRITER=media-worker. Same defaults as goclaw's.
       - LLAMA_URL=http://llama-server:8080

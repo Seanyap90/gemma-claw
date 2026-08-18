@@ -14,8 +14,12 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
+from unittest import mock
 
+import extractors.article
+import fetchers.article
 import server
 
 
@@ -65,6 +69,64 @@ class TsSecondsTests(unittest.TestCase):
         self.assertEqual(server._ts_seconds(""), 1 << 30)
 
 
+class TimestampParserConsistencyTests(unittest.TestCase):
+    """IV2-0-1: locks in the exact relationship the live-corpus check (2026-
+    08-17, 1572 distinct values, 0 disagreements, 0 ss>=60) established
+    between server.py's three timestamp parsers, now that _ts_seconds and
+    _digest_secs are thin wrappers over locator.py and parse_ts_seconds is
+    deliberately not. A future change that silently reintroduces a
+    disagreement on a WELL-FORMED value, or silently loosens
+    parse_ts_seconds' stricter HTTP-boundary grammar, fails one of these."""
+
+    WELL_FORMED = ["[00:00]", "[01:30]", "[59:59]", "[100:00]", "[999:59]"]
+
+    def test_all_three_agree_on_every_well_formed_value(self):
+        for ts in self.WELL_FORMED:
+            a = server._ts_seconds(ts)
+            b = server._digest_secs(ts)
+            c = server.parse_ts_seconds(ts)
+            self.assertEqual(a, c, f"_ts_seconds vs parse_ts_seconds for {ts!r}")
+            self.assertEqual(b, c, f"_digest_secs vs parse_ts_seconds for {ts!r}")
+
+    def test_parse_ts_seconds_rejects_single_digit_seconds(self):
+        # The one deliberate, permanent divergence: parse_ts_seconds is an
+        # HTTP-boundary validator and must stay stricter than the internal
+        # ordering parsers on malformed EXTERNAL input.
+        self.assertIsNone(server.parse_ts_seconds("12:5"))
+        self.assertIsNone(server.parse_ts_seconds("[12:5]"))
+
+    def test_ordering_parsers_are_lenient_on_single_digit_seconds(self):
+        # _ts_seconds/_digest_secs never see external input (only
+        # already-well-formed DB values), so their leniency here is inert on
+        # real data, not a bug -- see locator.py's module docstring.
+        self.assertEqual(server._ts_seconds("12:5"), 12 * 60 + 5)
+        self.assertEqual(server._digest_secs("12:5"), 12 * 60 + 5)
+
+    def test_parse_ts_seconds_rejects_trailing_garbage(self):
+        self.assertIsNone(server.parse_ts_seconds("[12:34]junk"))
+
+    def test_ts_seconds_no_longer_tolerates_trailing_garbage(self):
+        # IV2-0-1 finding: pre-refactor, _ts_seconds used a non-anchored
+        # re.match and silently accepted trailing garbage ("[12:34]junk" ->
+        # 754), while _digest_secs already rejected it -- an undocumented,
+        # untested divergence between the two, inert only because no stored
+        # chunks.timestamp value has ever had trailing garbage (IV2-0-1's
+        # live-corpus check). Now unified through locator.py's stricter
+        # (anchored-by-construction) grammar: both reject it identically.
+        # Safe because _ts_seconds has zero production call sites left
+        # (digest_endpoint now calls locator.sort_key directly) -- this is a
+        # narrowing of a function nothing observes, not a live behavior
+        # change.
+        self.assertEqual(server._ts_seconds("[12:34]junk"), 1 << 30)
+        self.assertIsNone(server._digest_secs("[12:34]junk"))
+
+    def test_all_three_reject_ss_ge_60(self):
+        for ts in ("[12:60]", "[12:99]"):
+            self.assertEqual(server._ts_seconds(ts), 1 << 30)
+            self.assertIsNone(server._digest_secs(ts))
+            self.assertIsNone(server.parse_ts_seconds(ts))
+
+
 class SourceIdOfTests(unittest.TestCase):
     def test_plain_chunk(self):
         self.assertEqual(server.source_id_of("/mem/entries/myvideo-001.md"), "myvideo")
@@ -93,6 +155,54 @@ class ContentTypeForTests(unittest.TestCase):
     def test_visual(self):
         self.assertEqual(
             server.content_type_for("/mem/entries/myvideo-visual-002.md"), "visual")
+
+
+class ContentTypeForEntryTests(unittest.TestCase):
+    """P1-10 (revised): CKO_TYPE_MAP=legacy (default) delegates to
+    content_type_for()'s filename heuristic unchanged; CKO_TYPE_MAP=table
+    reads the declared `type` frontmatter key through TYPE_MAP and raises on
+    an unlisted/absent value (AC-42)."""
+
+    def setUp(self):
+        self._orig = server.CKO_TYPE_MAP
+
+    def tearDown(self):
+        server.CKO_TYPE_MAP = self._orig
+
+    def test_legacy_ignores_frontmatter_uses_filename(self):
+        server.CKO_TYPE_MAP = "legacy"
+        # fm claims visual, filename says transcript -- legacy trusts the
+        # filename only, byte-identical to today's content_type_for().
+        fm = {"type": "video_visual"}
+        self.assertEqual(
+            server.content_type_for_entry(fm, "/mem/entries/myvideo-001.md"),
+            "transcript")
+
+    def test_table_maps_video_transcript(self):
+        server.CKO_TYPE_MAP = "table"
+        fm = {"type": "video_transcript"}
+        self.assertEqual(
+            server.content_type_for_entry(fm, "/mem/entries/myvideo-001.md"),
+            "transcript")
+
+    def test_table_maps_video_visual(self):
+        server.CKO_TYPE_MAP = "table"
+        fm = {"type": "video_visual"}
+        self.assertEqual(
+            server.content_type_for_entry(fm, "/mem/entries/myvideo-visual-002.md"),
+            "visual")
+
+    def test_table_rejects_unlisted_type(self):
+        server.CKO_TYPE_MAP = "table"
+        fm = {"type": "article"}
+        with self.assertRaises(RuntimeError):
+            server.content_type_for_entry(fm, "/mem/entries/art-001.md")
+
+    def test_table_rejects_missing_type(self):
+        server.CKO_TYPE_MAP = "table"
+        fm = {}
+        with self.assertRaises(RuntimeError):
+            server.content_type_for_entry(fm, "/mem/entries/myvideo-001.md")
 
 
 class ParseMdTests(unittest.TestCase):
@@ -218,6 +328,20 @@ class DistinctVisualCountTests(unittest.TestCase):
         self.assertEqual(server._distinct_visual_count(texts), 1)
 
 
+class EmbeddingMethodTests(unittest.TestCase):
+    """P1-14: EMBEDDING_METHOD names the pinned embedder identity + version,
+    so a row whose embedding_method differs is identifiable without a full
+    reindex."""
+
+    def test_names_pinned_model(self):
+        self.assertIn(server.EMBEDDING_MODEL_NAME, server.EMBEDDING_METHOD)
+
+    def test_includes_a_version(self):
+        # "sentence-transformers:all-MiniLM-L6-v2@<version>" -- the part
+        # after '@' must be non-empty.
+        self.assertRegex(server.EMBEDDING_METHOD, r"@.+$")
+
+
 class JsonScalarTests(unittest.TestCase):
     def test_matches_pinned_settings(self):
         self.assertEqual(
@@ -296,6 +420,516 @@ class RenderEntryTests(unittest.TestCase):
             tags_json="[]", summary="", body="x", source_type="course_recording")
         self.assertIn("source_type: course_recording\n", out)
         self.assertNotIn("source_type: youtube_video\n", out)
+
+
+class FetcherRegistrationTests(unittest.TestCase):
+    """IV2-0-3: the youtube_video Fetcher registered at server.py import
+    time must genuinely delegate to fetch_metadata/
+    _acquire_transcript_and_visual, not a copy of their logic -- verified by
+    monkeypatching those two functions and confirming the registered
+    Fetcher's calls pass through to the patched versions with the right
+    arguments, and reshape _acquire_transcript_and_visual's return triple
+    into the documented {"transcript","source","visual"} dict. No network or
+    subprocess call happens in this test: fetch_metadata and
+    _acquire_transcript_and_visual are both replaced with stubs."""
+
+    def test_youtube_video_is_registered(self):
+        self.assertIn("youtube_video", fetchers.registered_types())
+
+    def test_resolve_meta_delegates_to_fetch_metadata(self):
+        f = fetchers.get("youtube_video")
+        with mock.patch.object(server, "fetch_metadata",
+                               return_value={"video_id": "abc123"}) as m:
+            result = f.resolve_meta("https://youtube.com/watch?v=abc123")
+        m.assert_called_once_with("https://youtube.com/watch?v=abc123")
+        self.assertEqual(result, {"video_id": "abc123"})
+
+    def test_acquire_delegates_and_reshapes_the_return_triple(self):
+        f = fetchers.get("youtube_video")
+        with mock.patch.object(
+                server, "_acquire_transcript_and_visual",
+                return_value=("transcript text", "captions", None)) as m:
+            result = f.acquire("https://youtube.com/watch?v=abc123",
+                               "/tmp/workdir", {"video_id": "abc123"},
+                               True, "abc123")
+        m.assert_called_once_with(
+            "https://youtube.com/watch?v=abc123", "/tmp/workdir", True, "abc123")
+        self.assertEqual(result, {"transcript": "transcript text",
+                                  "source": "captions", "visual": None})
+
+
+class ExtractorRegistrationTests(unittest.TestCase):
+    """IV2-0-3: confirms extractors/ genuinely has no entry registered by
+    server.py -- youtube_video's chunking (_chunk_stream) is inline in
+    write_cko_entries, not factored into a standalone extractor. This is
+    the honest-state check that can only run where server.py has actually
+    been imported (test_registry_units.py's own extractors tests use an
+    isolated dict and cannot observe this)."""
+
+    def test_extractors_registry_is_empty_in_production(self):
+        self.assertEqual(extractors.registered_types(), [])
+
+
+class AtomicWriteEntriesTests(unittest.TestCase):
+    """IV2-1-1: the shared write-mechanics helper extracted from
+    write_cko_entries. Byte-for-byte parity with the pre-refactor
+    implementation is verified separately (2026-08-17, three scenarios:
+    default flags, CKO_LEVEL1A=1, and a re-ingest triggering stale-cleanup
+    -- all byte-identical); these tests cover the helper's own contract in
+    isolation."""
+
+    def setUp(self):
+        self.mem_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.mem_dir, ignore_errors=True)
+
+    def test_writes_every_entry(self):
+        entries = [("sid-001.md", "content one"), ("sid-002.md", "content two")]
+        new_set = server._atomic_write_entries(self.mem_dir, "sid", entries)
+        self.assertEqual(new_set, {"sid-001.md", "sid-002.md"})
+        with open(os.path.join(self.mem_dir, "sid-001.md")) as fh:
+            self.assertEqual(fh.read(), "content one")
+        with open(os.path.join(self.mem_dir, "sid-002.md")) as fh:
+            self.assertEqual(fh.read(), "content two")
+
+    def test_removes_stale_entries_not_in_the_new_set(self):
+        server._atomic_write_entries(
+            self.mem_dir, "sid", [("sid-001.md", "a"), ("sid-002.md", "b")])
+        server._atomic_write_entries(self.mem_dir, "sid", [("sid-001.md", "a2")])
+        remaining = sorted(
+            f for f in os.listdir(self.mem_dir) if f.startswith("sid-"))
+        self.assertEqual(remaining, ["sid-001.md"])
+
+    def test_does_not_touch_a_different_source_id(self):
+        server._atomic_write_entries(self.mem_dir, "other", [("other-001.md", "x")])
+        server._atomic_write_entries(self.mem_dir, "sid", [("sid-001.md", "y")])
+        self.assertTrue(os.path.exists(os.path.join(self.mem_dir, "other-001.md")))
+
+    def test_no_stage_dir_left_behind(self):
+        server._atomic_write_entries(self.mem_dir, "sid", [("sid-001.md", "a")])
+        leftover = [f for f in os.listdir(self.mem_dir) if f.startswith(".stage-")]
+        self.assertEqual(leftover, [])
+
+    def test_empty_entries_removes_all_existing(self):
+        server._atomic_write_entries(self.mem_dir, "sid", [("sid-001.md", "a")])
+        server._atomic_write_entries(self.mem_dir, "sid", [])
+        remaining = [f for f in os.listdir(self.mem_dir) if f.startswith("sid-")]
+        self.assertEqual(remaining, [])
+
+
+class AtomicWriteSidecarTests(unittest.TestCase):
+    def setUp(self):
+        self.mem_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.mem_dir, ignore_errors=True)
+
+    def test_writes_sidecar_when_records_present(self):
+        server._atomic_write_sidecar(self.mem_dir, "sid", [{"a": 1}])
+        path = os.path.join(self.mem_dir, "sid-sidecar.json")
+        self.assertTrue(os.path.exists(path))
+        with open(path) as fh:
+            data = json.load(fh)
+        self.assertEqual(data, {"source_id": "sid", "records": [{"a": 1}]})
+
+    def test_removes_stale_sidecar_when_records_empty(self):
+        server._atomic_write_sidecar(self.mem_dir, "sid", [{"a": 1}])
+        server._atomic_write_sidecar(self.mem_dir, "sid", [])
+        path = os.path.join(self.mem_dir, "sid-sidecar.json")
+        self.assertFalse(os.path.exists(path))
+
+    def test_no_op_when_no_sidecar_ever_existed_and_records_empty(self):
+        server._atomic_write_sidecar(self.mem_dir, "sid", [])
+        path = os.path.join(self.mem_dir, "sid-sidecar.json")
+        self.assertFalse(os.path.exists(path))
+
+    def test_no_tmp_file_left_behind(self):
+        server._atomic_write_sidecar(self.mem_dir, "sid", [{"a": 1}])
+        leftover = [f for f in os.listdir(self.mem_dir) if f.endswith(".tmp")]
+        self.assertEqual(leftover, [])
+
+
+class AtomicWriteManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.mem_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.mem_dir, ignore_errors=True)
+
+    def test_writes_manifest(self):
+        server._atomic_write_manifest(self.mem_dir, "sid", {"title": "T", "n": 3})
+        path = os.path.join(self.mem_dir, "sid-manifest.json")
+        with open(path) as fh:
+            data = json.load(fh)
+        self.assertEqual(data, {"title": "T", "n": 3})
+
+    def test_overwrites_existing_manifest(self):
+        server._atomic_write_manifest(self.mem_dir, "sid", {"v": 1})
+        server._atomic_write_manifest(self.mem_dir, "sid", {"v": 2})
+        path = os.path.join(self.mem_dir, "sid-manifest.json")
+        with open(path) as fh:
+            data = json.load(fh)
+        self.assertEqual(data, {"v": 2})
+
+    def test_no_tmp_file_left_behind(self):
+        server._atomic_write_manifest(self.mem_dir, "sid", {"v": 1})
+        leftover = [f for f in os.listdir(self.mem_dir) if f.endswith(".tmp")]
+        self.assertEqual(leftover, [])
+
+    def test_non_ascii_and_separator_settings_match_pinned_format(self):
+        # P1-0's pinned settings (ensure_ascii=False, separators=(",", ":")):
+        # any future caller depends on this exact serialization.
+        server._atomic_write_manifest(self.mem_dir, "sid", {"title": "café"})
+        path = os.path.join(self.mem_dir, "sid-manifest.json")
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+        self.assertEqual(raw, '{"title":"café"}')
+
+
+class RenderTextModeEntryTests(unittest.TestCase):
+    """IV2-1-2 (INGESTION-V2-SPEC.md §2.4): frontmatter for a non-video
+    entry. video_id/channel/upload_date must never appear (spec §2.4)."""
+
+    def test_omits_video_specific_keys(self):
+        out = server._render_text_mode_entry(
+            source_id="art-abc", source_type="article", chunk_index=1,
+            locator_val="§Intro", title="T", url="https://example.com/x",
+            ingested="2026-08-17", source="server-fetch", tags_json="[]",
+            summary="", text="body text")
+        self.assertNotIn("video_id:", out)
+        self.assertNotIn("channel:", out)
+        self.assertNotIn("upload_date:", out)
+
+    def test_includes_locator_and_source_type(self):
+        out = server._render_text_mode_entry(
+            source_id="art-abc", source_type="article", chunk_index=1,
+            locator_val="§Intro", title="T", url="", ingested="2026-08-17",
+            source="server-fetch", tags_json="[]", summary="", text="body")
+        self.assertIn("source_type: article\n", out)
+        self.assertIn("locator: §Intro\n", out)
+        self.assertIn("type: text\n", out)
+
+    def test_url_omitted_when_empty(self):
+        out = server._render_text_mode_entry(
+            source_id="pdfb-abc", source_type="pdf_born", chunk_index=1,
+            locator_val="p1¶1", title="T", url="", ingested="2026-08-17",
+            source="upload", tags_json="[]", summary="", text="body")
+        self.assertNotIn("url:", out)
+
+    def test_url_included_when_present(self):
+        out = server._render_text_mode_entry(
+            source_id="art-abc", source_type="article", chunk_index=1,
+            locator_val="§Intro", title="T", url="https://example.com/x",
+            ingested="2026-08-17", source="server-fetch", tags_json="[]",
+            summary="", text="body")
+        self.assertIn("url: https://example.com/x\n", out)
+
+    def test_body_text_included_verbatim(self):
+        out = server._render_text_mode_entry(
+            source_id="art-abc", source_type="article", chunk_index=1,
+            locator_val="§Intro", title="T", url="", ingested="2026-08-17",
+            source="server-fetch", tags_json="[]", summary="",
+            text="distinctive body content")
+        self.assertIn("distinctive body content", out)
+
+    def test_parseable_by_parse_md(self):
+        # Round-trip through the actual frontmatter parser, not just string
+        # containment.
+        out = server._render_text_mode_entry(
+            source_id="art-abc", source_type="article", chunk_index=3,
+            locator_val="§Body#2", title="My Title", url="https://x.com",
+            ingested="2026-08-17", source="server-fetch", tags_json='["a","b"]',
+            summary="a summary", text="the body")
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(out)
+            path = f.name
+        try:
+            fm, body = server.parse_md(path)
+            self.assertEqual(fm["type"], "text")
+            self.assertEqual(fm["source_type"], "article")
+            self.assertEqual(fm["source_id"], "art-abc")
+            self.assertEqual(fm["chunk"], "3")
+            self.assertEqual(fm["locator"], "§Body#2")
+            self.assertIn("the body", body)
+        finally:
+            os.unlink(path)
+
+
+class WriteAndIndexFromPayloadTests(unittest.TestCase):
+    """IV2-1-2: end-to-end against an isolated scratch ENTRIES dir + DB --
+    never touches the real corpus. Also verified manually (2026-08-17)
+    against the live corpus: reindexing all 59 real sources after this
+    change produced zero byte differences (index_source's locator: lookup
+    is additive; no real entry has ever carried that frontmatter key)."""
+
+    def setUp(self):
+        self.mem_dir = tempfile.mkdtemp(prefix="iv2-1-2-test-entries-")
+        self.db_path = tempfile.mktemp(prefix="iv2-1-2-test-", suffix=".db")
+        self._orig_entries = server.ENTRIES
+        self._orig_db_path = server.DB_PATH
+        self._orig_type_map = server.CKO_TYPE_MAP
+        server.ENTRIES = self.mem_dir
+        server.DB_PATH = self.db_path
+        server.CKO_TYPE_MAP = "table"
+        server.init_db()
+        self.db = server.get_db()
+
+    def tearDown(self):
+        self.db.close()
+        server.ENTRIES = self._orig_entries
+        server.DB_PATH = self._orig_db_path
+        server.CKO_TYPE_MAP = self._orig_type_map
+        shutil.rmtree(self.mem_dir, ignore_errors=True)
+        for ext in ("", "-wal", "-shm"):
+            try:
+                os.remove(self.db_path + ext)
+            except FileNotFoundError:
+                pass
+
+    def _payload(self, **overrides):
+        p = {
+            "source_id": "art-0123456789abcdef",
+            "source_type": "article",
+            "manifest": {"title": "Test", "url": "https://example.com/x",
+                        "ingested": "2026-08-17", "source": "server-fetch"},
+            "entries": [
+                {"content_type": "text", "chunk_index": 1, "locator": "§Intro",
+                 "text": "intro text"},
+                {"content_type": "text", "chunk_index": 2, "locator": "§Body#1",
+                 "text": "body text"},
+            ],
+        }
+        p.update(overrides)
+        return p
+
+    def test_requires_table_type_map(self):
+        server.CKO_TYPE_MAP = "legacy"
+        with self.assertRaises(ValueError):
+            server.write_and_index_from_payload(self._payload(), self.db)
+
+    def test_missing_source_id_raises(self):
+        with self.assertRaises(ValueError):
+            server.write_and_index_from_payload(
+                self._payload(source_id=None), self.db)
+
+    def test_missing_source_type_raises(self):
+        with self.assertRaises(ValueError):
+            server.write_and_index_from_payload(
+                self._payload(source_type=None), self.db)
+
+    def test_missing_entries_raises(self):
+        with self.assertRaises(ValueError):
+            server.write_and_index_from_payload(
+                self._payload(entries=[]), self.db)
+
+    def test_entry_missing_chunk_index_raises(self):
+        with self.assertRaises(ValueError):
+            server.write_and_index_from_payload(
+                self._payload(entries=[{"locator": "§X", "text": "t"}]), self.db)
+
+    def test_writes_and_indexes_correctly(self):
+        sid, st, n = server.write_and_index_from_payload(self._payload(), self.db)
+        self.db.commit()
+        self.assertEqual((sid, st, n), ("art-0123456789abcdef", "article", 2))
+        rows = self.db.execute(
+            "SELECT source_type, content_type, chunk_index, timestamp FROM chunks "
+            "WHERE source_id=? ORDER BY chunk_index", (sid,)).fetchall()
+        self.assertEqual(rows, [
+            ("article", "text", 1, "§Intro"),
+            ("article", "text", 2, "§Body#1"),
+        ])
+
+    def test_idempotent_without_force(self):
+        server.write_and_index_from_payload(self._payload(), self.db)
+        self.db.commit()
+        with self.assertRaises(FileExistsError):
+            server.write_and_index_from_payload(self._payload(), self.db)
+
+    def test_force_reindexes(self):
+        server.write_and_index_from_payload(self._payload(), self.db)
+        self.db.commit()
+        sid, st, n = server.write_and_index_from_payload(
+            self._payload(force=True), self.db)
+        self.db.commit()
+        self.assertEqual(n, 2)
+
+    def test_searchable_via_bm25_after_indexing(self):
+        server.write_and_index_from_payload(self._payload(), self.db)
+        self.db.commit()
+        rows = self.db.execute(
+            "SELECT rowid FROM chunks_fts WHERE text MATCH ?", ("intro",)).fetchall()
+        self.assertGreaterEqual(len(rows), 1)
+
+    def test_charter_rejects_prefix_collision(self):
+        server.write_and_index_from_payload(self._payload(), self.db)
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            server.write_and_index_from_payload(
+                self._payload(source_id="art-0123456789abcdef00"), self.db)
+
+
+class InferSourceTypeTests(unittest.TestCase):
+    """IV2-2-3 (INGESTION-V2-SPEC.md §2.1's inference table, partial)."""
+
+    def test_youtube_com_watch_url(self):
+        self.assertEqual(
+            server._infer_source_type("https://youtube.com/watch?v=abc123"), "youtube_video")
+
+    def test_www_youtube_com_url(self):
+        self.assertEqual(
+            server._infer_source_type("https://www.youtube.com/watch?v=abc123"), "youtube_video")
+
+    def test_youtu_be_short_url(self):
+        self.assertEqual(server._infer_source_type("https://youtu.be/abc123"), "youtube_video")
+
+    def test_http_scheme_also_matches(self):
+        self.assertEqual(
+            server._infer_source_type("http://youtube.com/watch?v=abc123"), "youtube_video")
+
+    def test_case_insensitive(self):
+        self.assertEqual(
+            server._infer_source_type("https://YouTube.com/watch?v=abc123"), "youtube_video")
+
+    def test_arbitrary_url_defaults_to_article(self):
+        self.assertEqual(
+            server._infer_source_type("https://example.com/some-article"), "article")
+
+    def test_docs_site_defaults_to_article(self):
+        self.assertEqual(
+            server._infer_source_type("https://kubernetes.io/docs/concepts/overview/"), "article")
+
+    def test_empty_or_none_defaults_to_article(self):
+        # Never reached in practice (/ingest rejects an empty url before
+        # calling this), but must not raise.
+        self.assertEqual(server._infer_source_type(""), "article")
+        self.assertEqual(server._infer_source_type(None), "article")
+
+
+class IngestAdmissionTests(unittest.TestCase):
+    """IV2-2-3: /ingest's source_type dispatch guards, over HTTP. Real
+    network calls (fetch/extract/write/index) are exercised separately
+    (2026-08-18, manual verification against real URLs: a full article
+    ingest through the actual background worker thread succeeded, and a
+    real youtube-shaped URL under live default flags (CKO_WRITER=goclaw,
+    INGEST_ARTICLE=0) was confirmed to still reach the old, unchanged
+    synchronous code path with fetch_metadata/_acquire_transcript_and_visual
+    each called exactly once)."""
+
+    def setUp(self):
+        self._orig_writer = server.CKO_WRITER
+        self._orig_article = server.INGEST_ARTICLE
+        self._headers = {"X-API-Key": server.API_KEY}
+
+    def tearDown(self):
+        server.CKO_WRITER = self._orig_writer
+        server.INGEST_ARTICLE = self._orig_article
+
+    def test_article_not_gated_on_cko_writer(self):
+        # 2026-08-18 fix: CKO_WRITER selects between goclaw's bash writer and
+        # media-worker's Python writer -- a distinction that exists ONLY for
+        # video (ADR-1). Articles have exactly one writer ever
+        # (write_and_index_from_payload, called directly), so CKO_WRITER's
+        # value must never affect article admission. Live-stack default
+        # (CKO_WRITER=goclaw) is exercised here deliberately -- this is the
+        # exact configuration the earlier, incorrect gate broke.
+        #
+        # Full scratch isolation (ENTRIES/DB_PATH) even though this test
+        # only asserts on the ADMISSION response: the already-running
+        # background worker thread WILL pick up the queued job and run it
+        # to completion (fetch/extract mocked to a deterministic success, so
+        # the job doesn't hang or make a real network call) -- without
+        # isolation, that write would land in the real corpus.
+        mem_dir = tempfile.mkdtemp(prefix="ingest-admission-test-")
+        db_path = tempfile.mktemp(prefix="ingest-admission-test-", suffix=".db")
+        orig_entries, orig_db_path, orig_type_map = (
+            server.ENTRIES, server.DB_PATH, server.CKO_TYPE_MAP)
+        server.ENTRIES, server.DB_PATH, server.CKO_TYPE_MAP = mem_dir, db_path, "table"
+        server.init_db()
+        server.CKO_WRITER = "goclaw"
+        server.INGEST_ARTICLE = True
+        try:
+            with mock.patch.object(
+                    fetchers.article, "fetch",
+                    return_value={"html": "<html><body>x</body></html>", "warnings": []}), \
+                 mock.patch.object(
+                    extractors.article, "extract",
+                    return_value={"title": "T", "entries": [
+                        {"locator": "§A#0", "text": "some article text"}]}):
+                with server.app.test_client() as client:
+                    r = client.post("/ingest", json={"url": "https://example.com/x",
+                                                     "source_type": "article"},
+                                    headers=self._headers)
+                    self.assertEqual(r.status_code, 202)
+                    self.assertNotIn("CKO_WRITER", (r.get_json() or {}).get("error", ""))
+                    job_id = r.get_json()["job_id"]
+
+                    for _ in range(50):
+                        jr = client.get(f"/jobs/{job_id}", headers=self._headers).get_json()
+                        if jr["state"] in ("succeeded", "failed"):
+                            break
+                        time.sleep(0.1)
+                    else:
+                        self.fail("article job did not reach a terminal state in time")
+            self.assertEqual(jr["state"], "succeeded", jr.get("error"))
+        finally:
+            server.ENTRIES, server.DB_PATH, server.CKO_TYPE_MAP = (
+                orig_entries, orig_db_path, orig_type_map)
+            shutil.rmtree(mem_dir, ignore_errors=True)
+            for ext in ("", "-wal", "-shm"):
+                try:
+                    os.remove(db_path + ext)
+                except FileNotFoundError:
+                    pass
+
+    def test_article_rejected_when_ingest_article_flag_off(self):
+        server.INGEST_ARTICLE = False
+        with server.app.test_client() as client:
+            r = client.post("/ingest", json={"url": "https://example.com/x",
+                                             "source_type": "article"},
+                            headers=self._headers)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("INGEST_ARTICLE", r.get_json()["error"])
+
+    def test_unsupported_source_type_rejected(self):
+        with server.app.test_client() as client:
+            r = client.post("/ingest", json={"url": "https://example.com/x",
+                                             "source_type": "repo"},
+                            headers=self._headers)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("unsupported source_type", r.get_json()["error"])
+
+    def test_missing_url_rejected_before_any_dispatch(self):
+        r_body = None
+        with server.app.test_client() as client:
+            r = client.post("/ingest", json={}, headers=self._headers)
+            r_body = r.get_json()
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r_body, {"error": "missing url"})
+
+    def test_youtube_url_under_live_defaults_reaches_old_synchronous_path(self):
+        # server.CKO_WRITER/INGEST_ARTICLE untouched here -- exercises the
+        # actual live-stack default (goclaw), matching the real check
+        # performed 2026-08-18.
+        with mock.patch.object(
+                server, "fetch_metadata",
+                return_value={"video_id": "abc12345678", "title": "T",
+                             "channel": "C", "url": "https://youtube.com/watch?v=abc12345678",
+                             "upload_date": "20260101"}) as m_meta, \
+             mock.patch.object(
+                server, "_acquire_transcript_and_visual",
+                return_value=("transcript text", "captions", None)) as m_acq:
+            with server.app.test_client() as client:
+                r = client.post(
+                    "/ingest", json={"url": "https://youtube.com/watch?v=abc12345678",
+                                     "visual": True},
+                    headers=self._headers)
+        self.assertEqual(r.status_code, 200)
+        body = r.get_json()
+        self.assertNotIn("job_id", body)
+        self.assertIn("metadata", body)
+        m_meta.assert_called_once()
+        m_acq.assert_called_once()
 
 
 class JobStorageTests(unittest.TestCase):
@@ -385,6 +1019,154 @@ class SourceIdCharterTests(unittest.TestCase):
     def test_unrelated_existing_ids_do_not_collide(self):
         self.assertIsNone(
             server._validate_source_id_charter("xyz789", {"abc123", "def456"}))
+
+
+class CanonicalizeUrlTests(unittest.TestCase):
+    """IV2-0-2 (INGESTION-V2-SPEC.md §3.1): used only for article source_id
+    derivation, never the actual fetch URL."""
+
+    def test_lowercases_host(self):
+        self.assertEqual(
+            server.canonicalize_url("https://EXAMPLE.com/path"),
+            "https://example.com/path")
+
+    def test_strips_default_https_port(self):
+        self.assertEqual(
+            server.canonicalize_url("https://example.com:443/path"),
+            "https://example.com/path")
+
+    def test_keeps_nonstandard_port(self):
+        self.assertEqual(
+            server.canonicalize_url("https://example.com:8443/path"),
+            "https://example.com:8443/path")
+
+    def test_drops_fragment(self):
+        self.assertEqual(
+            server.canonicalize_url("https://example.com/path#section-2"),
+            "https://example.com/path")
+
+    def test_strips_tracking_params(self):
+        self.assertEqual(
+            server.canonicalize_url(
+                "https://example.com/path?utm_source=x&utm_medium=y&fbclid=z&gclid=w"),
+            "https://example.com/path")
+
+    def test_keeps_non_tracking_params(self):
+        self.assertEqual(
+            server.canonicalize_url("https://example.com/path?id=42"),
+            "https://example.com/path?id=42")
+
+    def test_retains_path_case(self):
+        self.assertEqual(
+            server.canonicalize_url("https://example.com/MyArticle"),
+            "https://example.com/MyArticle")
+
+    def test_two_shares_of_same_link_canonicalize_identically(self):
+        a = server.canonicalize_url("https://Example.com:443/Guide?utm_source=newsletter")
+        b = server.canonicalize_url("https://example.com/Guide")
+        self.assertEqual(a, b)
+
+
+class SourceIdForTests(unittest.TestCase):
+    """IV2-0-2 (INGESTION-V2-BACKLOG.md, ADR-29): deterministic source_id
+    derivation for source types beyond youtube_video/course_recording. No
+    live caller exists yet (Phase 2+); these tests pin the formula."""
+
+    def test_article_derives_from_canonicalized_url(self):
+        sid = server.source_id_for("article", {"url": "https://example.com/x"})
+        self.assertTrue(sid.startswith("art-"))
+        self.assertRegex(sid, r"^art-[0-9a-f]{16}$")
+
+    def test_article_missing_url_returns_none(self):
+        self.assertIsNone(server.source_id_for("article", {}))
+
+    def test_article_equivalent_urls_share_an_id(self):
+        a = server.source_id_for("article", {"url": "https://example.com/x?utm_source=y"})
+        b = server.source_id_for("article", {"url": "https://Example.com:443/x"})
+        self.assertEqual(a, b)
+
+    def test_article_distinct_urls_differ(self):
+        a = server.source_id_for("article", {"url": "https://example.com/x"})
+        b = server.source_id_for("article", {"url": "https://example.com/y"})
+        self.assertNotEqual(a, b)
+
+    def test_pdf_born_derives_from_content_hash(self):
+        sid = server.source_id_for("pdf_born", {"content_bytes": b"hello world"})
+        self.assertRegex(sid, r"^pdfb-[0-9a-f]{16}$")
+
+    def test_pdf_ocr_derives_from_content_hash(self):
+        sid = server.source_id_for("pdf_ocr", {"content_bytes": b"hello world"})
+        self.assertRegex(sid, r"^pdfo-[0-9a-f]{16}$")
+
+    def test_pdf_born_and_pdf_ocr_differ_on_identical_bytes(self):
+        # Same content, different prefix -- the two never collide even if
+        # the same file is submitted through both paths (e.g. auto-upgrade).
+        content = b"identical file bytes"
+        born = server.source_id_for("pdf_born", {"content_bytes": content})
+        ocr = server.source_id_for("pdf_ocr", {"content_bytes": content})
+        self.assertNotEqual(born, ocr)
+        self.assertTrue(born.startswith("pdfb-"))
+        self.assertTrue(ocr.startswith("pdfo-"))
+
+    def test_pdf_missing_content_returns_none(self):
+        self.assertIsNone(server.source_id_for("pdf_born", {}))
+        self.assertIsNone(server.source_id_for("pdf_ocr", {}))
+
+    def test_repo_derives_from_owner_name_commit(self):
+        sid = server.source_id_for(
+            "repo", {"owner": "acme", "name": "widgets", "commit_sha": "abc123"})
+        self.assertRegex(sid, r"^repo-[0-9a-f]{16}$")
+
+    def test_repo_different_commit_differs(self):
+        a = server.source_id_for(
+            "repo", {"owner": "acme", "name": "widgets", "commit_sha": "abc123"})
+        b = server.source_id_for(
+            "repo", {"owner": "acme", "name": "widgets", "commit_sha": "def456"})
+        self.assertNotEqual(a, b)
+
+    def test_repo_missing_fields_returns_none(self):
+        self.assertIsNone(server.source_id_for("repo", {"owner": "acme"}))
+        self.assertIsNone(server.source_id_for("repo", {}))
+
+    def test_youtube_video_and_course_recording_return_none(self):
+        # These keep their existing derivation (yt-dlp's video_id); this
+        # function deliberately does not duplicate that path.
+        self.assertIsNone(server.source_id_for("youtube_video", {"video_id": "abc"}))
+        self.assertIsNone(server.source_id_for("course_recording", {}))
+
+    def test_unknown_source_type_returns_none(self):
+        self.assertIsNone(server.source_id_for("something_new", {}))
+
+    def test_deterministic(self):
+        a = server.source_id_for("article", {"url": "https://example.com/x"})
+        b = server.source_id_for("article", {"url": "https://example.com/x"})
+        self.assertEqual(a, b)
+
+    def test_every_produced_id_passes_the_charter(self):
+        # Cross-check against the real charter validator, not just a regex
+        # this test wrote independently.
+        cases = [
+            ("article", {"url": "https://example.com/x"}),
+            ("pdf_born", {"content_bytes": b"content"}),
+            ("pdf_ocr", {"content_bytes": b"content"}),
+            ("repo", {"owner": "acme", "name": "widgets", "commit_sha": "abc123"}),
+        ]
+        for source_type, meta in cases:
+            sid = server.source_id_for(source_type, meta)
+            self.assertIsNone(
+                server._validate_source_id_charter(sid, set()),
+                f"{source_type} id {sid!r} failed the charter")
+
+    def test_no_prefix_collision_across_types_or_with_live_corpus(self):
+        # IV2-0-2 verification (2026-08-17): checked directly against the
+        # live corpus's 59 real source_ids -- none started with any of these
+        # prefixes. This test locks that invariant going forward: a new
+        # prefix must never be chosen such that it could collide.
+        prefixes = ("art-", "pdfb-", "pdfo-", "repo-")
+        self.assertEqual(len(prefixes), len(set(prefixes)))
+        for p in prefixes:
+            others = [q for q in prefixes if q != p]
+            self.assertFalse(any(p.startswith(o) or o.startswith(p) for o in others))
 
 
 class ExistingSourceIdsTests(unittest.TestCase):
@@ -764,6 +1546,52 @@ class RenderWindowedDigestTests(unittest.TestCase):
                       {"original_text": "x", "corrected_text": "y", "reason": "typo"}]}]
         text = server.render_windowed_digest(chunks, window_sec=180)
         self.assertIn("frame: /frames/abc/abc-visual-001.jpg", text)
+        self.assertIn('corrected: "x" -> "y" (reason: typo)', text)
+
+
+class RenderUnwindowedDigestTests(unittest.TestCase):
+    """IV2-0-1: the Stage-1 fallback for a source_type outside
+    locator.uses_minute_windowing (INGESTION-V2-SPEC.md §3.2). No real
+    source of this kind exists in the corpus yet -- these are synthetic
+    fixtures exercising a path that is otherwise dead code on today's data."""
+
+    def test_empty_chunks_says_so_explicitly(self):
+        text = server.render_unwindowed_digest([])
+        self.assertIn("no indexed content for this source", text)
+
+    def test_renders_every_chunk_no_window_headers(self):
+        chunks = [
+            {"locator": "§Intro#1", "content_type": "text", "text": "first", "frame_path": None},
+            {"locator": "§Body#1", "content_type": "text", "text": "second", "frame_path": None},
+        ]
+        text = server.render_unwindowed_digest(chunks)
+        self.assertIn("first", text)
+        self.assertIn("second", text)
+        self.assertNotIn("=== WINDOW", text)
+        self.assertNotIn("=== UNPLACED", text)
+
+    def test_shows_raw_locator_not_bracket_wrapped(self):
+        # _digest_tshow's [mm:ss] bracket-wrap convention must NOT apply --
+        # an article locator like "§Intro#2" is not a timestamp.
+        chunks = [{"locator": "§Intro#2", "content_type": "text",
+                  "text": "body", "frame_path": None}]
+        text = server.render_unwindowed_digest(chunks)
+        self.assertIn("§Intro#2", text)
+        self.assertNotIn("[§Intro#2]", text)
+
+    def test_falls_back_to_timestamp_when_locator_absent(self):
+        chunks = [{"timestamp": "p17¶3", "content_type": "text",
+                  "text": "body", "frame_path": None}]
+        text = server.render_unwindowed_digest(chunks)
+        self.assertIn("p17¶3", text)
+
+    def test_frame_and_correction_lines_still_rendered(self):
+        chunks = [{"locator": "p17#r04", "content_type": "text",
+                  "text": "a region", "frame_path": "frames/xyz/p17.jpg",
+                  "corrected": True, "corrections": [
+                      {"original_text": "x", "corrected_text": "y", "reason": "typo"}]}]
+        text = server.render_unwindowed_digest(chunks)
+        self.assertIn("frame: /frames/xyz/p17.jpg", text)
         self.assertIn('corrected: "x" -> "y" (reason: typo)', text)
 
 

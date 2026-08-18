@@ -153,6 +153,38 @@ describe("ckoFetch (via the exported client functions)", () => {
     });
   });
 
+  it("IV2-2-4: ckoIngest omits source_type when not given (byte-identical to the pre-IV2-2-4 body)", async () => {
+    saveCkoConfig({ baseUrl: "http://media-worker.local:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ job_id: "j1", source_id: "abc123XYZ_-", state: "queued" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ckoIngest("https://youtu.be/abc123XYZ_-", { visual: true });
+
+    const [, init] = fetchMock.mock.calls[0];
+    const body = JSON.parse(init.body as string);
+    expect(Object.keys(body).sort()).toEqual(["force", "url", "visual"]);
+  });
+
+  it("IV2-2-4: ckoIngest includes source_type when given", async () => {
+    saveCkoConfig({ baseUrl: "http://media-worker.local:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ job_id: "j1", source_id: "art-abc123", state: "queued" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ckoIngest("https://example.com/some-article", { visual: false, sourceType: "article" });
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse(init.body as string)).toEqual({
+      url: "https://example.com/some-article",
+      visual: false,
+      force: false,
+      source_type: "article",
+    });
+  });
+
   it("ckoGetJob hits /jobs/{id}", async () => {
     saveCkoConfig({ baseUrl: "http://media-worker.local:9000", apiKey: "k" });
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ job_id: "j1", state: "running" }));
