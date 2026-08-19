@@ -5,6 +5,7 @@ backlog's own "no network in tests" scope. Run directly:
     python3 /app/test_fetchers_article_units.py
 """
 import unittest
+import urllib.error
 from unittest import mock
 
 import requests
@@ -130,26 +131,52 @@ class FetchTests(unittest.TestCase):
 
 
 class RobotsAllowsTests(unittest.TestCase):
-    """_robots_allows itself, exercising the stdlib RobotFileParser rather
-    than mocking it away -- this is the one piece of article.py worth
-    testing against the real parser's behavior, since fail-open-on-error is
-    the load-bearing property."""
+    """_robots_allows itself, exercising the stdlib RobotFileParser's
+    .parse() against real robots.txt text rather than mocking it away --
+    this is the one piece of article.py worth testing against the real
+    parser's behavior, since fail-open-on-error is the load-bearing
+    property. Mocks urllib.request.urlopen (not RobotFileParser.read/
+    can_fetch) since 2026-08-19's fix fetches robots.txt itself with an
+    explicit request carrying USER_AGENT, rather than delegating the fetch
+    to RobotFileParser.read()'s own bare urlopen()."""
+
+    @staticmethod
+    def _fake_response(body: bytes):
+        cm = mock.MagicMock()
+        cm.__enter__.return_value.read.return_value = body
+        return cm
 
     def test_read_failure_fails_open(self):
-        with mock.patch("urllib.robotparser.RobotFileParser.read",
+        with mock.patch("urllib.request.urlopen",
                         side_effect=OSError("network unreachable")):
             self.assertTrue(article._robots_allows("https://example.com/doc"))
 
+    def test_403_on_robots_txt_fails_disallow(self):
+        """The one case that should NOT fail open: a 401/403 fetching
+        robots.txt itself (with OUR real UA, not the bare urllib default)
+        is a genuine access-denial signal, matching RobotFileParser.read()'s
+        own convention for that status pair."""
+        err = urllib.error.HTTPError("https://example.com/robots.txt", 403,
+                                     "Forbidden", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            self.assertFalse(article._robots_allows("https://example.com/private"))
+
+    def test_404_on_robots_txt_fails_open(self):
+        """A 404 (no robots.txt at all) is the common case and must NOT be
+        treated as disallow -- only 401/403 are."""
+        err = urllib.error.HTTPError("https://example.com/robots.txt", 404,
+                                     "Not Found", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            self.assertTrue(article._robots_allows("https://example.com/doc"))
+
     def test_disallow_rule_blocks(self):
-        with mock.patch("urllib.robotparser.RobotFileParser.read"), \
-             mock.patch("urllib.robotparser.RobotFileParser.can_fetch",
-                       return_value=False):
+        body = b"User-agent: *\nDisallow: /private\n"
+        with mock.patch("urllib.request.urlopen", return_value=self._fake_response(body)):
             self.assertFalse(article._robots_allows("https://example.com/private"))
 
     def test_allow_rule_permits(self):
-        with mock.patch("urllib.robotparser.RobotFileParser.read"), \
-             mock.patch("urllib.robotparser.RobotFileParser.can_fetch",
-                       return_value=True):
+        body = b"User-agent: *\nDisallow: /private\n"
+        with mock.patch("urllib.request.urlopen", return_value=self._fake_response(body)):
             self.assertTrue(article._robots_allows("https://example.com/doc"))
 
 

@@ -18,7 +18,9 @@ Failure classification (INGESTION-V2-SPEC.md §8.1):
   malformed request).
 """
 import re
+import urllib.error
 import urllib.parse
+import urllib.request
 import urllib.robotparser
 
 import requests
@@ -52,18 +54,40 @@ class FatalContentError(Exception):
 def _robots_allows(url):
     """Best-effort robots.txt check via the stdlib parser (a well-tested
     standard part -- not worth a custom parser for this). Absence or
-    unreachability of robots.txt is NOT a disallow (very common, and
-    RobotFileParser.read() already treats a 4xx other than 401/403 as
-    allow-all internally); any OTHER read failure (DNS, timeout, connection
-    reset) also fails OPEN here -- a momentarily-unreachable robots.txt must
-    not block a legitimate fetch."""
+    unreachability of robots.txt is NOT a disallow (very common); any read
+    failure (DNS, timeout, connection reset, or an HTTP error) fails OPEN
+    here -- a momentarily-unreachable robots.txt must not block a
+    legitimate fetch.
+
+    Fetches robots.txt with an explicit request carrying this module's own
+    USER_AGENT -- NOT RobotFileParser.read()'s default urlopen(), which
+    sends Python's bare "Python-urllib/x.y" UA. Verified live (2026-08-19)
+    against theneuralmaze.substack.com: that bare UA gets a 403 from
+    Substack's bot protection, and RobotFileParser.read() treats a 401/403
+    on robots.txt itself as "assume fully disallowed" (the standard REP
+    convention) -- so a page that IS allowed under `User-Agent: *` in the
+    real robots.txt was being rejected purely because the wrong UA fetched
+    the policy file, not because the policy actually disallows it. Fetching
+    robots.txt with the SAME UA the article fetch itself uses is both the
+    fix and the more correct interpretation of "can this UA fetch this
+    URL"."""
     parsed = urllib.parse.urlsplit(url)
     robots_url = urllib.parse.urlunsplit(
         (parsed.scheme, parsed.netloc, "/robots.txt", "", ""))
     rp = urllib.robotparser.RobotFileParser()
     rp.set_url(robots_url)
     try:
-        rp.read()
+        req = urllib.request.Request(robots_url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
+            lines = resp.read().decode("utf-8", errors="replace").splitlines()
+        rp.parse(lines)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            # Genuine access-denied response to a policy file fetched with
+            # our real UA -- the one case RobotFileParser.read() itself
+            # would also treat as disallow-all; preserve that convention.
+            return False
+        return True  # any other HTTP error: fail open, see docstring
     except Exception:  # noqa: BLE001 -- fail open, see docstring
         return True
     return rp.can_fetch(USER_AGENT, url)
