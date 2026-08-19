@@ -35,6 +35,25 @@ function isRetrievalCommand(input: unknown): boolean {
   return typeof command === "string" && RETRIEVAL_SCRIPTS.some((s) => command.includes(s));
 }
 
+/* Small models default to refusing whenever no single retrieved passage
+   states the answer verbatim, even when the passages together clearly
+   imply one -- the abstract "you MAY synthesize" rule alone wasn't enough
+   to overcome that default in testing (gemma-4-E4B kept answering "I do
+   not have any content that addresses X" after multiple retrievals that
+   DID contain relevant material). A worked example of connecting two
+   partial passages into an inference-marked answer is what actually
+   changed the behavior -- demonstrated synthesis, not just permission to
+   synthesize. */
+const SYNTHESIS_EXAMPLE =
+  `Example: if one retrieved passage says a tool is "for local, single-node ` +
+  `development" and another says a workload "requires multi-node GPU scheduling," ` +
+  `and the user asks whether the tool can run that workload, the right answer is ` +
+  `NOT "the sources don't address this." It is something like: "The sources don't ` +
+  `state this directly, but based on X (tool is single-node/local-only) and Y ` +
+  `(the workload needs multi-node GPU scheduling), it follows that the tool likely ` +
+  `isn't suited for that workload." Connect what the retrieved passages DO say ` +
+  `before concluding they say nothing.`;
+
 export function sessionKeyForNote(noteId: string): string {
   return `note-${noteId}`;
 }
@@ -47,8 +66,18 @@ function groundedQuestion(sourceId: string, question: string): string {
   return (
     `This conversation is about a specific ingested source (source_id: "${sourceId}"). ` +
     `Use retrieve.sh or digest.sh, scoped to that source_id, to ground your answer in the ` +
-    `actual transcript/visual content -- never answer from assumption or general knowledge. ` +
-    `If retrieval fails or returns nothing usable, say so explicitly rather than guessing.\n\n` +
+    `actual transcript/visual content.\n\n` +
+    `Ground every factual claim in the retrieved passages. You MAY synthesize across ` +
+    `multiple retrieved passages, draw reasonable inferences the passages support ` +
+    `(mark them as inference, e.g. "the source suggests" / "based on X, it follows that"), ` +
+    `and describe what the source DOES cover when it only partially answers the question. ` +
+    `You MUST NOT introduce facts, names, numbers, or recommendations that are not in the ` +
+    `retrieved passages, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `${SYNTHESIS_EXAMPLE}\n\n` +
+    `If retrieval fails, or the returned passages contain nothing relevant even after a ` +
+    `reformulated query, say so explicitly rather than guessing. Before concluding "no ` +
+    `information," try at least one alternate phrasing of the retrieval query (broader ` +
+    `terms, related concepts) so vocabulary mismatch doesn't read as absence.\n\n` +
     `Question: ${question}`
   );
 }
@@ -56,11 +85,19 @@ function groundedQuestion(sourceId: string, question: string): string {
 function groundedCorpusQuestion(question: string): string {
   return (
     `This conversation is about the user's whole knowledge base, not one specific source. ` +
-    `Use retrieve.sh with NO source_id argument to search across every ingested source, and ` +
-    `ground your answer in the actual retrieved content -- never answer from assumption or ` +
-    `general knowledge. If the question is clearly about one particular source, retrieve.sh's ` +
-    `results will make that source_id apparent and you may narrow follow-up retrieval to it. ` +
-    `If retrieval fails or returns nothing usable, say so explicitly rather than guessing.\n\n` +
+    `Call retrieve.sh with NO source_id argument to search across every ingested source; ` +
+    `if results make one source_id clearly relevant, you may narrow follow-up retrieval to it.\n\n` +
+    `Ground every factual claim in the retrieved passages. You MAY synthesize across ` +
+    `multiple retrieved passages, draw reasonable inferences the passages support ` +
+    `(mark them as inference, e.g. "the sources suggest" / "based on X, it follows that"), ` +
+    `and describe what the sources DO cover when they only partially answer the question. ` +
+    `You MUST NOT introduce facts, names, numbers, or recommendations that are not in the ` +
+    `retrieved passages, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `${SYNTHESIS_EXAMPLE}\n\n` +
+    `If retrieval fails, or the returned passages contain nothing relevant even after a ` +
+    `reformulated query, say so explicitly rather than guessing. Before concluding "no ` +
+    `information," try at least one alternate phrasing of the retrieval query (broader ` +
+    `terms, related concepts) so vocabulary mismatch doesn't read as absence.\n\n` +
     `Question: ${question}`
   );
 }
@@ -75,12 +112,21 @@ function groundedScopeQuestion(sourceIds: string[], question: string): string {
   return (
     `This conversation is scoped to a specific set of ingested sources ` +
     `(source_ids: ${idList}). Use retrieve.sh, digest.sh and reinspect.sh, ALL scoped to ` +
-    `exactly this set of source_ids, to ground your answer in the actual transcript/visual ` +
-    `content -- never answer from assumption or general knowledge, and never retrieve or ` +
-    `ground on a source outside this set. retrieve.sh takes the set as a comma-separated ` +
-    `second argument (e.g. "id1,id2,id3"); digest.sh and reinspect.sh take one id at a time, ` +
-    `so scope any call to one of them to an id from this set only. ` +
-    `If retrieval fails or returns nothing usable, say so explicitly rather than guessing.\n\n` +
+    `exactly this set of source_ids. retrieve.sh takes the set as a comma-separated second ` +
+    `argument (e.g. "id1,id2,id3"); digest.sh and reinspect.sh take one id at a time, so ` +
+    `scope any call to one of them to an id from this set only. Never retrieve or ground ` +
+    `on a source outside this set.\n\n` +
+    `Ground every factual claim in the retrieved passages. You MAY synthesize across ` +
+    `multiple retrieved passages, draw reasonable inferences the passages support ` +
+    `(mark them as inference, e.g. "the sources suggest" / "based on X, it follows that"), ` +
+    `and describe what the sources DO cover when they only partially answer the question. ` +
+    `You MUST NOT introduce facts, names, numbers, or recommendations that are not in the ` +
+    `retrieved passages, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `${SYNTHESIS_EXAMPLE}\n\n` +
+    `If retrieval fails, or the returned passages contain nothing relevant even after a ` +
+    `reformulated query, say so explicitly rather than guessing. Before concluding "no ` +
+    `information," try at least one alternate phrasing of the retrieval query (broader ` +
+    `terms, related concepts) so vocabulary mismatch doesn't read as absence.\n\n` +
     `Question: ${question}`
   );
 }
