@@ -3,8 +3,11 @@ DE2E-SPEC.md §5.5 rows 2 (CKO formation), 6 (set-scoped retrieve, server
 half), 8 (digest), 9 (corrections overlay). Every assertion is against a
 GPU-free, byte-deterministic read seam (DE2E-SPEC.md §2.7); nothing here
 calls an `llm` stage or touches goclaw."""
+import pytest
+
 from _golden import assert_repeatable
-from conftest import CORRECTION_CHUNK_INDEX, CORRECTION_QUERY, TRANSCRIPT_SOURCE_ID, VISUAL_SOURCE_ID
+from conftest import (ARTICLE_SOURCE_ID, CORRECTION_CHUNK_INDEX, CORRECTION_QUERY,
+                      PDF_BORN_SOURCE_ID, TRANSCRIPT_SOURCE_ID, VISUAL_SOURCE_ID)
 
 
 # ---------------------------------------------------------------------------
@@ -145,3 +148,49 @@ def test_correct_get_records(client):
 def test_correct_get_records_absent_source_returns_empty(client):
     body = assert_repeatable(lambda: client.get(f"/correct/{VISUAL_SOURCE_ID}").json())
     assert body == {"source_id": VISUAL_SOURCE_ID, "records": []}
+
+
+# ---------------------------------------------------------------------------
+# IV2-X-1 (INGESTION-V2-BACKLOG.md) -- row 2 parametrized rows for the
+# article/pdf_born source types (Phase 2/3). New, dedicated test functions
+# rather than folding these ids into the tuples the tests above already
+# parametrize over -- DECOUPLING-IMPLEMENTATION.md's own rule that a new
+# source type must never require editing an existing row, only add one.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("sid,source_type", [
+    (ARTICLE_SOURCE_ID, "article"), (PDF_BORN_SOURCE_ID, "pdf_born")])
+def test_source_shape_repeatable_new_source_types(client, sid, source_type):
+    body = assert_repeatable(lambda sid=sid: client.get(f"/source/{sid}").json())
+    assert body["source_id"] == sid
+    assert body["manifest"]["source_type"] == source_type
+    assert set(body.keys()) >= {
+        "source_id", "manifest", "corrections", "visual_status", "etag", "etag_parts"}
+
+
+def test_sources_list_includes_new_source_types(client):
+    body = assert_repeatable(lambda: client.get("/sources").json())
+    ids = {s["source_id"] for s in body["sources"]}
+    assert {ARTICLE_SOURCE_ID, PDF_BORN_SOURCE_ID} <= ids
+
+
+@pytest.mark.parametrize("sid", [ARTICLE_SOURCE_ID, PDF_BORN_SOURCE_ID])
+def test_retrieve_scoped_to_new_source_types(client, sid):
+    """Scoping /retrieve to a non-video source_id must return only that
+    source's chunks -- the exact set-scoped read-seam contract row 2/6
+    already characterize for youtube, now exercised for a locator ladder
+    entry (§section / p<page>¶<para>) instead of [mm:ss]."""
+    body = assert_repeatable(
+        lambda sid=sid: client.post("/retrieve", json={
+            "q": "the", "source_id": sid, "n": 10}).json())
+    assert body["results"], f"expected at least one hit scoped to {sid}"
+    assert {r["source_id"] for r in body["results"]} == {sid}
+
+
+def test_digest_shape_new_source_types(client):
+    for sid in (ARTICLE_SOURCE_ID, PDF_BORN_SOURCE_ID):
+        body = assert_repeatable(
+            lambda sid=sid: client.post("/digest", json={"source_id": sid}).json())
+        assert body["source_id"] == sid
+        assert body["n_chunks"] == len(body["chunks"]) > 0
+        assert body["chunks"][0]["content_type"] == "text"

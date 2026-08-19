@@ -37,4 +37,12 @@ artifacts-backups/
 KnowledgeOS_8MDs_Revised_SQLite_Current_Elastic_Future/
 DECOUPLING-IMPLEMENTATION.md
 INGESTION-PDF-WEBPAGE-DOC.md
-media-worker/tests_e2e/fixtures
+# The large generated corpus (real ingest output, DE2E-B2) stays local-only --
+# but IV2-X-1's fixtures/*.py helper modules are test SOURCE CODE other test
+# files import (conftest.py, test_ingest_jobs.py), not generated data, so a
+# blanket directory ignore must not eat them silently (same reasoning as the
+# .md carve-out above).
+media-worker/tests_e2e/fixtures/entries/
+media-worker/tests_e2e/fixtures/frames/
+media-worker/tests_e2e/fixtures/artifacts_snapshot.json
+media-worker/tests_e2e/fixtures/__pycache__/

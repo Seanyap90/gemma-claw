@@ -24,12 +24,23 @@ import httpx
 import pytest
 
 from _golden import canonical_hash
+from fixtures import pdf_born_fixture
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 VISUAL_SOURCE_ID = "l9_UDSaiFj4"
 TRANSCRIPT_SOURCE_ID = "srINQe3iB14"
 CORRECTION_QUERY = "passed this exam"
 CORRECTION_CHUNK_INDEX = 2
+
+# IV2-X-1 (INGESTION-V2-BACKLOG.md): the article/pdf_born DE2E fixture
+# sources. ARTICLE_SOURCE_ID is written via /index text-mode (Path B,
+# INDEX_TEXT_MODE=1) since a real article ingest needs a live external
+# fetch (non-deterministic, out of scope here -- same reasoning as
+# youtube's network-dependent rows). PDF_BORN_SOURCE_ID is a real,
+# network-free /ingest multipart upload -- both its source_id (content
+# hash) and bytes are deterministic (fixtures/pdf_born_fixture.py).
+ARTICLE_SOURCE_ID = "de2e-fx-article"
+PDF_BORN_SOURCE_ID = pdf_born_fixture.SOURCE_ID
 
 # I-DE3 (DE2E-SPEC.md §3) -- the pinned configuration. Only the flags that
 # change response *shape* (§5.4) and are structurally verifiable are checked
@@ -203,6 +214,92 @@ def _verify_corrections_flag(client: httpx.Client):
         )
 
 
+def poll_job(client: httpx.Client, job_id: str, timeout: float = 30.0) -> dict:
+    """IV2-X-1: shared job-poll helper for the network-free article/
+    pdf_born admission paths (no yt-dlp/whisper involved, so these
+    genuinely terminate in well under `timeout`, unlike the video job
+    lifecycle test_ingest_jobs.py marks unreachable). Returns the final
+    job record once it reaches a terminal state (succeeded/failed/
+    already_ingested); raises if it never does."""
+    deadline = time.monotonic() + timeout
+    record = None
+    while time.monotonic() < deadline:
+        record = client.get(f"/jobs/{job_id}").json()
+        if record.get("state") in ("succeeded", "failed", "already_ingested"):
+            return record
+        time.sleep(0.5)
+    raise AssertionError(f"job {job_id} did not reach a terminal state within "
+                         f"{timeout}s (last seen: {record})")
+
+
+def _ensure_article_fixture_loaded(client: httpx.Client):
+    """IV2-X-1: writes ARTICLE_SOURCE_ID via /index text-mode (Path B) --
+    the sanctioned E2E fixture mechanism for a source_type whose real
+    ingest needs a live external fetch (DECOUPLING-IMPLEMENTATION.md §4.3).
+    Idempotent: a second call with the same source_id and no `force` 409s,
+    which is treated as already-loaded, not an error."""
+    if client.get(f"/source/{ARTICLE_SOURCE_ID}").status_code == 200:
+        return
+    payload = {
+        "source_id": ARTICLE_SOURCE_ID,
+        "source_type": "article",
+        "manifest": {
+            "title": "DE2E Fixture Article",
+            "url": "https://example.com/de2e-fixture-article",
+            "source": "de2e-fixture",
+        },
+        "entries": [
+            {"chunk_index": 1, "locator": "§Introduction",
+             "text": "This is the introduction section of the DE2E article "
+                     "fixture. It exists to give the text-mode /index write "
+                     "seam a real, deterministic article-shaped source to "
+                     "chunk and index without a live external fetch."},
+            {"chunk_index": 2, "locator": "§Conclusion",
+             "text": "This is the conclusion section, distinct from the "
+                     "introduction, so retrieval and provenance rows have "
+                     "more than one chunk to resolve against."},
+        ],
+    }
+    r = client.post("/index", json=payload)
+    if r.status_code not in (200, 409):
+        pytest.exit(
+            f"DE2E: could not write the article fixture via /index text-mode "
+            f"(status {r.status_code}, body {r.text}) -- check "
+            f"INDEX_TEXT_MODE/CKO_TYPE_MAP are pinned on for this stack.",
+            returncode=1,
+        )
+
+
+def _ensure_pdf_born_fixture_loaded(client: httpx.Client):
+    """IV2-X-1: writes PDF_BORN_SOURCE_ID via a REAL multipart POST /ingest
+    -- genuinely network-free (the bytes are already in hand at admission
+    time, IV2-3-2), so unlike article this exercises the actual ingest
+    endpoint's job lifecycle, not just the text-mode write seam."""
+    if client.get(f"/source/{PDF_BORN_SOURCE_ID}").status_code == 200:
+        return
+    r = client.post("/ingest", files={
+        "upload": (pdf_born_fixture.FILENAME, pdf_born_fixture.PDF_BYTES,
+                   "application/pdf")})
+    if r.status_code != 202:
+        pytest.exit(
+            f"DE2E: could not admit the pdf_born fixture via multipart "
+            f"/ingest (status {r.status_code}, body {r.text}) -- check "
+            f"INGEST_PDF_BORN/CKO_TYPE_MAP are pinned on for this stack.",
+            returncode=1,
+        )
+    job = r.json()
+    if job.get("state") == "already_ingested":
+        return
+    record = poll_job(client, job["job_id"])
+    if record["state"] != "succeeded":
+        pytest.exit(
+            f"DE2E: pdf_born fixture ingest job {job['job_id']} ended in "
+            f"state {record['state']!r}, not 'succeeded' (error: "
+            f"{record.get('error')}).",
+            returncode=1,
+        )
+
+
 @pytest.fixture(scope="session")
 def client(base_url, api_key) -> httpx.Client:
     return httpx.Client(base_url=base_url, headers={"X-API-Key": api_key}, timeout=30.0)
@@ -217,6 +314,8 @@ def _stack_ready(base_url, api_key, container_name, client):
     _verify_flags_structural(client)
     _ensure_fixture_loaded(client, container_name)
     _verify_corrections_flag(client)
+    _ensure_article_fixture_loaded(client)
+    _ensure_pdf_born_fixture_loaded(client)
 
 
 @pytest.fixture()

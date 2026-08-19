@@ -269,3 +269,72 @@ def test_ingest_goclaw_synchronous_success_shape():
     file exists to protect (DE2E-SPEC.md §2.1). Unreachable for the same
     reason as the media-worker-branch gaps above: both branches call
     fetch_metadata() (server.py:524) unconditionally once url is non-empty."""
+
+
+# ---------------------------------------------------------------------------
+# IV2-X-1 (INGESTION-V2-BACKLOG.md) -- row 1 parametrized rows for the
+# article/pdf_born source types added by Phase 2/3. pdf_born is genuinely
+# network-free at admission time (bytes already in hand, IV2-3-2), so unlike
+# every video-branch gap above, its real job lifecycle IS reachable here --
+# no stub, no skip. article's real lifecycle needs a live external fetch
+# (non-deterministic), so it stays skipped, same disposition as youtube's
+# network-dependent rows; only its network-free admission gate is exercised.
+# ---------------------------------------------------------------------------
+from conftest import PDF_BORN_SOURCE_ID, poll_job
+from fixtures import pdf_born_fixture
+
+
+def test_ingest_article_gate_off_rejected(client):
+    """INGEST_ARTICLE stays off (0) in this stack (I-DE3 pin, docker-
+    compose.e2e.yml) precisely so this network-free gate check stays
+    reachable -- a real article ingest needs a live external fetch, so the
+    fixture instead goes through /index text-mode (conftest.py). A
+    non-youtube-shaped URL infers source_type=article (server.py's
+    _infer_source_type) and hits this gate before any network call."""
+    r = client.post("/ingest", json={"url": "https://example.com/de2e-gate-check-article"})
+    assert r.status_code == 400
+    assert r.json() == {"error": "article ingestion is not enabled (INGEST_ARTICLE=0)"}
+
+
+@pytest.mark.skip(reason="requires a live external HTTP fetch (fetchers/article.py) -- "
+                         "non-deterministic, same disposition as this file's youtube "
+                         "network-dependent gaps; the article DE2E fixture instead uses "
+                         "/index text-mode (conftest.py's _ensure_article_fixture_loaded)")
+def test_ingest_article_real_lifecycle_queued_to_succeeded():
+    """Would assert: a real new-article POST /ingest -> 202 {job_id, state:
+    "queued"} -> polling GET /jobs/<id> observes the transition to
+    "succeeded" (extract, write stages), matching pdf_born's real lifecycle
+    test below but for a source_type whose acquisition needs the network."""
+
+
+def test_ingest_pdf_born_already_ingested_short_circuits_without_queuing(client):
+    """The exact gap test_ingest_already_ingested_short_circuits_without_queuing
+    (above, skipped for video) describes, made real: pdf_born's bytes-in-
+    hand admission (IV2-3-2) needs no network, so this is fully reachable.
+    Re-POSTing the fixture's exact bytes with no `force` must short-circuit
+    to state="already_ingested" without ever queuing a new job."""
+    r = client.post("/ingest", files={
+        "upload": (pdf_born_fixture.FILENAME, pdf_born_fixture.PDF_BYTES, "application/pdf")})
+    assert r.status_code == 202
+    body = r.json()
+    assert body["source_id"] == PDF_BORN_SOURCE_ID
+    assert body["state"] == "already_ingested"
+
+
+def test_ingest_pdf_born_force_reingest_real_lifecycle(client):
+    """The pdf_born counterpart of test_ingest_real_lifecycle_queued_to_succeeded
+    (above, skipped for video): force=true re-admits the fixture, a real job
+    is queued, and polling GET /jobs/<id> observes it reach "succeeded" via
+    real extraction + write + index -- no stub, no network, the whole path."""
+    r = client.post("/ingest",
+                    data={"force": "true"},
+                    files={"upload": (pdf_born_fixture.FILENAME,
+                                      pdf_born_fixture.PDF_BYTES, "application/pdf")})
+    assert r.status_code == 202
+    body = r.json()
+    assert body["source_id"] == PDF_BORN_SOURCE_ID
+    assert body["state"] == "queued"
+
+    record = poll_job(client, body["job_id"])
+    assert record["state"] == "succeeded"
+    assert record["source_id"] == PDF_BORN_SOURCE_ID

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import TRANSCRIPT_SOURCE_ID
+from conftest import ARTICLE_SOURCE_ID, PDF_BORN_SOURCE_ID, TRANSCRIPT_SOURCE_ID
 
 
 def _run_provenance_for_cards(container_name: str, source_id: str, digest_chunks, cards):
@@ -113,3 +113,43 @@ def test_provenance_repeatable(client, container_name, digest_chunks):
     r1 = _run_provenance_for_cards(container_name, TRANSCRIPT_SOURCE_ID, digest_chunks, [card])
     r2 = _run_provenance_for_cards(container_name, TRANSCRIPT_SOURCE_ID, digest_chunks, [card])
     assert r1 == r2
+
+
+# ---------------------------------------------------------------------------
+# IV2-X-1 (INGESTION-V2-BACKLOG.md) -- row 15 parametrized rows for the
+# article/pdf_born source types (Phase 2/3). _fn_provenance_for_cards is
+# source_type-agnostic (it only ever reads digest chunks' text/content_type/
+# chunk_index/frame_path, CKO-SPEC.md's locator-not-source-type-specific
+# rule), so this exercises the exact same deterministic function as the
+# TRANSCRIPT_SOURCE_ID tests above, just against a §section/p<page>¶<para>
+# locator source instead of [mm:ss].
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("source_id", [ARTICLE_SOURCE_ID, PDF_BORN_SOURCE_ID])
+def test_provenance_hit_shape_new_source_types(client, container_name, source_id):
+    digest_chunks = client.post("/digest", json={"source_id": source_id}).json()["chunks"]
+    target = digest_chunks[0]
+    card = {"front": "some question", "back": target["text"][:40]}
+
+    result = _run_provenance_for_cards(container_name, source_id, digest_chunks, [card])
+
+    annotated = result["cards"][0]
+    assert annotated["source_id"] == source_id
+    assert annotated["content_type"] == target["content_type"] == "text"
+    assert annotated["chunk_index"] == target["chunk_index"]
+    assert annotated["verbatim"] is True
+
+
+@pytest.mark.parametrize("source_id", [ARTICLE_SOURCE_ID, PDF_BORN_SOURCE_ID])
+def test_provenance_miss_shape_omits_not_nulls_new_source_types(client, container_name, source_id):
+    digest_chunks = client.post("/digest", json={"source_id": source_id}).json()["chunks"]
+    card = {"front": "some question",
+            "back": "this text matches absolutely nothing in the corpus xyzzy plugh 12345"}
+
+    result = _run_provenance_for_cards(container_name, source_id, digest_chunks, [card])
+
+    annotated = result["cards"][0]
+    assert annotated["source_id"] == source_id
+    assert annotated["verbatim"] is False
+    assert "content_type" not in annotated
+    assert "chunk_index" not in annotated
