@@ -2,11 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Repo } from "../db";
 import { memoryStore } from "../db/memory";
 import { uuid, now } from "../ids";
-import type { Block, Flashcard, Note } from "../types";
+import type { Block, Flashcard, Note, CapabilityRun } from "../types";
 import { genHashFor } from "./identity";
 import { regenerateNote } from "./regenerateNote";
 import * as client from "../cko/client";
-import * as content from "../cko/content";
 import * as embedFrames from "../cko/embedFrames";
 import type {
   Engine,
@@ -17,8 +16,6 @@ import type {
 } from "../engine/types";
 import type { CkoSource } from "../cko/client";
 
-/* Same fake as backfill.test.ts: only complete()/structured() are exercised
-   (generateNoteBody uses complete, generateFlashcards uses structured). */
 class FakeEngine implements Engine {
   readonly mode = "cloud" as const;
   capabilities(): EngineCapabilities {
@@ -75,18 +72,37 @@ function ckoSource(over: Partial<CkoSource> = {}): CkoSource {
   };
 }
 
+function fakeCapRun(over: Partial<CapabilityRun> = {}): CapabilityRun {
+  return {
+    run_id: "run-1",
+    manifest_name: "generate_notes",
+    manifest_version: 1,
+    source_id: "src-1",
+    state: "succeeded",
+    stages: [],
+    output: { markdown: "# Overview\n\nRegenerated body." },
+    error: null,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    ...over,
+  };
+}
+
+function fakeCardCapRun(): CapabilityRun {
+  return fakeCapRun({
+    run_id: "run-cards-1",
+    manifest_name: "generate_flashcards",
+    output: { cards: [{ front: "New Q?", back: "New A.", topic: "General" }] },
+  });
+}
+
 describe("regenerateNote", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.spyOn(client, "ckoGetSource").mockResolvedValue(ckoSource());
-    vi.spyOn(content, "ckoDigestContent").mockResolvedValue("=== WINDOW ===\nfresh content");
+    vi.spyOn(client, "ckoRunCapability").mockResolvedValue({ run_id: "run-1" });
+    vi.spyOn(client, "ckoPollCapabilityRun").mockResolvedValue(fakeCapRun());
     vi.spyOn(embedFrames, "embedFramesAndProvenance").mockImplementation(async (_sid, blocks) => blocks);
-    // generateFlashcards' own provenance lookup calls ckoDigest directly
-    // (cko/provenance.ts) -- not exercised by these tests, so it's mocked
-    // to fail cleanly (degrading to un-provenanced cards, generateFlashcards'
-    // own documented behavior) rather than left to hit a real, unstubbed
-    // fetch.
-    vi.spyOn(client, "ckoDigest").mockRejectedValue(new Error("not needed for this test"));
   });
   afterEach(() => vi.restoreAllMocks());
 
@@ -100,7 +116,7 @@ describe("regenerateNote", () => {
 
   it("a generated-untouched block is replaced by the fresh regeneration", async () => {
     const oldBlock = block({ text: "Old body." });
-    oldBlock.genHash = genHashFor(oldBlock); // untouched since generation
+    oldBlock.genHash = genHashFor(oldBlock);
     const note = makeNote({ blocks: [oldBlock] });
     const repo = new Repo(memoryStore());
     await repo.putNote(note);
@@ -115,7 +131,7 @@ describe("regenerateNote", () => {
 
   it("a hand-edited block needs confirmation and is left untouched until confirmed", async () => {
     const oldBlock = block({ text: "Edited by the user." });
-    oldBlock.genHash = genHashFor(block({ text: "Original text." })); // hash predates the edit
+    oldBlock.genHash = genHashFor(block({ text: "Original text." }));
     const note = makeNote({ blocks: [oldBlock] });
     const repo = new Repo(memoryStore());
     await repo.putNote(note);
@@ -123,12 +139,10 @@ describe("regenerateNote", () => {
 
     const first = await regenerateNote(repo, engine, note);
     expect(first.needsConfirmation).toBe(true);
-    expect(first.note.blocks).toEqual([oldBlock]); // unchanged, no write happened
+    expect(first.note.blocks).toEqual([oldBlock]);
 
     const second = await regenerateNote(repo, engine, note, { confirmed: true });
     expect(second.needsConfirmation).toBe(false);
-    // The edited block survives regeneration regardless (I-NC10) -- confirmation
-    // only gates whether the caller is warned first, never whether it's kept.
     expect(second.note.blocks.some((b) => b.text === "Edited by the user.")).toBe(true);
   });
 
@@ -159,10 +173,10 @@ describe("regenerateNote", () => {
     const repo = new Repo(memoryStore());
     await repo.putNote(note);
     const engine = new FakeEngine();
-    const structuredSpy = vi.spyOn(engine, "structured");
 
     await regenerateNote(repo, engine, note);
-    expect(structuredSpy).not.toHaveBeenCalled();
+    const runCalls = vi.mocked(client.ckoRunCapability).mock.calls;
+    expect(runCalls.filter((c) => c[0] === "generate_flashcards")).toHaveLength(0);
     expect(await repo.cardsFor(note.id)).toEqual([]);
   });
 
@@ -186,19 +200,25 @@ describe("regenerateNote", () => {
     await repo.putCard(oldCard);
     const engine = new FakeEngine();
 
+    let callCount = 0;
+    vi.mocked(client.ckoRunCapability).mockImplementation(async (name) => {
+      callCount++;
+      return { run_id: name === "generate_flashcards" ? "run-cards-1" : "run-1" };
+    });
+    vi.mocked(client.ckoPollCapabilityRun).mockImplementation(async (runId) => {
+      if (runId === "run-cards-1") return fakeCardCapRun();
+      return fakeCapRun();
+    });
+
     await regenerateNote(repo, engine, note);
 
     const cards = await repo.cardsFor(note.id);
-    // Neither card resolves a stableKey here (no sourceId/contentType/
-    // chunkIndex on either side), so nothing matches -- the old card is
-    // retired rather than replaced or deleted (I-NC9), and a new one appears.
-    // cardsFor excludes retired cards (P3-3e), so the old one is absent here.
     expect(cards.some((c) => c.id === "card-1")).toBe(false);
     expect(cards.some((c) => c.front === "New Q?")).toBe(true);
 
     const all = await repo.allCards();
     const oldNow = all.find((c) => c.id === "card-1")!;
     expect(oldNow.retiredAt).toBeDefined();
-    expect(oldNow.reps).toBe(5); // scheduling state untouched even though retired
+    expect(oldNow.reps).toBe(5);
   });
 });

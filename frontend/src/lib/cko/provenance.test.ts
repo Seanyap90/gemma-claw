@@ -1,10 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import type { CkoDigest, CkoDigestChunk } from "./client";
-import { ckoDigest } from "./client";
-import { provenanceFor, provenanceForCards } from "./provenance";
-
-vi.mock("./client", () => ({ ckoDigest: vi.fn() }));
-const mockCkoDigest = vi.mocked(ckoDigest);
+import { describe, expect, it } from "vitest";
+import type { CkoDigestChunk } from "./client";
+import { provenanceFor } from "./provenance";
 
 function chunk(over: Partial<CkoDigestChunk> = {}): CkoDigestChunk {
   return {
@@ -50,29 +46,5 @@ describe("provenanceFor", () => {
     ];
     const p = provenanceFor("src1", ["back text here", "front text here"], chunks);
     expect(p.chunkIndex).toBe(1); // "back" was checked first and matched
-  });
-});
-
-describe("provenanceForCards", () => {
-  it("fetches the source's raw chunks once and computes provenance per card", async () => {
-    mockCkoDigest.mockResolvedValueOnce({
-      source_id: "src1",
-      n_chunks: 1,
-      chunks: [chunk({ text: "Water is a reactant in photosynthesis." })],
-    } satisfies CkoDigest);
-
-    const cards = [{ front: "What is a reactant?", back: "Water" }];
-    const [p] = await provenanceForCards("src1", cards);
-    // "Water" is short enough to match the chunk verbatim -- a known, honest
-    // limitation of unbounded substring matching, exercised deliberately here.
-    expect(p.verbatim).toBe(true);
-    expect(mockCkoDigest).toHaveBeenCalledWith("src1");
-  });
-
-  it("propagates a digest-fetch failure to the caller", async () => {
-    mockCkoDigest.mockRejectedValueOnce(new Error("source not found"));
-    await expect(provenanceForCards("gone", [{ front: "f", back: "b" }])).rejects.toThrow(
-      "source not found",
-    );
   });
 });

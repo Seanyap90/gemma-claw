@@ -28,11 +28,10 @@ import type { Repo } from "../db";
 import type { Note } from "../types";
 import type { Engine } from "../engine/types";
 import { uuid } from "../ids";
-import { ckoGetSource, ckoGetSources, sourceStampFrom } from "./client";
+import { ckoGetSource, ckoGetSources, ckoRunCapability, ckoPollCapabilityRun, sourceStampFrom } from "./client";
 import { createNoteForSource } from "../artifacts/client";
-import { ckoDigestContent } from "./content";
 import { embedFramesAndProvenance } from "./embedFrames";
-import { generateNoteBody } from "../generation";
+import { markdownToBlocks } from "../markdown";
 import { stampGeneratedBlocks } from "../generation/identity";
 import { runPooled } from "../pool";
 
@@ -59,7 +58,7 @@ export async function backfillCkoNotes(
   repo: Repo,
   onProgress?: (done: number, total: number) => void,
   engine?: Engine,
-  language = "English",
+  _language = "English",
 ): Promise<BackfillResult> {
   const [existing, sources] = await Promise.all([repo.listNotes(), ckoGetSources()]);
   const known = new Set(existing.map((n) => n.sourceId).filter(Boolean));
@@ -72,20 +71,21 @@ export async function backfillCkoNotes(
     try {
       const source = await ckoGetSource(summary.source_id);
       const createdAt = epochMs(source.manifest.ingest_timestamp as string | undefined, Date.now());
-      let blocks = engine
-        ? await generateNoteBody(engine, await ckoDigestContent(summary.source_id), language)
-        : [];
-      // P2-5: frames + provenance are enrichment on top of an already-
-      // valid body; a failure here degrades to "no frames," same as the
-      // live-ingest path in pipeline.ts.
+      let blocks: Note["blocks"] = [];
       if (engine) {
+        const { run_id } = await ckoRunCapability("generate_notes", summary.source_id, { trial: true });
+        const capRun = await ckoPollCapabilityRun(run_id);
+        if (capRun.state === "failed" || capRun.state === "cancelled") {
+          throw new Error(capRun.error ?? "Note generation capability failed.");
+        }
+        const capOutput = capRun.output as { markdown: string } | null;
+        if (!capOutput?.markdown) throw new Error("No markdown in capability output.");
+        blocks = markdownToBlocks(capOutput.markdown);
         try {
           blocks = await embedFramesAndProvenance(summary.source_id, blocks);
         } catch {
           /* keep the plain generated blocks */
         }
-        // P3-2b: outside the try, for the reason pipeline.ts gives -- an
-        // unstamped block is an unregenerable block under I-NC18.
         blocks = stampGeneratedBlocks(blocks);
       }
       // P3-2b: only a note that was actually generated from the digest gets

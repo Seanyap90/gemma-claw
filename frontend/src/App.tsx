@@ -6,6 +6,7 @@ import Settings from "./pages/Settings";
 import StaleQueue from "./pages/StaleQueue";
 import LibraryChat from "./pages/LibraryChat";
 import NoteView from "./pages/NoteView";
+import Capabilities from "./pages/Capabilities";
 import { useApp } from "./lib/app";
 
 /* No onboarding gate: prefs default to local mode (llama-server, ADR-12)
@@ -31,6 +32,7 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/chat" element={<LibraryChat />} />
         <Route path="/stale" element={<StaleQueue />} />
+        <Route path="/capabilities" element={<Capabilities />} />
         <Route path="/settings" element={<Settings />} />
       </Route>
       <Route path="/notes/:id" element={<Navigate to="editor" replace />} />

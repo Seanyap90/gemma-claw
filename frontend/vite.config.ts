@@ -102,7 +102,7 @@ export default defineConfig(async ({ mode }) => {
     plugins: [react(), tailwindcss(), youtubeExtractPlugin(), cliKeyBridgePlugin()],
     // `npm start` serves the built app with `vite preview`, which needs the
     // same proxy or frames break in exactly the way they did before it.
-    server: { proxy },
-    preview: { proxy },
+    server: { proxy, allowedHosts: "all" },
+    preview: { proxy, allowedHosts: "all" },
   };
 });

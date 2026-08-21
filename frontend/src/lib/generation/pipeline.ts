@@ -12,9 +12,9 @@ import { ingest, type IngestInput } from "../ingest";
 import { generateFlashcards, generateNoteBody, generateTitle } from "./index";
 import { ingestCkoSource, ingestCkoUpload } from "../cko/ingest";
 import type { CkoJob } from "../cko/client";
-import { ckoGetSource, sourceStampFrom } from "../cko/client";
+import { ckoGetSource, ckoRunCapability, ckoPollCapabilityRun, sourceStampFrom } from "../cko/client";
+import { markdownToBlocks } from "../markdown";
 import { stampGeneratedBlocks } from "./identity";
-import { ckoDigestContent } from "../cko/content";
 import { embedFramesAndProvenance } from "../cko/embedFrames";
 import { ckoStageToJobStage, ckoStateToJobStatus } from "../cko/job";
 
@@ -203,8 +203,14 @@ export async function createNoteFromSources(
           const stamp = await ckoGetSource(result.sourceId)
             .then(sourceStampFrom)
             .catch(() => undefined);
-          const content = await ckoDigestContent(result.sourceId);
-          let blocks = await generateNoteBody(engine, content, language);
+          const { run_id } = await ckoRunCapability("generate_notes", result.sourceId, { trial: true });
+          const capRun = await ckoPollCapabilityRun(run_id, opts.signal);
+          if (capRun.state === "failed" || capRun.state === "cancelled") {
+            throw new Error(capRun.error ?? "Note generation capability failed.");
+          }
+          const capOutput = capRun.output as { markdown: string } | null;
+          if (!capOutput?.markdown) throw new Error("No markdown in capability output.");
+          let blocks = markdownToBlocks(capOutput.markdown);
           // P2-5: frames + provenance are enrichment layered on top of an
           // already-valid note body -- unlike the grounding step above, a
           // failure here (e.g. the digest becomes unavailable between the

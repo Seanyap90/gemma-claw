@@ -13,6 +13,10 @@ import {
 import { useApp } from "../lib/app";
 import { contentFor } from "../lib/generation";
 import { generateFlashcardsJob } from "../lib/generation/pipeline";
+import { ckoRunCapability, ckoPollCapabilityRun } from "../lib/cko/client";
+import { stampGeneratedCards } from "../lib/generation/identity";
+import { uuid } from "../lib/ids";
+import { newCardState } from "../lib/study/fsrs";
 import { bucketOf, reviewCard, studyOrder, type Rating } from "../lib/study/fsrs";
 import { JobProgress } from "./JobProgress";
 import type { Flashcard, Job, Note } from "../lib/types";
@@ -139,30 +143,62 @@ export default function FlashcardsView({ note }: { note: Note }) {
 
   async function handleGenerate() {
     if (!repo) return;
-    if (!engine) {
-      setError("Set up your engine in Settings first.");
-      return;
-    }
     setError(null);
     setJob(null);
     const controller = new AbortController();
     abortRef.current = controller;
+
     try {
-      const result = await generateFlashcardsJob({
-        repo,
-        engine,
-        note,
-        onProgress: setJob,
-        signal: controller.signal,
-      });
+      let result: Flashcard[];
+
+      if (note.sourceId) {
+        setJob({ id: "cap-run", noteId: note.id, label: note.title, stage: "flashcards", status: "running", progress: 0, message: "Generating flashcards…", createdAt: Date.now(), updatedAt: Date.now() });
+        const { run_id } = await ckoRunCapability("generate_flashcards", note.sourceId, { trial: true });
+        const run = await ckoPollCapabilityRun(run_id, controller.signal);
+        if (run.state === "failed" || run.state === "cancelled") {
+          throw new Error(run.error ?? "Capability run failed.");
+        }
+        interface CapCard { front: string; back: string; topic: string; source_id?: string; content_type?: string; chunk_index?: number; frame_path?: string | null; verbatim?: boolean }
+        const output = run.output as { cards: CapCard[] } | null;
+        if (!output?.cards) throw new Error("No cards in capability output.");
+        result = stampGeneratedCards(output.cards.map((c) => ({
+          id: uuid(),
+          noteId: note.id,
+          front: c.front,
+          back: c.back,
+          topic: c.topic || "General",
+          sourceId: c.source_id,
+          contentType: c.content_type,
+          chunkIndex: c.chunk_index,
+          framePath: c.frame_path,
+          verbatim: c.verbatim,
+          ...newCardState(),
+        })));
+        await repo.putCards(result);
+        setJob((j) => j ? { ...j, status: "done", progress: 1, message: "Done", updatedAt: Date.now() } : j);
+      } else {
+        if (!engine) {
+          setError("Set up your engine in Settings first.");
+          return;
+        }
+        result = await generateFlashcardsJob({
+          repo,
+          engine,
+          note,
+          onProgress: setJob,
+          signal: controller.signal,
+        });
+      }
+
       setCards(result);
       setSessionTotal(dueQueueOf(result).length);
       setCycleQueue(null);
       setCycleIndex(0);
       setFlipped(false);
-    } catch {
-      // Terminal state (including a cancellation) is already recorded on
-      // `job` by generateFlashcardsJob — nothing further to do here.
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setJob((j) => j ? { ...j, status: "error", message: err instanceof Error ? err.message : "Failed", error: err instanceof Error ? err.message : "Failed", updatedAt: Date.now() } : j);
+      }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
     }

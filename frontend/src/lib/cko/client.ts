@@ -9,7 +9,7 @@
 
 import { loadCkoConfig } from "./config";
 import { uuid } from "../ids";
-import type { SourceStampParts } from "../types";
+import type { Capability, CapabilityRun, SourceStampParts } from "../types";
 
 export type CkoJobState = "queued" | "running" | "succeeded" | "failed" | "already_ingested";
 
@@ -345,4 +345,68 @@ export async function ckoFrameObjectUrl(relPath: string): Promise<string> {
   const res = await ckoFetch(`/frames/${relPath.replace(/^\/+/, "").replace(/^frames\//, "")}`);
   const blob = await res.blob();
   return URL.createObjectURL(blob);
+}
+
+/* CR-SPEC Phase B: capability listing + run history. */
+
+export async function ckoListCapabilities(): Promise<Capability[]> {
+  const res = await ckoFetch("/capabilities");
+  const body = (await res.json()) as { capabilities: Capability[] };
+  return body.capabilities;
+}
+
+export async function ckoListCapabilityRuns(
+  name: string,
+  opts: { sourceId?: string; limit?: number } = {},
+): Promise<CapabilityRun[]> {
+  const params = new URLSearchParams();
+  if (opts.sourceId) params.set("source_id", opts.sourceId);
+  if (opts.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const res = await ckoFetch(
+    `/capabilities/${encodeURIComponent(name)}/runs${qs ? `?${qs}` : ""}`,
+  );
+  const body = (await res.json()) as { runs: CapabilityRun[] };
+  return body.runs;
+}
+
+/* CR-SPEC Phase A: capability run API. trial: true bypasses the active-only
+   gate (ADR-19) — needed for first runs before promotion. */
+export async function ckoRunCapability(
+  name: string,
+  sourceId: string,
+  opts: { trial?: boolean } = {},
+): Promise<{ run_id: string }> {
+  const res = await ckoFetch(`/capabilities/${encodeURIComponent(name)}/run`, {
+    method: "POST",
+    body: JSON.stringify({ source_id: sourceId, trial: opts.trial ?? false }),
+  });
+  return res.json() as Promise<{ run_id: string }>;
+}
+
+export async function ckoGetCapabilityRun(runId: string): Promise<CapabilityRun> {
+  const res = await ckoFetch(`/capabilities/runs/${encodeURIComponent(runId)}`);
+  return res.json() as Promise<CapabilityRun>;
+}
+
+const CAPABILITY_POLL_INTERVAL_MS = 3_000;
+const CAPABILITY_POLL_MAX_MS = 300_000;
+
+export async function ckoPollCapabilityRun(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<CapabilityRun> {
+  const start = Date.now();
+  while (true) {
+    if (signal?.aborted) throw new CkoError("Cancelled");
+    const run = await ckoGetCapabilityRun(runId);
+    if (run.state !== "queued" && run.state !== "running") return run;
+    if (Date.now() - start > CAPABILITY_POLL_MAX_MS) {
+      throw new CkoError("Capability run timed out waiting for completion.");
+    }
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, CAPABILITY_POLL_INTERVAL_MS);
+      signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new CkoError("Cancelled")); }, { once: true });
+    });
+  }
 }

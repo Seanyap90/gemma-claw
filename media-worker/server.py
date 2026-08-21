@@ -4708,7 +4708,8 @@ def get_capability_run(run_id):
 @app.get("/capabilities/<name>/runs")
 def list_capability_runs(name):
     limit = min(int(request.args.get("limit", 50)), 200)
-    return jsonify(runs=artifacts.list_runs(manifest_name=name, limit=limit))
+    source_id = (request.args.get("source_id") or "").strip() or None
+    return jsonify(runs=artifacts.list_runs(manifest_name=name, source_id=source_id, limit=limit))
 
 
 @app.post("/capabilities/<name>/promote")
