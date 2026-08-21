@@ -1,0 +1,10 @@
+# DE2E-B3 (DE2E-BACKLOG.md) -- Layer A (media-worker/tests_e2e) test
+# dependencies. Separate from requirements.txt (the server's own runtime
+# deps, baked into the image) since these run on the host/CI against a
+# running stack, never inside the container.
+#
+# Deliberately no pytest-xdist: I-DE6 requires capability and ingest tests
+# to run serially against each other (they share the substrate ingest lock,
+# DE2E-SPEC.md §2.4). Do not add it without re-reading that invariant.
+pytest>=8.0
+httpx>=0.27,<1

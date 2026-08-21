@@ -2,13 +2,33 @@
   "name": "enrichment_example",
   "version": 1,
   "status": "proposed",
-  "input": { "type": "video_transcript", "scope": "source" },
+  "input": { "type": "cko_source", "scope": "source" },
   "output": { "type": "video_meta", "schema": "schemas/enrichment_output.schema.json" },
   "worker_context": ["gemma"],
+  "wall_clock_sec": 120,
   "stages": [
+    {
+      "kind": "retrieve",
+      "op": "digest",
+      "output_as": "digest",
+      "timeout_sec": 30,
+      "failure_policy": { "retry": 1, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "render",
+      "op": "window",
+      "source": "digest",
+      "output_as": "windowed",
+      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+    },
     {
       "kind": "llm",
       "prompt_ref": "prompts/enrichment.md",
+      "schema_ref": "schemas/enrichment_output.schema.json",
+      "output_as": "enrichment",
+      "max_tokens": 800,
+      "temperature": 0.3,
+      "timeout_sec": 60,
       "failure_policy": { "retry": 1, "on_exhaustion": "degrade" }
     }
   ]

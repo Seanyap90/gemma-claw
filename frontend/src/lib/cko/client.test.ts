@@ -6,6 +6,7 @@ import {
   ckoGetSource,
   ckoGetSources,
   ckoIngest,
+  ckoIngestUpload,
   CkoError,
 } from "./client";
 import { clearCkoConfig, saveCkoConfig } from "./config";
@@ -151,6 +152,89 @@ describe("ckoFetch (via the exported client functions)", () => {
       visual: true,
       force: false,
     });
+  });
+
+  it("IV2-2-4: ckoIngest omits source_type when not given (byte-identical to the pre-IV2-2-4 body)", async () => {
+    saveCkoConfig({ baseUrl: "http://media-worker.local:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ job_id: "j1", source_id: "abc123XYZ_-", state: "queued" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ckoIngest("https://youtu.be/abc123XYZ_-", { visual: true });
+
+    const [, init] = fetchMock.mock.calls[0];
+    const body = JSON.parse(init.body as string);
+    expect(Object.keys(body).sort()).toEqual(["force", "url", "visual"]);
+  });
+
+  it("IV2-2-4: ckoIngest includes source_type when given", async () => {
+    saveCkoConfig({ baseUrl: "http://media-worker.local:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ job_id: "j1", source_id: "art-abc123", state: "queued" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ckoIngest("https://example.com/some-article", { visual: false, sourceType: "article" });
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse(init.body as string)).toEqual({
+      url: "https://example.com/some-article",
+      visual: false,
+      force: false,
+      source_type: "article",
+    });
+  });
+
+  it("IV2-3-3: ckoIngestUpload posts a multipart body with the upload/source_type fields", async () => {
+    saveCkoConfig({ baseUrl: "http://media-worker.local:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ job_id: "j1", source_id: "pdfb-abc123", state: "queued" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const file = new Blob(["%PDF-1.4 fake"], { type: "application/pdf" });
+    const job = await ckoIngestUpload(file, "report.pdf");
+
+    expect(job).toEqual({ job_id: "j1", source_id: "pdfb-abc123", state: "queued" });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://media-worker.local:9000/ingest");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBeInstanceOf(FormData);
+    const form = init.body as FormData;
+    expect(form.get("upload")).toBeInstanceOf(Blob);
+    expect((form.get("upload") as File).name).toBe("report.pdf");
+    expect(form.get("source_type")).toBe("pdf_born");
+    expect(form.get("force")).toBeNull();
+  });
+
+  it("IV2-3-3: ckoIngestUpload includes force when requested", async () => {
+    saveCkoConfig({ baseUrl: "http://media-worker.local:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ job_id: "j1", source_id: "pdfb-abc123", state: "queued" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ckoIngestUpload(new Blob(["x"]), "report.pdf", { force: true });
+
+    const [, init] = fetchMock.mock.calls[0];
+    const form = init.body as FormData;
+    expect(form.get("force")).toBe("true");
+  });
+
+  it("IV2-3-3: a FormData body gets no Content-Type header, letting fetch set its own multipart boundary", async () => {
+    saveCkoConfig({ baseUrl: "http://media-worker.local:9000", apiKey: "k" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ job_id: "j1", source_id: "pdfb-abc123", state: "queued" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ckoIngestUpload(new Blob(["x"]), "report.pdf");
+
+    const [, init] = fetchMock.mock.calls[0];
+    const headers = init.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBeUndefined();
+    expect(headers["X-API-Key"]).toBe("k");
   });
 
   it("ckoGetJob hits /jobs/{id}", async () => {

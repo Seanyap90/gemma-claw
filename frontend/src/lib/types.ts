@@ -207,6 +207,34 @@ export interface ChatTurn {
   at: number;
 }
 
+/* ---- Capabilities ------------------------------------------------------- */
+
+export interface Capability {
+  name: string;
+  version: string;
+  status: string;
+  runnable: boolean;
+  input: { scope: string };
+  output: { type: string; schema?: string };
+}
+
+/* ---- Capability runs ---------------------------------------------------- */
+
+export type CapabilityRunState = "queued" | "running" | "succeeded" | "degraded" | "failed" | "cancelled";
+
+export interface CapabilityRun {
+  run_id: string;
+  manifest_name: string;
+  manifest_version: number;
+  source_id: string;
+  state: CapabilityRunState;
+  stages: unknown[];
+  output: unknown | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 /* ---- Job pipeline ------------------------------------------------------- */
 
 export type JobStage =

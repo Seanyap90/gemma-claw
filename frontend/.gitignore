@@ -30,3 +30,8 @@ target
 release/
 # private UI reference material - never commit
 docs/ui-reference/
+# Playwright (DE2E-D2) run artifacts
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/

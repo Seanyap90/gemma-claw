@@ -169,6 +169,7 @@ export function ChatInput({
         </div>
       )}
       <textarea
+        data-testid="chat-input-textbox"
         rows={1}
         value={value}
         onChange={(e) => setValue(e.target.value)}

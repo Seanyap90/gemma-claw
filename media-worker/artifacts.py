@@ -1178,17 +1178,21 @@ def get_run(run_id):
         conn.close()
 
 
-def list_runs(manifest_name=None, limit=50):
+def list_runs(manifest_name=None, source_id=None, limit=50):
     conn = connect()
     try:
+        clauses, params = [], []
         if manifest_name:
-            rows = conn.execute(
-                "SELECT * FROM capability_runs WHERE manifest_name=? "
-                "ORDER BY created_at DESC LIMIT ?", (manifest_name, limit)).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM capability_runs ORDER BY created_at DESC LIMIT ?",
-                (limit,)).fetchall()
+            clauses.append("manifest_name=?")
+            params.append(manifest_name)
+        if source_id:
+            clauses.append("source_id=?")
+            params.append(source_id)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(limit)
+        rows = conn.execute(
+            f"SELECT * FROM capability_runs {where} "
+            "ORDER BY created_at DESC LIMIT ?", params).fetchall()
         return [_row_to_run(r) for r in rows]
     finally:
         conn.close()

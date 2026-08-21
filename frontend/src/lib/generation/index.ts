@@ -8,7 +8,6 @@ import { markdownToBlocks, plainText } from "../markdown";
 import { newCardState } from "../study/fsrs";
 import { capTokens } from "./chunk";
 import { generateNoteMarkdown } from "./noteMarkdown";
-import { provenanceForCards } from "../cko/provenance";
 import { stampGeneratedCards } from "./identity";
 import {
   chatSystem,
@@ -96,32 +95,19 @@ export async function generateFlashcards(
     tier: "strong",
     signal,
   });
-  const base = cards.map((c) => ({
+  // CR-SPEC A-6: this function is non-CKO-only after the migration. CKO-backed
+  // flashcards flow through POST /capabilities/generate_flashcards/run, whose
+  // deterministic provenance_for_cards stage handles server-side provenance.
+  // Non-CKO notes have no source_id and no CKO chunks to match against, so
+  // I-NC6's provenance triple stays absent (a valid absent state, I-NC6).
+  return stampGeneratedCards(cards.map((c) => ({
     id: uuid(),
     noteId: note.id,
     front: c.front,
     back: c.back,
     topic: c.topic || "General",
     ...newCardState(),
-  }));
-
-  // P2-4/I-NC6: provenance is computed post-hoc by literal-occurrence check
-  // against the CKO's raw chunks, never asserted by the model -- resolvable
-  // only for CKO-backed notes (absence is a valid state otherwise, I-NC6).
-  if (!note.sourceId) return base;
-  try {
-    const provenance = await provenanceForCards(note.sourceId, base);
-    // P3-2b (I-NC9): stableKey is stamped here, after provenance, because it
-    // IS the provenance triple plus an ordinal -- there is nothing to key on
-    // before this point. Cards whose triple didn't resolve keep no key, which
-    // is what makes P3-5 retire them rather than guess.
-    return stampGeneratedCards(base.map((card, i) => ({ ...card, ...provenance[i] })));
-  } catch {
-    // Digest unavailable: cards are grounded on the note body, independent
-    // of the digest, so a provenance-lookup failure degrades to "not yet
-    // computed" (fields stay absent) rather than failing generation itself.
-    return base;
-  }
+  })));
 }
 
 /* ---- Chat --------------------------------------------------------------- */

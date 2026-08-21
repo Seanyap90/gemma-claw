@@ -40,6 +40,20 @@ const DIVIDER_RE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/;
 // finds the LAST `](` in the line, which is always the real image boundary
 // since frame_path never contains a literal `)`.
 const FRAME_RE = /^\s*!\[(.*)\]\(([^)]+)\)\s*$/;
+// A model is instructed (goclaw/workspace-default/IDENTITY.md) to copy a
+// tool result's `frame: /frames/...` path verbatim, with an explicit "never
+// prefix it with http(s):// or a host" rule -- but that's prompt compliance,
+// not a guarantee (observed live: a folder-scoped chat answer emitted
+// `http://localhost:5173/frames/...`, which 404s for anyone not literally on
+// the server's own machine, since `localhost` resolves against the VIEWER's
+// device). Strip any scheme+host prefix in front of `/frames/` unconditionally
+// at render/parse time, so this class of failure can't reach the DOM no
+// matter what the model outputs -- a relative `/frames/...` always resolves
+// correctly against whatever origin the page is actually loaded from.
+const FRAME_ABS_URL_RE = /(!\[[^\]]*\]\()(?:[a-z]+:\/\/[^/)\s]+)?(\/frames\/[^)\s]+\))/gi;
+function stripFrameUrlHost(md: string): string {
+  return md.replace(FRAME_ABS_URL_RE, "$1$2");
+}
 const MATH_FENCE_RE = /^\s*\$\$\s*$/;
 const MATH_INLINE_RE = /^\s*\$\$(.+)\$\$\s*$/;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
@@ -69,7 +83,7 @@ function newBlock(type: BlockType, text: string, extra: Partial<Block> = {}): Bl
 
 /** Parse markdown source into an ordered list of editor blocks. */
 export function markdownToBlocks(md: string): Block[] {
-  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const lines = stripFrameUrlHost(md).replace(/\r\n/g, "\n").split("\n");
   const blocks: Block[] = [];
   let i = 0;
 
@@ -307,7 +321,7 @@ export function renderInline(text: string): string {
   if (typeof window === "undefined") {
     return escapeHtml(text);
   }
-  const html = marked.parseInline(text, { async: false }) as string;
+  const html = marked.parseInline(stripFrameUrlHost(text), { async: false }) as string;
   return DOMPurify.sanitize(html);
 }
 
@@ -349,7 +363,7 @@ export function renderMarkdown(md: string): string {
   if (typeof window === "undefined") return escapeHtml(md);
   const stash: string[] = [];
   const keep = (html: string): string => `%%NITROMATH${stash.push(html) - 1}%%`;
-  let src = normalizeMath(md);
+  let src = normalizeMath(stripFrameUrlHost(md));
   src = src.replace(MATH_BLOCK_RE, (_m, x: string) => keep(renderMath(x.trim(), true)));
   src = src.replace(MATH_INLINE_RENDER_RE, (_m, x: string) => keep(renderMath(x.trim(), false)));
   let html = marked.parse(src, { async: false }) as string;
@@ -363,7 +377,7 @@ export function renderRichInline(text: string): string {
   if (typeof window === "undefined") return escapeHtml(text);
   const stash: string[] = [];
   const keep = (html: string): string => `%%NM${stash.push(html) - 1}%%`;
-  let src = normalizeMath(text);
+  let src = normalizeMath(stripFrameUrlHost(text));
   src = src.replace(MATH_BLOCK_RE, (_m, x: string) => keep(renderMath(x.trim(), true)));
   src = src.replace(MATH_INLINE_RENDER_RE, (_m, x: string) => keep(renderMath(x.trim(), false)));
   let html = marked.parseInline(src, { async: false }) as string;

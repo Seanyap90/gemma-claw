@@ -55,6 +55,7 @@ export default function CreateNoteModal({
       onClick={busy ? undefined : onClose}
     >
       <div
+        data-testid="create-note-modal"
         className="max-h-[90dvh] w-[560px] max-w-full overflow-y-auto rounded-modal bg-card p-5 shadow-modal sm:p-8"
         onClick={(e) => e.stopPropagation()}
       >
@@ -77,6 +78,7 @@ export default function CreateNoteModal({
 
         {source === "link" && (
           <input
+            data-testid="create-note-url-input"
             autoFocus
             value={url}
             onChange={(e) => setUrl(e.target.value)}
@@ -105,6 +107,7 @@ export default function CreateNoteModal({
         )}
 
         <button
+          data-testid="create-note-submit"
           onClick={submit}
           disabled={!ready || busy}
           className={`mt-6 w-full rounded-xl py-3.5 font-display font-bold transition ${
@@ -150,6 +153,7 @@ function Dropzone({
       }`}
     >
       <input
+        data-testid="create-note-file-input"
         type="file"
         multiple
         accept={accept}

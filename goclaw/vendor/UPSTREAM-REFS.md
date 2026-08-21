@@ -20,7 +20,7 @@ this repository's history for no purpose. `cmd/goclaw-app/`'s *source*
 `cortex/` must stay a sibling of `goclaw/` inside this `vendor/` directory
 for that to resolve.
 
-Patches `0001`–`0009` (originally applied at Docker build time from
+Patches `0001`–`0010` (originally applied at Docker build time from
 `goclaw/patches/`) are applied on top of this vendored tree as individual
 commits in this repository's history — see `git log --oneline -- goclaw/vendor/goclaw`.
 `goclaw/patches/` is retained as a historical record and is no longer applied

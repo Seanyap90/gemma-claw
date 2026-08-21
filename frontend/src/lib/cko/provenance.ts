@@ -15,7 +15,6 @@
    pre-empting Q-5's still-open decision. */
 
 import type { CkoDigestChunk } from "./client";
-import { ckoDigest } from "./client";
 
 function normalize(s: string): string {
   return s.replace(/\s+/g, " ").trim().toLowerCase();
@@ -55,13 +54,3 @@ export function provenanceFor(sourceId: string, texts: string[], chunks: CkoDige
   return { sourceId, verbatim: false };
 }
 
-/* Batch entry point: fetches the source's raw chunks once, then computes
-   provenance for each card against them (back checked before front -- the
-   answer is more often a directly quotable phrase than the question). */
-export async function provenanceForCards<T extends { front: string; back: string }>(
-  sourceId: string,
-  cards: readonly T[],
-): Promise<Provenance[]> {
-  const digest = await ckoDigest(sourceId);
-  return cards.map((c) => provenanceFor(sourceId, [c.back, c.front], digest.chunks));
-}

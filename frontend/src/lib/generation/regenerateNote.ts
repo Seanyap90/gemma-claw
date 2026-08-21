@@ -14,12 +14,12 @@
 import type { Engine } from "../engine/types";
 import type { Repo } from "../db";
 import type { Note } from "../types";
-import { now } from "../ids";
-import { ckoGetSource, sourceStampFrom } from "../cko/client";
-import { ckoDigestContent } from "../cko/content";
+import { now, uuid } from "../ids";
+import { ckoGetSource, ckoRunCapability, ckoPollCapabilityRun, sourceStampFrom } from "../cko/client";
 import { embedFramesAndProvenance } from "../cko/embedFrames";
-import { generateFlashcards, generateNoteBody } from "./index";
-import { stampGeneratedBlocks } from "./identity";
+import { markdownToBlocks } from "../markdown";
+import { stampGeneratedBlocks, stampGeneratedCards } from "./identity";
+import { newCardState } from "../study/fsrs";
 import { mergeBlocks, mergeCards, regenerationNeedsConfirmation } from "./regenerate";
 
 export interface RegenerateOptions {
@@ -46,7 +46,7 @@ export interface RegenerateResult {
  *  the Flashcards tab's own explicit action, P2-6). */
 export async function regenerateNote(
   repo: Repo,
-  engine: Engine,
+  _engine: Engine,
   note: Note,
   opts: RegenerateOptions = {},
 ): Promise<RegenerateResult> {
@@ -59,15 +59,18 @@ export async function regenerateNote(
     return { note, needsConfirmation: true };
   }
 
-  // Same ordering as pipeline.ts's own comment: the stamp is read BEFORE
-  // the digest this regeneration grounds on, so a source that changes
-  // mid-regeneration leaves the note stamped as older than it actually is
-  // (P3-4 flags it stale again next sweep) rather than falsely current.
   const stamp = await ckoGetSource(note.sourceId).then(sourceStampFrom).catch(() => undefined);
-  const content = await ckoDigestContent(note.sourceId);
-  let freshBlocks = await generateNoteBody(engine, content, opts.language ?? "English");
+
+  const { run_id } = await ckoRunCapability("generate_notes", note.sourceId, { trial: true });
+  const capRun = await ckoPollCapabilityRun(run_id);
+  if (capRun.state === "failed" || capRun.state === "cancelled") {
+    throw new Error(capRun.error ?? "Note regeneration capability failed.");
+  }
+  const capOutput = capRun.output as { markdown: string } | null;
+  if (!capOutput?.markdown) throw new Error("No markdown in capability output.");
+  let freshBlocks = markdownToBlocks(capOutput.markdown);
   try {
-    freshBlocks = await embedFramesAndProvenance(note.sourceId, freshBlocks);
+    freshBlocks = await embedFramesAndProvenance(note.sourceId!, freshBlocks);
   } catch {
     /* degrade to no frames, same as pipeline.ts and backfill.ts */
   }
@@ -84,9 +87,27 @@ export async function regenerateNote(
 
   const existingCards = (await repo.allCards()).filter((c) => c.noteId === note.id);
   if (existingCards.length > 0) {
-    const freshCards = await generateFlashcards(engine, updatedNote);
-    const mergedCards = mergeCards(existingCards, freshCards);
-    await repo.putCards(mergedCards);
+    const { run_id: cardRunId } = await ckoRunCapability("generate_flashcards", note.sourceId, { trial: true });
+    const cardRun = await ckoPollCapabilityRun(cardRunId);
+    if (cardRun.state !== "failed" && cardRun.state !== "cancelled" && cardRun.output) {
+      interface CapCard { front: string; back: string; topic: string; source_id?: string; content_type?: string; chunk_index?: number; frame_path?: string | null; verbatim?: boolean }
+      const cardOutput = cardRun.output as { cards: CapCard[] };
+      const freshCards = stampGeneratedCards(cardOutput.cards.map((c) => ({
+        id: uuid(),
+        noteId: note.id,
+        front: c.front,
+        back: c.back,
+        topic: c.topic || "General",
+        sourceId: c.source_id,
+        contentType: c.content_type,
+        chunkIndex: c.chunk_index,
+        framePath: c.frame_path,
+        verbatim: c.verbatim,
+        ...newCardState(),
+      })));
+      const mergedCards = mergeCards(existingCards, freshCards);
+      await repo.putCards(mergedCards);
+    }
   }
 
   return { note: updatedNote, needsConfirmation: false };

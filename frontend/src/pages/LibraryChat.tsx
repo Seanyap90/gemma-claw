@@ -164,7 +164,7 @@ export default function LibraryChat() {
         <Library className="size-5 shrink-0 text-accent" />
         <div className="min-w-0 flex-1">
           <h1 className="truncate font-display text-lg font-bold">Library Chat</h1>
-          <p className="truncate text-xs text-ink-faint">
+          <p data-testid="library-chat-scope-summary" className="truncate text-xs text-ink-faint">
             {scopeFolder
               ? `Scoped to "${scopeFolder.name}" and its subfolders (searching ${scopeCount?.sourceIds.length ?? 0} of ${scopeCount?.totalNotes ?? 0} notes). This conversation isn't saved.`
               : "Ask across everything in your knowledge base. This conversation isn't saved."}
@@ -187,7 +187,7 @@ export default function LibraryChat() {
                 : "Not scoped to one note — I'll search across every source you've ingested."}
             </p>
             {scopeFolder && scopeCount && (
-              <p className="mt-1 text-sm text-ink-faint">
+              <p data-testid="library-chat-scope-count" className="mt-1 text-sm text-ink-faint">
                 Searching {scopeCount.sourceIds.length} of {scopeCount.totalNotes} notes
                 {scopeCount.sourceIds.length < scopeCount.totalNotes
                   ? " — the rest aren't ingested, so I can't see them."
@@ -249,6 +249,7 @@ function ScopePicker({
   return (
     <div className="relative">
       <button
+        data-testid="scope-picker-trigger"
         onClick={() => setOpen((o) => !o)}
         className="flex items-center gap-2 rounded-xl border border-edge bg-card px-3 py-2 text-sm font-semibold whitespace-nowrap shadow-soft hover:bg-card-hover"
       >
@@ -261,6 +262,7 @@ function ScopePicker({
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
           <div className="absolute right-0 z-20 mt-1 max-h-72 w-56 overflow-y-auto rounded-xl border border-edge bg-card p-1 shadow-modal">
             <button
+              data-testid="scope-picker-option-all"
               onClick={() => {
                 onSelect(null);
                 setOpen(false);
@@ -273,6 +275,7 @@ function ScopePicker({
             {folders.map((f) => (
               <button
                 key={f.id}
+                data-testid={`scope-picker-option-${f.id}`}
                 onClick={() => {
                   onSelect(f.id);
                   setOpen(false);

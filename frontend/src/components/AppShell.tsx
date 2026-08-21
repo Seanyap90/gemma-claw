@@ -4,6 +4,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Home,
+  Layers,
   Library,
   Menu,
   Palette,
@@ -22,6 +23,7 @@ const navItems = [
   { to: "/", label: "Dashboard", icon: Home },
   { to: "/chat", label: "Library Chat", icon: Library },
   { to: "/stale", label: "Stale Notes", icon: RefreshCw },
+  { to: "/capabilities", label: "Capabilities", icon: Layers },
   { to: "/settings", label: "Settings", icon: SettingsIcon },
 ];
 

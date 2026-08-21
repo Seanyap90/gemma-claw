@@ -13,6 +13,10 @@ import {
 import { useApp } from "../lib/app";
 import { contentFor } from "../lib/generation";
 import { generateFlashcardsJob } from "../lib/generation/pipeline";
+import { ckoRunCapability, ckoPollCapabilityRun } from "../lib/cko/client";
+import { stampGeneratedCards } from "../lib/generation/identity";
+import { uuid } from "../lib/ids";
+import { newCardState } from "../lib/study/fsrs";
 import { bucketOf, reviewCard, studyOrder, type Rating } from "../lib/study/fsrs";
 import { JobProgress } from "./JobProgress";
 import type { Flashcard, Job, Note } from "../lib/types";
@@ -139,30 +143,62 @@ export default function FlashcardsView({ note }: { note: Note }) {
 
   async function handleGenerate() {
     if (!repo) return;
-    if (!engine) {
-      setError("Set up your engine in Settings first.");
-      return;
-    }
     setError(null);
     setJob(null);
     const controller = new AbortController();
     abortRef.current = controller;
+
     try {
-      const result = await generateFlashcardsJob({
-        repo,
-        engine,
-        note,
-        onProgress: setJob,
-        signal: controller.signal,
-      });
+      let result: Flashcard[];
+
+      if (note.sourceId) {
+        setJob({ id: "cap-run", noteId: note.id, label: note.title, stage: "flashcards", status: "running", progress: 0, message: "Generating flashcards…", createdAt: Date.now(), updatedAt: Date.now() });
+        const { run_id } = await ckoRunCapability("generate_flashcards", note.sourceId, { trial: true });
+        const run = await ckoPollCapabilityRun(run_id, controller.signal);
+        if (run.state === "failed" || run.state === "cancelled") {
+          throw new Error(run.error ?? "Capability run failed.");
+        }
+        interface CapCard { front: string; back: string; topic: string; source_id?: string; content_type?: string; chunk_index?: number; frame_path?: string | null; verbatim?: boolean }
+        const output = run.output as { cards: CapCard[] } | null;
+        if (!output?.cards) throw new Error("No cards in capability output.");
+        result = stampGeneratedCards(output.cards.map((c) => ({
+          id: uuid(),
+          noteId: note.id,
+          front: c.front,
+          back: c.back,
+          topic: c.topic || "General",
+          sourceId: c.source_id,
+          contentType: c.content_type,
+          chunkIndex: c.chunk_index,
+          framePath: c.frame_path,
+          verbatim: c.verbatim,
+          ...newCardState(),
+        })));
+        await repo.putCards(result);
+        setJob((j) => j ? { ...j, status: "done", progress: 1, message: "Done", updatedAt: Date.now() } : j);
+      } else {
+        if (!engine) {
+          setError("Set up your engine in Settings first.");
+          return;
+        }
+        result = await generateFlashcardsJob({
+          repo,
+          engine,
+          note,
+          onProgress: setJob,
+          signal: controller.signal,
+        });
+      }
+
       setCards(result);
       setSessionTotal(dueQueueOf(result).length);
       setCycleQueue(null);
       setCycleIndex(0);
       setFlipped(false);
-    } catch {
-      // Terminal state (including a cancellation) is already recorded on
-      // `job` by generateFlashcardsJob — nothing further to do here.
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setJob((j) => j ? { ...j, status: "error", message: err instanceof Error ? err.message : "Failed", error: err instanceof Error ? err.message : "Failed", updatedAt: Date.now() } : j);
+      }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
     }
@@ -210,7 +246,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
           </p>
         </div>
       ) : outage ? (
-        <div className="mx-auto mt-16 max-w-md text-center">
+        <div data-testid="flashcards-outage" className="mx-auto mt-16 max-w-md text-center">
           <p className="font-display text-lg font-semibold text-ink-dim">
             Can't reach the server
           </p>
@@ -221,13 +257,13 @@ export default function FlashcardsView({ note }: { note: Note }) {
           </p>
         </div>
       ) : !loaded ? (
-        <div className="mt-16 flex justify-center text-ink-faint">
+        <div data-testid="flashcards-loading" className="mt-16 flex justify-center text-ink-faint">
           <Loader2 className="size-6 animate-spin" />
         </div>
       ) : cards.length === 0 ? (
-        <div className="mx-auto mt-16 max-w-md text-center">
+        <div data-testid="flashcards-empty" className="mx-auto mt-16 max-w-md text-center">
           {generating || job?.status === "error" ? (
-            <div className="rounded-card border border-edge bg-card p-6 text-left shadow-soft">
+            <div data-testid="flashcards-job-progress" className="rounded-card border border-edge bg-card p-6 text-left shadow-soft">
               <JobProgress
                 icon={<Sparkles className="size-5 text-accent" />}
                 title={
@@ -248,6 +284,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
             </div>
           ) : (
             <button
+              data-testid="flashcards-generate"
               onClick={handleGenerate}
               className="mx-auto flex items-center gap-2 rounded-xl bg-accent px-6 py-3 font-display font-bold text-white transition hover:bg-accent-hover"
             >
@@ -266,11 +303,12 @@ export default function FlashcardsView({ note }: { note: Note }) {
         <div className="mx-auto mt-8 max-w-2xl">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
-              <Pill label="New" count={counts.new} className="text-ink-dim" />
-              <Pill label="Learning" count={counts.learning} className="text-callout-ink" />
-              <Pill label="Mastered" count={counts.mastered} className="text-green-600" />
+              <Pill label="New" count={counts.new} className="text-ink-dim" testId="flashcards-count-new" />
+              <Pill label="Learning" count={counts.learning} className="text-callout-ink" testId="flashcards-count-learning" />
+              <Pill label="Mastered" count={counts.mastered} className="text-green-600" testId="flashcards-count-mastered" />
             </div>
             <button
+              data-testid="flashcards-regenerate"
               onClick={generating ? handleCancel : handleGenerate}
               className="flex items-center gap-1.5 rounded-lg border border-edge px-3 py-1.5 text-xs font-semibold text-ink-dim shadow-soft hover:bg-card-hover hover:text-ink"
             >
@@ -293,14 +331,15 @@ export default function FlashcardsView({ note }: { note: Note }) {
           <div className="mt-8">
             {current && sessionActive ? (
               <>
-                <p className="mb-3 text-center text-sm font-semibold text-ink-faint">
+                <p data-testid="flashcards-card-counter" className="mb-3 text-center text-sm font-semibold text-ink-faint">
                   Card {reviewedSoFar + 1} of {sessionTotal}
                 </p>
                 <button
+                  data-testid="flashcards-card"
                   onClick={() => setFlipped((f) => !f)}
                   className="flex min-h-56 w-full flex-col items-center justify-center gap-4 rounded-card border border-edge bg-card p-6 text-center shadow-soft transition hover:shadow-md lg:min-h-64 lg:p-10"
                 >
-                  <span className="text-xs font-semibold uppercase tracking-wide text-ink-faint">
+                  <span data-testid="flashcards-card-side" className="text-xs font-semibold uppercase tracking-wide text-ink-faint">
                     {flipped ? "Answer" : "Question"}
                   </span>
                   <p className="font-display text-lg font-semibold break-words text-ink lg:text-xl">
@@ -316,6 +355,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
                     {RATINGS.map(({ rating, label, className }) => (
                       <button
                         key={rating}
+                        data-testid={`flashcards-rate-${rating}`}
                         onClick={() => handleRate(rating)}
                         className={`rounded-xl px-4 py-2.5 font-display text-sm font-bold transition ${className}`}
                       >
@@ -333,6 +373,7 @@ export default function FlashcardsView({ note }: { note: Note }) {
                 </p>
                 <p className="text-ink-dim">No cards are due for review right now.</p>
                 <button
+                  data-testid="flashcards-study-again"
                   onClick={handleStudyAgain}
                   className="rounded-xl bg-accent px-6 py-3 font-display text-sm font-bold text-white hover:bg-accent-hover"
                 >
@@ -351,14 +392,16 @@ function Pill({
   label,
   count,
   className,
+  testId,
 }: {
   label: string;
   count: number;
   className: string;
+  testId?: string;
 }) {
   return (
     <div className="flex items-center gap-1.5 rounded-full border border-edge bg-card px-3 py-1 text-xs font-semibold shadow-soft">
-      <span className={className}>{count}</span>
+      <span data-testid={testId} className={className}>{count}</span>
       <span className="text-ink-faint">{label}</span>
     </div>
   );

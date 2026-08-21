@@ -9,7 +9,7 @@
 
 import { loadCkoConfig } from "./config";
 import { uuid } from "../ids";
-import type { SourceStampParts } from "../types";
+import type { Capability, CapabilityRun, SourceStampParts } from "../types";
 
 export type CkoJobState = "queued" | "running" | "succeeded" | "failed" | "already_ingested";
 
@@ -110,12 +110,19 @@ export class CkoError extends Error {
 export async function ckoFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const { baseUrl, apiKey } = loadCkoConfig();
 
+  /* IV2-3-3: a FormData body (multipart upload) must NOT get an explicit
+     Content-Type here -- fetch/the browser sets one itself, including the
+     multipart boundary parameter, which is impossible to know in advance.
+     A hardcoded "application/json" would make the server unable to parse
+     the multipart body at all. */
+  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+
   let res: Response;
   try {
     res = await fetch(`${baseUrl}${path}`, {
       ...init,
       headers: {
-        "Content-Type": "application/json",
+        ...(isFormData ? {} : { "Content-Type": "application/json" }),
         "X-API-Key": apiKey,
         ...(init.headers ?? {}),
       },
@@ -141,12 +148,39 @@ export async function ckoFetch(path: string, init: RequestInit = {}): Promise<Re
 
 export async function ckoIngest(
   url: string,
-  opts: { visual?: boolean; force?: boolean } = {},
+  opts: { visual?: boolean; force?: boolean; sourceType?: string } = {},
 ): Promise<CkoJob> {
   const res = await ckoFetch("/ingest", {
     method: "POST",
-    body: JSON.stringify({ url, visual: opts.visual ?? true, force: opts.force ?? false }),
+    body: JSON.stringify({
+      url,
+      visual: opts.visual ?? true,
+      force: opts.force ?? false,
+      /* IV2-2-4: additive. Explicit source_type lets the server skip its own
+         URL-shape inference (media-worker's _infer_source_type) and is
+         required for any non-youtube_video ingest -- omitted here keeps
+         today's youtube-only callers byte-identical. */
+      ...(opts.sourceType ? { source_type: opts.sourceType } : {}),
+    }),
   });
+  return res.json() as Promise<CkoJob>;
+}
+
+/* IV2-3-3 (INGESTION-V2-BACKLOG.md, INGESTION-V2-SPEC.md §2.1): the upload
+   counterpart to ckoIngest. media-worker's /ingest reads the file from a
+   multipart "upload" part (not a "url" field) plus form fields for
+   source_type/force -- see server.py's ingest() route. sourceType defaults
+   to "pdf_born" since that is the only upload-shaped source_type today. */
+export async function ckoIngestUpload(
+  file: File | Blob,
+  filename: string,
+  opts: { force?: boolean; sourceType?: string } = {},
+): Promise<CkoJob> {
+  const form = new FormData();
+  form.append("upload", file, filename);
+  form.append("source_type", opts.sourceType ?? "pdf_born");
+  if (opts.force) form.append("force", "true");
+  const res = await ckoFetch("/ingest", { method: "POST", body: form });
   return res.json() as Promise<CkoJob>;
 }
 
@@ -260,6 +294,42 @@ export async function ckoCorrect(
   return res.json() as Promise<CkoCorrectResult>;
 }
 
+/* R1: POST /retrieve — frontend pre-fetches passages before the goclaw turn so
+   the model synthesizes from evidence rather than deciding to call retrieve.sh.
+   Field name is `q` (not `query`) — confirmed live during PoC. Default n=8
+   matches what the grounding investigation proved was actually needed.
+   md_path and locator are mutually exclusive (server-flag-gated). */
+export interface CkoRetrieveResult {
+  source_id: string;
+  timestamp: string | null;
+  content_type: string;
+  text: string;
+  frame_path: string | null;
+  chunk_index: number;
+  /** Server-flag-gated: present when the server returns filesystem paths. */
+  md_path?: string;
+  /** Server-flag-gated: present when the server returns locator strings (mutually exclusive with md_path). */
+  locator?: string;
+  corrected?: boolean;
+  corrections?: unknown;
+}
+
+export async function ckoRetrieve(
+  q: string,
+  opts: { sourceId?: string; sourceIds?: string[]; n?: number } = {},
+): Promise<CkoRetrieveResult[]> {
+  const res = await ckoFetch("/retrieve", {
+    method: "POST",
+    body: JSON.stringify({
+      q,
+      ...(opts.sourceIds ? { source_ids: opts.sourceIds } : opts.sourceId ? { source_id: opts.sourceId } : {}),
+      n: opts.n ?? 8,
+    }),
+  });
+  const body = (await res.json()) as { results: CkoRetrieveResult[] };
+  return body.results;
+}
+
 /* Authenticated frame fetch (P2-5): an <img src> can't carry X-API-Key, so
    frame images are fetched here and handed back as an object URL. Caller owns
    revoking it (URL.revokeObjectURL) once done. relPath is a manifest-relative
@@ -275,4 +345,68 @@ export async function ckoFrameObjectUrl(relPath: string): Promise<string> {
   const res = await ckoFetch(`/frames/${relPath.replace(/^\/+/, "").replace(/^frames\//, "")}`);
   const blob = await res.blob();
   return URL.createObjectURL(blob);
+}
+
+/* CR-SPEC Phase B: capability listing + run history. */
+
+export async function ckoListCapabilities(): Promise<Capability[]> {
+  const res = await ckoFetch("/capabilities");
+  const body = (await res.json()) as { capabilities: Capability[] };
+  return body.capabilities;
+}
+
+export async function ckoListCapabilityRuns(
+  name: string,
+  opts: { sourceId?: string; limit?: number } = {},
+): Promise<CapabilityRun[]> {
+  const params = new URLSearchParams();
+  if (opts.sourceId) params.set("source_id", opts.sourceId);
+  if (opts.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const res = await ckoFetch(
+    `/capabilities/${encodeURIComponent(name)}/runs${qs ? `?${qs}` : ""}`,
+  );
+  const body = (await res.json()) as { runs: CapabilityRun[] };
+  return body.runs;
+}
+
+/* CR-SPEC Phase A: capability run API. trial: true bypasses the active-only
+   gate (ADR-19) — needed for first runs before promotion. */
+export async function ckoRunCapability(
+  name: string,
+  sourceId: string,
+  opts: { trial?: boolean } = {},
+): Promise<{ run_id: string }> {
+  const res = await ckoFetch(`/capabilities/${encodeURIComponent(name)}/run`, {
+    method: "POST",
+    body: JSON.stringify({ source_id: sourceId, trial: opts.trial ?? false }),
+  });
+  return res.json() as Promise<{ run_id: string }>;
+}
+
+export async function ckoGetCapabilityRun(runId: string): Promise<CapabilityRun> {
+  const res = await ckoFetch(`/capabilities/runs/${encodeURIComponent(runId)}`);
+  return res.json() as Promise<CapabilityRun>;
+}
+
+const CAPABILITY_POLL_INTERVAL_MS = 3_000;
+const CAPABILITY_POLL_MAX_MS = 300_000;
+
+export async function ckoPollCapabilityRun(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<CapabilityRun> {
+  const start = Date.now();
+  while (true) {
+    if (signal?.aborted) throw new CkoError("Cancelled");
+    const run = await ckoGetCapabilityRun(runId);
+    if (run.state !== "queued" && run.state !== "running") return run;
+    if (Date.now() - start > CAPABILITY_POLL_MAX_MS) {
+      throw new CkoError("Capability run timed out waiting for completion.");
+    }
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, CAPABILITY_POLL_INTERVAL_MS);
+      signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new CkoError("Cancelled")); }, { once: true });
+    });
+  }
 }

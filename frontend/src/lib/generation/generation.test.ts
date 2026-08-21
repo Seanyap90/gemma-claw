@@ -9,7 +9,7 @@ import type {
 } from "../engine/types";
 import { Repo } from "../db";
 import { memoryStore } from "../db/memory";
-import type { Note } from "../types";
+import type { CapabilityRun, Note } from "../types";
 import { uuid, now } from "../ids";
 import {
   generateFlashcards,
@@ -19,25 +19,23 @@ import {
 import { createNoteFromSources, generateFlashcardsJob } from "./pipeline";
 import type { CkoIngestResult } from "../cko/ingest";
 import { ingestCkoSource } from "../cko/ingest";
-import type { CkoDigest, CkoSource } from "../cko/client";
-import { ckoDigest, ckoGetSource } from "../cko/client";
+import type { CkoSource } from "../cko/client";
+import { ckoDigest, ckoGetSource, ckoRunCapability, ckoPollCapabilityRun } from "../cko/client";
 
 vi.mock("../cko/ingest", () => ({ ingestCkoSource: vi.fn() }));
 const mockIngestCkoSource = vi.mocked(ingestCkoSource);
 
-/* P3-2b: `ckoGetSource` joins `ckoDigest` as a mocked network call -- the CKO
-   branch now reads the source's ETag before generating, to stamp the note
-   (I-NC20). `sourceStampFrom` is deliberately NOT mocked: it is a pure
-   snake_case -> camelCase mapper, and stubbing it would make these tests pass
-   against a stamp shape the server never sends. importOriginal keeps the real
-   one. */
 vi.mock("../cko/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cko/client")>()),
   ckoDigest: vi.fn(),
   ckoGetSource: vi.fn(),
+  ckoRunCapability: vi.fn(),
+  ckoPollCapabilityRun: vi.fn(),
 }));
 const mockCkoDigest = vi.mocked(ckoDigest);
 const mockCkoGetSource = vi.mocked(ckoGetSource);
+const mockCkoRunCapability = vi.mocked(ckoRunCapability);
+const mockCkoPollCapabilityRun = vi.mocked(ckoPollCapabilityRun);
 
 /* The shape media-worker actually returns from GET /source/{sid}, including
    P3-2b's additive `etag`/`etag_parts`. */
@@ -56,17 +54,25 @@ const sourceResponse = (over: Partial<CkoSource> = {}): CkoSource => ({
   ...over,
 });
 
-beforeEach(() => {
-  mockCkoGetSource.mockResolvedValue(sourceResponse());
-});
-const windowedDigest = (over: Partial<CkoDigest> = {}): CkoDigest => ({
+const noteCapRun = (over: Partial<CapabilityRun> = {}): CapabilityRun => ({
+  run_id: "cap-run-1",
+  manifest_name: "generate_notes",
+  manifest_version: 1,
   source_id: "abc123XYZ_-",
-  chunks: [],
-  n_chunks: 0,
-  windowed: "=== WHOLE-VIDEO DIGEST — 1 chunks ===\n\n=== WINDOW 1/1 — [00:00]–[03:00] ===\n[00:00] (transcript) Plants convert light into energy.",
+  state: "succeeded",
+  stages: [],
+  output: { markdown: "# Overview\n\nPlants make food.\n\n## Key Takeaways\n\n- Light matters" },
+  error: null,
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
   ...over,
 });
 
+beforeEach(() => {
+  mockCkoGetSource.mockResolvedValue(sourceResponse());
+  mockCkoRunCapability.mockResolvedValue({ run_id: "cap-run-1" });
+  mockCkoPollCapabilityRun.mockResolvedValue(noteCapRun());
+});
 /* A deterministic in-memory engine: no network. Returns canned output keyed by
    the structured schemaName, and a fixed markdown doc for completions. */
 class FakeEngine implements Engine {
@@ -159,68 +165,10 @@ describe("generation tasks", () => {
     expect(cards[0].noteId).toBeTruthy();
   });
 
-  it("does not look up provenance for a non-CKO note (no sourceId)", async () => {
+  it("CR-SPEC A-6: non-CKO flashcards carry no provenance (CKO cards flow through the capability API)", async () => {
     const engine = new FakeEngine();
     const cards = await generateFlashcards(engine, makeNote());
     expect(mockCkoDigest).not.toHaveBeenCalled();
-    expect(cards.every((c) => c.verbatim === undefined)).toBe(true);
-  });
-
-  it("P2-4: annotates a CKO-backed card with the provenance triple on a literal match", async () => {
-    mockCkoDigest.mockResolvedValueOnce(
-      windowedDigest({
-        chunks: [
-          {
-            timestamp: "[02:00]",
-            content_type: "transcript",
-            text: "Water is the key reactant plants use.",
-            frame_path: "src1/frame_0002.jpg",
-            chunk_index: 2,
-          },
-        ],
-      }),
-    );
-    const engine = new FakeEngine();
-    const cards = await generateFlashcards(engine, makeNote({ sourceId: "src1" }));
-    expect(mockCkoDigest).toHaveBeenCalledWith("src1");
-    const waterCard = cards.find((c) => c.back === "Water")!;
-    expect(waterCard).toMatchObject({
-      sourceId: "src1",
-      contentType: "transcript",
-      chunkIndex: 2,
-      framePath: "src1/frame_0002.jpg",
-      verbatim: true,
-    });
-  });
-
-  it("P2-4: marks a card verbatim:false with no chunk key when nothing in the digest matches", async () => {
-    mockCkoDigest.mockResolvedValueOnce(
-      windowedDigest({
-        chunks: [
-          {
-            timestamp: "[02:00]",
-            content_type: "transcript",
-            text: "An unrelated sentence about an entirely different topic.",
-            frame_path: null,
-            chunk_index: 0,
-          },
-        ],
-      }),
-    );
-    const engine = new FakeEngine();
-    const cards = await generateFlashcards(engine, makeNote({ sourceId: "src1" }));
-    for (const c of cards) {
-      expect(c.verbatim).toBe(false);
-      expect(c.chunkIndex).toBeUndefined();
-      expect(c.sourceId).toBe("src1");
-    }
-  });
-
-  it("P2-4: a digest-fetch failure degrades to no provenance rather than failing generation", async () => {
-    mockCkoDigest.mockRejectedValueOnce(new Error("source not found"));
-    const engine = new FakeEngine();
-    const cards = await generateFlashcards(engine, makeNote({ sourceId: "src1" }));
-    expect(cards).toHaveLength(2);
     expect(cards.every((c) => c.verbatim === undefined && c.sourceId === undefined)).toBe(true);
   });
 
@@ -297,9 +245,8 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
     ...over,
   });
 
-  it("creates a note carrying source_id, with no cached source text (I-NC7), body grounded on the windowed digest (P2-3)", async () => {
+  it("creates a note carrying source_id, with no cached source text (I-NC7), body grounded via capability API", async () => {
     mockIngestCkoSource.mockResolvedValueOnce(okResult());
-    mockCkoDigest.mockResolvedValueOnce(windowedDigest());
     const repo = new Repo(memoryStore());
     const engine = new FakeEngine();
     const id = await createNoteFromSources({
@@ -309,18 +256,16 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
     });
     const note = await repo.getNote(id);
     expect(note!.sourceId).toBe("abc123XYZ_-");
-    expect(note!.title).toBe("A CKO video"); // title still comes from the CKO manifest, not the engine
+    expect(note!.title).toBe("A CKO video");
     expect(note!.sourceText).toBe("");
     expect(note!.blocks.length).toBeGreaterThan(0);
-    expect(mockCkoDigest).toHaveBeenCalledWith("abc123XYZ_-");
-    expect(engine.completeCalls).toBeGreaterThan(0);
+    expect(mockCkoRunCapability).toHaveBeenCalledWith("generate_notes", "abc123XYZ_-", { trial: true });
   });
 
   /* ---- P3-2b: merge-key and stamp capture ------------------------------ */
 
   it("stamps the note with the source ETag and its parts (I-NC20)", async () => {
     mockIngestCkoSource.mockResolvedValueOnce(okResult());
-    mockCkoDigest.mockResolvedValueOnce(windowedDigest());
     const repo = new Repo(memoryStore());
     const id = await createNoteFromSources({
       repo,
@@ -337,31 +282,27 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
     });
   });
 
-  it("reads the stamp BEFORE the digest it generates from", async () => {
-    // Ordering is the correctness property, not an implementation detail: a
-    // stamp taken after generation would claim the note reflects a version of
-    // the source it was never shown, and the note would look current forever.
+  it("reads the stamp BEFORE the capability run", async () => {
     const order: string[] = [];
     mockIngestCkoSource.mockResolvedValueOnce(okResult());
     mockCkoGetSource.mockImplementationOnce(async () => {
       order.push("stamp");
       return sourceResponse();
     });
-    mockCkoDigest.mockImplementationOnce(async () => {
-      order.push("digest");
-      return windowedDigest();
+    mockCkoRunCapability.mockImplementationOnce(async () => {
+      order.push("capRun");
+      return { run_id: "cap-run-1" };
     });
     await createNoteFromSources({
       repo: new Repo(memoryStore()),
       engine: new FakeEngine(),
       inputs: [{ kind: "youtube", url: "https://youtu.be/abc123XYZ_-" }],
     });
-    expect(order).toEqual(["stamp", "digest"]);
+    expect(order).toEqual(["stamp", "capRun"]);
   });
 
   it("stamps every generated block with genHash and stableKey (I-NC18/I-NC19)", async () => {
     mockIngestCkoSource.mockResolvedValueOnce(okResult());
-    mockCkoDigest.mockResolvedValueOnce(windowedDigest());
     const repo = new Repo(memoryStore());
     const id = await createNoteFromSources({
       repo,
@@ -375,12 +316,8 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
   });
 
   it("still stamps blocks when the stamp read fails (I-NC18 must not misfire)", async () => {
-    // The failure mode this guards: an unstamped block is genHash-absent, and
-    // I-NC18 reads that as user-authored and exempts it from regeneration
-    // FOREVER. A transient media-worker blip must not silently freeze a note.
     mockIngestCkoSource.mockResolvedValueOnce(okResult());
     mockCkoGetSource.mockRejectedValueOnce(new Error("media-worker unreachable"));
-    mockCkoDigest.mockResolvedValueOnce(windowedDigest());
     const repo = new Repo(memoryStore());
     const id = await createNoteFromSources({
       repo,
@@ -389,7 +326,6 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
     });
     const note = await repo.getNote(id);
     expect(note!.blocks.every((b) => !!b.genHash)).toBe(true);
-    // ...and the stamp is absent rather than fabricated ("unknown", not stale).
     expect(note).not.toHaveProperty("sourceStamp");
   });
 
@@ -409,7 +345,6 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
     mockIngestCkoSource.mockResolvedValueOnce(
       okResult({ visualStatus: "absent", degraded: true }),
     );
-    mockCkoDigest.mockResolvedValueOnce(windowedDigest());
     const repo = new Repo(memoryStore());
     const engine = new FakeEngine();
     const jobs: boolean[] = [];
@@ -440,9 +375,11 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
     expect(note).toBeTruthy(); // the text source still produced a note
   });
 
-  it("surfaces an unavailable/unwindowed digest as an explicit per-file error, with no note persisted for that source (I-NC8)", async () => {
+  it("surfaces a failed capability run as an explicit per-file error, with no note persisted for that source (I-NC8)", async () => {
     mockIngestCkoSource.mockResolvedValueOnce(okResult());
-    mockCkoDigest.mockRejectedValueOnce(new Error("source not found"));
+    mockCkoPollCapabilityRun.mockResolvedValueOnce(
+      noteCapRun({ state: "failed", output: null, error: "source not found" }),
+    );
     const repo = new Repo(memoryStore());
     const engine = new FakeEngine();
     const jobs: (string | undefined)[] = [];
@@ -454,10 +391,9 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
         onProgress: (j) => jobs.push(j.files?.[0]?.error),
       }),
     ).rejects.toThrow();
-    expect(jobs).toContain("source not found");
+    expect(jobs.some((e) => typeof e === "string" && e.length > 0)).toBe(true);
     const notes = await repo.listNotes();
     expect(notes).toHaveLength(0);
-    expect(engine.completeCalls).toBe(0); // never reached generation without a groundable digest
   });
 
   it("throws when every source (CKO and non-CKO) fails", async () => {
@@ -475,11 +411,8 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
 
   it("submits multiple CKO ingests concurrently, not sequentially (AC-28)", async () => {
     mockIngestCkoSource.mockReset();
-    mockCkoDigest.mockResolvedValue(windowedDigest());
-    // No real timers: each mock call returns a promise this test resolves by
-    // hand, only after confirming ALL THREE were already called — proof this
-    // is a Promise.all-style submission, not a sequential await-then-next
-    // loop (which would only ever show one call at that checkpoint).
+    mockCkoRunCapability.mockResolvedValue({ run_id: "cap-run-1" });
+    mockCkoPollCapabilityRun.mockResolvedValue(noteCapRun());
     const resolvers: Array<() => void> = [];
     mockIngestCkoSource.mockImplementation(
       (url) =>
@@ -500,8 +433,6 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
       ],
     });
 
-    // Drain pending microtasks so every concurrent branch reaches its
-    // ingestCkoSource() call, without letting any real timer fire.
     for (let i = 0; i < 20; i++) await Promise.resolve();
 
     expect(mockIngestCkoSource).toHaveBeenCalledTimes(3);

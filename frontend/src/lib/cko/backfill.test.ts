@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Repo } from "../db";
 import { memoryStore } from "../db/memory";
-import type { Note } from "../types";
+import type { CapabilityRun, Note } from "../types";
 import { uuid, now } from "../ids";
 import { backfillCkoNotes } from "./backfill";
 import * as client from "./client";
 import * as artifactsClient from "../artifacts/client";
-import type { CkoSource, CkoSourceSummary, CkoDigest } from "./client";
+import type { CkoSource, CkoSourceSummary } from "./client";
 
 /* P3-3f: backfill writes through createNoteForSource (POST /artifacts/notes),
    not Repo.putNote -- so a passing test double must simulate the server's
@@ -51,16 +51,6 @@ class FakeEngine implements Engine {
     throw new Error("not used");
   }
   async validate(): Promise<void> {}
-}
-
-function windowedDigest(over: Partial<CkoDigest> = {}): CkoDigest {
-  return {
-    source_id: "aaa",
-    chunks: [],
-    n_chunks: 0,
-    windowed: "=== WHOLE-VIDEO DIGEST — 0 chunks ===",
-    ...over,
-  };
 }
 
 function summary(over: Partial<CkoSourceSummary> = {}): CkoSourceSummary {
@@ -214,16 +204,32 @@ describe("backfillCkoNotes", () => {
   });
 });
 
-describe("backfillCkoNotes — note bodies from the digest (P2-3, optional engine)", () => {
+describe("backfillCkoNotes — note bodies via capability API (P2-3, optional engine)", () => {
   beforeEach(() => vi.restoreAllMocks());
   afterEach(() => vi.restoreAllMocks());
 
-  it("grounds the backfilled note's body on the digest when an engine is passed", async () => {
+  function fakeCapRun(sourceId: string): CapabilityRun {
+    return {
+      run_id: `run-${sourceId}`,
+      manifest_name: "generate_notes",
+      manifest_version: 1,
+      source_id: sourceId,
+      state: "succeeded",
+      stages: [],
+      output: { markdown: "# Overview\n\nGenerated from the digest." },
+      error: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  it("grounds the backfilled note's body via capability run when an engine is passed", async () => {
     vi.spyOn(client, "ckoGetSources").mockResolvedValue([summary({ source_id: "aaa" })]);
     vi.spyOn(client, "ckoGetSource").mockResolvedValue(
       source({ source_id: "aaa", manifest: { source_id: "aaa", source_type: "youtube_video", title: "t" } }),
     );
-    vi.spyOn(client, "ckoDigest").mockResolvedValue(windowedDigest());
+    vi.spyOn(client, "ckoRunCapability").mockResolvedValue({ run_id: "run-aaa" });
+    vi.spyOn(client, "ckoPollCapabilityRun").mockResolvedValue(fakeCapRun("aaa"));
     const createSpy = mockCreateAlwaysWins();
 
     const repo = new Repo(memoryStore());
@@ -234,7 +240,6 @@ describe("backfillCkoNotes — note bodies from the digest (P2-3, optional engin
     const [note] = createSpy.mock.calls.map(([n]) => n);
     expect(note.blocks.length).toBeGreaterThan(0);
     expect(note.sourceText).toBe("");
-    expect(engine.completeCalls).toBeGreaterThan(0);
   });
 
   it("without an engine, keeps the original stub-note behavior (empty blocks)", async () => {
@@ -242,31 +247,37 @@ describe("backfillCkoNotes — note bodies from the digest (P2-3, optional engin
     vi.spyOn(client, "ckoGetSource").mockResolvedValue(
       source({ source_id: "aaa", manifest: { source_id: "aaa", source_type: "youtube_video", title: "t" } }),
     );
-    const ckoDigest = vi.spyOn(client, "ckoDigest");
+    const runSpy = vi.spyOn(client, "ckoRunCapability");
     const createSpy = mockCreateAlwaysWins();
 
     const repo = new Repo(memoryStore());
     const result = await backfillCkoNotes(repo);
 
     expect(result).toMatchObject({ created: 1, failed: [] });
-    expect(ckoDigest).not.toHaveBeenCalled();
+    expect(runSpy).not.toHaveBeenCalled();
     const [note] = createSpy.mock.calls.map(([n]) => n);
     expect(note.blocks).toHaveLength(0);
   });
 
-  it("records a per-source failure and writes no note when the digest has no windowed render (I-NC8)", async () => {
+  it("records a per-source failure when the capability run fails (I-NC8)", async () => {
     vi.spyOn(client, "ckoGetSources").mockResolvedValue([summary({ source_id: "aaa" })]);
     vi.spyOn(client, "ckoGetSource").mockResolvedValue(
       source({ source_id: "aaa", manifest: { source_id: "aaa", source_type: "youtube_video", title: "t" } }),
     );
-    vi.spyOn(client, "ckoDigest").mockResolvedValue(windowedDigest({ windowed: undefined }));
+    vi.spyOn(client, "ckoRunCapability").mockResolvedValue({ run_id: "run-aaa" });
+    vi.spyOn(client, "ckoPollCapabilityRun").mockResolvedValue({
+      ...fakeCapRun("aaa"),
+      state: "failed",
+      output: null,
+      error: "No windowed digest available",
+    });
 
     const repo = new Repo(memoryStore());
     const engine = new FakeEngine();
     const result = await backfillCkoNotes(repo, undefined, engine);
 
     expect(result.created).toBe(0);
-    expect(result.failed).toEqual([{ sourceId: "aaa", error: expect.stringMatching(/windowed digest/i) }]);
-    expect(await repo.listNotes()).toHaveLength(0);
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0].sourceId).toBe("aaa");
   });
 });

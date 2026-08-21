@@ -191,6 +191,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req ChatRequest) (<-cha
 			argsJSON string
 		}
 		toolCalls := make(map[int]*pendingTC)
+		toolCallsFlushed := false
 
 		for {
 			resp, err := stream.Recv()
@@ -257,6 +258,43 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req ChatRequest) (<-cha
 								},
 							}
 						}
+					}
+					toolCallsFlushed = true
+				}
+			}
+		}
+
+		// The stream can end (io.EOF) without ever reporting FinishReasonToolCalls
+		// or FinishReasonStop -- most commonly FinishReasonLength, when a tool
+		// call's arguments are still being generated at the moment the
+		// completion hits its token cap. Before this fix, that left a fully
+		// accumulated tool call (name known, argsJSON partially built) sitting
+		// in `toolCalls` with no ToolCallDone ever emitted for it -- silently
+		// discarded, so the turn ended in a bare EventDone with no text and no
+		// tool result. From the caller's perspective (agent/runtime.go) that is
+		// indistinguishable from "the model chose to say nothing," so it never
+		// surfaces as an error either -- observed live as tokens visibly
+		// generating (GPU busy, /slots processing) followed by no response at
+		// all in a folder-scoped chat whose retrieve.sh source_id argument is
+		// long enough to make hitting the cap mid-call plausible.
+		//
+		// Flush here instead. `argsJSON` is very likely incomplete/invalid JSON
+		// in this path, but that is still strictly better than discarding it:
+		// the tool executor's own json.Unmarshal failure becomes a normal
+		// tool_result error, which the app's existing degrade-detection
+		// (noteChat.ts's runGroundedChat) already turns into an honest
+		// "I couldn't ground this answer -- retrieval failed" message instead
+		// of total silence.
+		if !toolCallsFlushed {
+			for _, tc := range toolCalls {
+				if tc.name != "" {
+					events <- ChatEvent{
+						Type: EventToolCallDone,
+						ToolCall: &ToolCall{
+							ID:    tc.id,
+							Name:  tc.name,
+							Input: json.RawMessage(tc.argsJSON),
+						},
 					}
 				}
 			}
