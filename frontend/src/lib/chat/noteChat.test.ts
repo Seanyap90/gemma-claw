@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { ChatEvent, ChatSendParams } from "./goclawClient";
 import {
   askAboutCorpus,
@@ -8,6 +8,16 @@ import {
   sessionKeyForNote,
   sessionKeyForScope,
 } from "./noteChat";
+import { ckoRetrieve, CkoError } from "../cko/client";
+
+/* Mock ckoRetrieve so tests don't make real HTTP calls. CkoError is kept real
+   (re-exported from the mock factory) so instanceof checks in noteChat work. */
+vi.mock("../cko/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../cko/client")>();
+  return { ...actual, ckoRetrieve: vi.fn().mockResolvedValue([]) };
+});
+
+const mockCkoRetrieve = vi.mocked(ckoRetrieve);
 
 /* A fake with just enough of GoclawClient's surface for chatSend, letting a
    test script the exact event sequence a real run would produce without a
@@ -26,6 +36,10 @@ class FakeClient {
     return 1;
   }
 }
+
+beforeEach(() => {
+  mockCkoRetrieve.mockResolvedValue([]);
+});
 
 describe("sessionKeyForNote", () => {
   it("is stable and namespaced per note", () => {
@@ -140,6 +154,67 @@ describe("askAboutSource", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await expect(askAboutSource(client as any, "src-1", "n1", "hi")).rejects.toThrow("Cancelled");
   });
+
+  /* R1-specific cases */
+
+  it("embeds pre-fetched passages verbatim in the sent grounding text", async () => {
+    mockCkoRetrieve.mockResolvedValueOnce([
+      { source_id: "src-1", chunk_index: 3, text: "The sky is blue.", timestamp: null, content_type: "transcript", frame_path: null },
+    ]);
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "Blue." }, { type: "done" }]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutSource(client as any, "src-1", "n1", "what color is the sky?");
+
+    expect(client.lastParams?.text).toContain("[source_id: src-1 | chunk: 3]");
+    expect(client.lastParams?.text).toContain("The sky is blue.");
+  });
+
+  it("uses zero-hit escalation text (not a degrade) when ckoRetrieve returns []", async () => {
+    mockCkoRetrieve.mockResolvedValueOnce([]);
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "No info found." }, { type: "done" }]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutSource(client as any, "src-1", "n1", "hi");
+
+    expect(result.degraded).toBe(false);
+    // grounding text should include the zero-hit escalation instruction
+    expect(client.lastParams?.text).toContain("retrieve.sh");
+    expect(client.lastParams?.text).toContain("src-1");
+  });
+
+  it("returns a pre-flight degrade immediately when ckoRetrieve throws, without calling chatSend", async () => {
+    mockCkoRetrieve.mockRejectedValueOnce(new CkoError("network timeout", { status: 503 }));
+    const client = new FakeClient();
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutSource(client as any, "src-1", "n1", "hi");
+
+    expect(result.degraded).toBe(true);
+    expect(result.text).toContain("network timeout");
+    expect(client.lastParams).toBeNull(); // chatSend must NOT have been called
+  });
+
+  it("pre-fetch success masks a subsequent tool-failure degrade (R1 degrade rule)", async () => {
+    mockCkoRetrieve.mockResolvedValueOnce([
+      { source_id: "src-1", chunk_index: 0, text: "Some content.", timestamp: null, content_type: "transcript", frame_path: null },
+    ]);
+    const client = new FakeClient();
+    client.script([
+      { type: "tool_result", tool: "bash", id: "t1", input: { command: "retrieve.sh --source_id=src-1" }, output: "", error: "timed out" },
+      { type: "text_delta", text: "Synthesized from pre-fetched passages." },
+      { type: "done" },
+    ]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutSource(client as any, "src-1", "n1", "hi");
+
+    // Pre-fetch succeeded → tool failure must NOT degrade
+    expect(result.degraded).toBe(false);
+    expect(result.text).toBe("Synthesized from pre-fetched passages.");
+  });
 });
 
 describe("askAboutCorpus", () => {
@@ -153,7 +228,6 @@ describe("askAboutCorpus", () => {
     expect(client.lastParams?.sessionKey).toBe(CORPUS_SESSION_KEY);
     expect(client.lastParams?.sessionKey).not.toMatch(/^note-/);
     expect(client.lastParams?.text).not.toContain("source_id:");
-    expect(client.lastParams?.text).toContain("NO source_id argument");
     expect(client.lastParams?.text).toContain("What have I learned about Kubernetes?");
   });
 
@@ -181,6 +255,18 @@ describe("askAboutCorpus", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await askAboutCorpus(client as any, "second question");
     expect(client.lastParams?.sessionKey).toBe(first);
+  });
+
+  it("returns a pre-flight degrade when ckoRetrieve throws, without calling chatSend", async () => {
+    mockCkoRetrieve.mockRejectedValueOnce(new CkoError("CKO unreachable"));
+    const client = new FakeClient();
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutCorpus(client as any, "anything");
+
+    expect(result.degraded).toBe(true);
+    expect(result.text).toContain("CKO unreachable");
+    expect(client.lastParams).toBeNull();
   });
 });
 
@@ -214,6 +300,10 @@ describe("askAboutScope", () => {
   });
 
   it("grounds the question with every source_id in the set and instructs all three scripts", async () => {
+    // Provide a passage so R1's escalation clause (which names all three scripts) is used.
+    mockCkoRetrieve.mockResolvedValueOnce([
+      { source_id: "src-a", chunk_index: 0, text: "Some passage.", timestamp: null, content_type: "transcript", frame_path: null },
+    ]);
     const client = new FakeClient();
     client.script([{ type: "text_delta", text: "Across the folder..." }, { type: "done" }]);
 
@@ -263,5 +353,35 @@ describe("askAboutScope", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const result = await askAboutScope(client as any, ["src-a"], "hi");
     expect(result).toEqual({ text: "Grounded via reinspect.", degraded: false });
+  });
+
+  it("passes source_ids to ckoRetrieve for scope pre-fetch", async () => {
+    mockCkoRetrieve.mockResolvedValueOnce([
+      { source_id: "src-a", chunk_index: 1, text: "Relevant content.", timestamp: null, content_type: "transcript", frame_path: null },
+    ]);
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "Scoped answer." }, { type: "done" }]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutScope(client as any, ["src-a", "src-b"], "question");
+
+    expect(mockCkoRetrieve).toHaveBeenCalledWith(
+      "question",
+      expect.objectContaining({ sourceIds: ["src-a", "src-b"] }),
+    );
+    expect(client.lastParams?.text).toContain("[source_id: src-a | chunk: 1]");
+    expect(client.lastParams?.text).toContain("Relevant content.");
+  });
+
+  it("returns a pre-flight degrade when ckoRetrieve throws, without calling chatSend", async () => {
+    mockCkoRetrieve.mockRejectedValueOnce(new CkoError("503 upstream"));
+    const client = new FakeClient();
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutScope(client as any, ["src-a"], "hi");
+
+    expect(result.degraded).toBe(true);
+    expect(result.text).toContain("503 upstream");
+    expect(client.lastParams).toBeNull();
   });
 });

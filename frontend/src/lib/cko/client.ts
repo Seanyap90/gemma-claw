@@ -294,6 +294,42 @@ export async function ckoCorrect(
   return res.json() as Promise<CkoCorrectResult>;
 }
 
+/* R1: POST /retrieve — frontend pre-fetches passages before the goclaw turn so
+   the model synthesizes from evidence rather than deciding to call retrieve.sh.
+   Field name is `q` (not `query`) — confirmed live during PoC. Default n=8
+   matches what the grounding investigation proved was actually needed.
+   md_path and locator are mutually exclusive (server-flag-gated). */
+export interface CkoRetrieveResult {
+  source_id: string;
+  timestamp: string | null;
+  content_type: string;
+  text: string;
+  frame_path: string | null;
+  chunk_index: number;
+  /** Server-flag-gated: present when the server returns filesystem paths. */
+  md_path?: string;
+  /** Server-flag-gated: present when the server returns locator strings (mutually exclusive with md_path). */
+  locator?: string;
+  corrected?: boolean;
+  corrections?: unknown;
+}
+
+export async function ckoRetrieve(
+  q: string,
+  opts: { sourceId?: string; sourceIds?: string[]; n?: number } = {},
+): Promise<CkoRetrieveResult[]> {
+  const res = await ckoFetch("/retrieve", {
+    method: "POST",
+    body: JSON.stringify({
+      q,
+      ...(opts.sourceIds ? { source_ids: opts.sourceIds } : opts.sourceId ? { source_id: opts.sourceId } : {}),
+      n: opts.n ?? 8,
+    }),
+  });
+  const body = (await res.json()) as { results: CkoRetrieveResult[] };
+  return body.results;
+}
+
 /* Authenticated frame fetch (P2-5): an <img src> can't carry X-API-Key, so
    frame images are fetched here and handed back as an object URL. Caller owns
    revoking it (URL.revokeObjectURL) once done. relPath is a manifest-relative
