@@ -1,0 +1,28 @@
+{
+  "name": "synthesize_across_passages",
+  "version": 1,
+  "status": "proposed",
+  "input": { "type": "passage_set", "scope": "passage_set" },
+  "output": { "type": "annotated_answer", "schema": "schemas/annotated_answer.schema.json" },
+  "worker_context": ["gemma"],
+  "wall_clock_sec": 120,
+  "stages": [
+    {
+      "kind": "render",
+      "op": "format_passages",
+      "source": "input",
+      "output_as": "formatted",
+      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/synthesize_across_passages.md",
+      "schema_ref": "schemas/annotated_answer.schema.json",
+      "output_as": "annotated",
+      "max_tokens": 2000,
+      "temperature": 0.3,
+      "timeout_sec": 90,
+      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
+    }
+  ]
+}

@@ -18,6 +18,7 @@ const defaults: EnginePrefs = {
   localModel: "",
   localBaseUrl: "",
   language: "English",
+  claimVerifyEnabled: true,
 };
 
 export function getEnginePrefs(): EnginePrefs {

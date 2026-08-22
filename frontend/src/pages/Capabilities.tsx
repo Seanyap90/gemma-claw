@@ -4,8 +4,10 @@ import {
   ckoListCapabilities,
   ckoListCapabilityRuns,
   ckoRunCapability,
+  ckoRunReasoningCapability,
   ckoPollCapabilityRun,
   ckoGetSources,
+  ckoRetrieve,
   type CkoSourceSummary,
 } from "../lib/cko/client";
 import type { Capability, CapabilityRun } from "../lib/types";
@@ -134,6 +136,12 @@ export default function Capabilities() {
   const [runningCap, setRunningCap] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<CapabilityRun | null>(null);
   const [historyKey, setHistoryKey] = useState(0);
+  /* C-8 (AC-11/AC-12): passage_set-scoped capabilities (decompose_and_answer,
+     coverage_report) need a question, not just a source -- retrieved here
+     against the selected source, same n=8 pre-fetch R1 uses, then handed to
+     the capability as an already-fetched passage set (this route never
+     retrieves server-side on the caller's behalf). */
+  const [question, setQuestion] = useState<string>("");
 
   useEffect(() => {
     let cancelled = false;
@@ -157,19 +165,27 @@ export default function Capabilities() {
     };
   }, []);
 
-  async function handleRun(capName: string) {
+  async function handleRun(cap: Capability) {
     if (!selectedSource || runningCap) return;
-    setRunningCap(capName);
+    if (cap.input.scope === "passage_set" && !question.trim()) return;
+    setRunningCap(cap.name);
     setLastRun(null);
     try {
-      const { run_id } = await ckoRunCapability(capName, selectedSource);
+      const { run_id } =
+        cap.input.scope === "passage_set"
+          ? await ckoRunReasoningCapability(cap.name, {
+              scope: "passage_set",
+              passages: await ckoRetrieve(question, { sourceId: selectedSource, n: 8 }),
+              question,
+            })
+          : await ckoRunCapability(cap.name, selectedSource);
       const result = await ckoPollCapabilityRun(run_id);
       setLastRun(result);
       setHistoryKey((k) => k + 1);
     } catch (e) {
       setLastRun({
         run_id: "",
-        manifest_name: capName,
+        manifest_name: cap.name,
         manifest_version: 0,
         source_id: selectedSource,
         state: "failed",
@@ -234,6 +250,20 @@ export default function Capabilities() {
             </label>
           </div>
 
+          {capabilities.some((c) => c.input.scope === "passage_set") && (
+            <div className="mt-3">
+              <label className="block text-sm font-semibold text-ink-dim">
+                Question (for decomposition / coverage capabilities)
+                <input
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  placeholder="What do you want to ask about this source?"
+                  className="mt-1 block w-full max-w-md rounded-xl border border-edge bg-card px-3 py-2 text-sm shadow-soft"
+                />
+              </label>
+            </div>
+          )}
+
           <div className="mt-6 space-y-3">
             {capabilities.map((cap) => (
               <div
@@ -247,10 +277,14 @@ export default function Capabilities() {
                       scope: {cap.input.scope} &middot; output: {cap.output.type}
                     </p>
                   </div>
-                  {cap.input.scope === "source" && (
+                  {(cap.input.scope === "source" || cap.input.scope === "passage_set") && (
                     <button
-                      onClick={() => void handleRun(cap.name)}
-                      disabled={!selectedSource || runningCap !== null}
+                      onClick={() => void handleRun(cap)}
+                      disabled={
+                        !selectedSource ||
+                        runningCap !== null ||
+                        (cap.input.scope === "passage_set" && !question.trim())
+                      }
                       className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2 font-display text-sm font-bold text-white transition hover:bg-accent-hover disabled:opacity-50"
                     >
                       {runningCap === cap.name ? (

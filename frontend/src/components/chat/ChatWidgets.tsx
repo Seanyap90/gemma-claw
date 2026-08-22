@@ -4,10 +4,11 @@
    component knows about goclaw, Repo, or persistence. */
 
 import { useRef, useState } from "react";
-import { ArrowUp, Paperclip, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronRight, Paperclip, ShieldCheck, ShieldAlert, X } from "lucide-react";
 import { renderMarkdown } from "../../lib/markdown";
 import { ingest } from "../../lib/ingest";
 import type { CapabilityProposal } from "../../lib/chat/noteChat";
+import type { AnnotatedAnswer } from "../../lib/types";
 
 export interface Attachment {
   name: string;
@@ -96,6 +97,56 @@ export function CapabilityProposalCard({
             Deny
           </button>
         </div>
+      )}
+    </div>
+  );
+}
+
+/* C-4 (AC-9/AC-10, CR-BACKLOG.md): claim_verify's output, rendered below the
+ *  answer it verified. All claims grounded/inference_marked -> a subtle
+ *  "Claims verified" line. Any unsupported claim -> a collapsible section
+ *  naming them, defaulting to collapsed so a normal answer isn't buried
+ *  under warnings. Absent entirely (degraded/toggle off/no passages) means
+ *  the caller never renders this component at all -- there is no "checking…"
+ *  state, since claim_verify has already resolved by the time NoteChatResult
+ *  reaches the caller. */
+export function ClaimVerificationCard({ result }: { result: AnnotatedAnswer }) {
+  const [expanded, setExpanded] = useState(false);
+  const unsupported = result.claims.filter((c) => c.classification === "unsupported");
+
+  if (unsupported.length === 0) {
+    return (
+      <div className="flex items-center gap-1.5 px-1 text-xs font-semibold text-emerald-600">
+        <ShieldCheck className="size-3.5" />
+        Claims verified
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-[85%] rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
+      <button
+        onClick={() => setExpanded((e) => !e)}
+        className="flex w-full items-center gap-1.5 text-left font-semibold text-amber-700"
+      >
+        <ShieldAlert className="size-3.5 shrink-0" />
+        Claim verification — {unsupported.length} unsupported
+        {expanded ? (
+          <ChevronDown className="ml-auto size-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="ml-auto size-3.5 shrink-0" />
+        )}
+      </button>
+      {expanded && (
+        <ul className="mt-2 space-y-1.5 text-ink-dim">
+          {(result.warnings.length > 0 ? result.warnings : unsupported.map((c) => c.text)).map(
+            (w, i) => (
+              <li key={i} className="break-words">
+                • {w}
+              </li>
+            ),
+          )}
+        </ul>
       )}
     </div>
   );

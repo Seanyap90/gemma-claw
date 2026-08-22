@@ -384,6 +384,29 @@ export async function ckoRunCapability(
   return res.json() as Promise<{ run_id: string }>;
 }
 
+/* C-2 (CR-SPEC §5.1/ADR-CR4): the passage_set/answer-scope counterpart of
+   ckoRunCapability above. Distinct function rather than an overload -- the
+   two scopes' bodies share no fields with `source` scope's (no source_id),
+   so a single signature would need every field optional and lose the
+   "which capability wants what" clarity at call sites. */
+export async function ckoRunReasoningCapability(
+  name: string,
+  body:
+    | { scope: "passage_set"; passages: CkoRetrieveResult[]; question: string }
+    | { scope: "answer"; passages: CkoRetrieveResult[]; answerText: string },
+  opts: { trial?: boolean } = {},
+): Promise<{ run_id: string }> {
+  const payload =
+    body.scope === "passage_set"
+      ? { passages: body.passages, question: body.question, trial: opts.trial ?? false }
+      : { passages: body.passages, answer_text: body.answerText, trial: opts.trial ?? false };
+  const res = await ckoFetch(`/capabilities/${encodeURIComponent(name)}/run`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.json() as Promise<{ run_id: string }>;
+}
+
 export async function ckoGetCapabilityRun(runId: string): Promise<CapabilityRun> {
   const res = await ckoFetch(`/capabilities/runs/${encodeURIComponent(runId)}`);
   return res.json() as Promise<CapabilityRun>;

@@ -226,13 +226,41 @@ export interface CapabilityRun {
   run_id: string;
   manifest_name: string;
   manifest_version: number;
-  source_id: string;
+  // C-2 (CR-SPEC §5.1): null for passage_set/answer-scoped runs with no
+  // source_id-bearing passage -- no longer always a source scope.
+  source_id: string | null;
   state: CapabilityRunState;
   stages: unknown[];
   output: unknown | null;
   error: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/* ---- Reasoning capability output shapes (CR-SPEC §5.2) ------------------ */
+
+export interface AnnotatedClaim {
+  text: string;
+  classification: "grounded" | "inference_marked" | "unsupported";
+  evidence: string;
+}
+
+export interface AnnotatedAnswer {
+  answer: string;
+  claims: AnnotatedClaim[];
+  warnings: string[];
+}
+
+export interface CoverageReport {
+  covered: string[];
+  partial: string[];
+  not_covered: string[];
+}
+
+export interface DecomposedAnswer {
+  sub_questions: string[];
+  sub_answers: string[];
+  merged: string;
 }
 
 /* ---- Job pipeline ------------------------------------------------------- */
@@ -283,4 +311,8 @@ export interface EnginePrefs {
      same-origin /llm proxy default. */
   localBaseUrl?: string;
   language: string;
+  /* C-4 (CR-BACKLOG.md; Q-3 sign-off): on-by-default, user-toggleable.
+     Gates whether askAboutSource/askAboutCorpus/askAboutScope chain
+     claim_verify after every R1-grounded answer. */
+  claimVerifyEnabled: boolean;
 }

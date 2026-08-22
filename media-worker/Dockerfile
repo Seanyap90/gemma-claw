@@ -56,7 +56,8 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY test_retrieval_units.py test_locator_units.py test_registry_units.py \
      test_fetchers_article_units.py test_extractors_article_units.py \
      test_extractors_pdf_born_units.py test_extractors_docx_units.py \
-     test_extractors_ppt_units.py test_fetchers_pdf_born_units.py /app/
+     test_extractors_ppt_units.py test_fetchers_pdf_born_units.py \
+     test_manifest_validation_units.py /app/
 RUN python -c "import sqlite3, sqlite_vec; c=sqlite3.connect(':memory:'); \
     c.enable_load_extension(True); sqlite_vec.load(c); \
     c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')"     # FTS5 + vec both present

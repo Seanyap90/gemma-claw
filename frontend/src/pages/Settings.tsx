@@ -9,6 +9,7 @@ import {
   KeyRound,
   Pencil,
   Settings as SettingsIcon,
+  ShieldCheck,
 } from "lucide-react";
 import { useApp } from "../lib/app";
 import {
@@ -534,6 +535,36 @@ export default function Settings() {
                 )}
               </div>
             )}
+          </div>
+
+          <div className="rounded-card border border-edge bg-card p-4 shadow-soft sm:p-6">
+            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
+              <div>
+                <h2 className="flex items-center gap-2 font-display text-xl font-bold">
+                  <ShieldCheck className="size-5 shrink-0 text-accent" />
+                  Verify claims in answers
+                </h2>
+                <p className="mt-1 text-sm text-ink-faint">
+                  After every source-grounded answer, checks each claim against the retrieved
+                  passages and flags anything unsupported. Adds a short delay per answer; turn
+                  off if you'd rather not wait for it.
+                </p>
+              </div>
+              <button
+                role="switch"
+                aria-checked={prefs.claimVerifyEnabled}
+                onClick={() => savePrefs({ ...prefs, claimVerifyEnabled: !prefs.claimVerifyEnabled })}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+                  prefs.claimVerifyEnabled ? "bg-accent" : "bg-edge"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 size-5 rounded-full bg-white shadow-soft transition ${
+                    prefs.claimVerifyEnabled ? "left-5" : "left-0.5"
+                  }`}
+                />
+              </button>
+            </div>
           </div>
 
           <div className="rounded-card border border-edge bg-card p-4 shadow-soft sm:p-6">
