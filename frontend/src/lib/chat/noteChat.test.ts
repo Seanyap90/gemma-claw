@@ -4,7 +4,6 @@ import {
   askAboutCorpus,
   askAboutScope,
   askAboutSource,
-  CORPUS_SESSION_KEY,
   sessionKeyForNote,
   sessionKeyForScope,
 } from "./noteChat";
@@ -57,7 +56,7 @@ describe("askAboutSource", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await askAboutSource(client as any, "src-123", "note-1", "What happens at 2:00?");
 
-    expect(client.lastParams?.sessionKey).toBe("note-note-1");
+    expect(client.lastParams?.sessionKey).toMatch(/^note-note-1-\d+$/);
     expect(client.lastParams?.text).toContain("src-123");
     expect(client.lastParams?.text).toContain("What happens at 2:00?");
   });
@@ -68,7 +67,7 @@ describe("askAboutSource", () => {
     const chunks: string[] = [];
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await askAboutSource(client as any, "src-1", "n1", "hi", (d) => chunks.push(d));
+    const result = await askAboutSource(client as any, "src-1", "n1", "hi", [], (d) => chunks.push(d));
 
     expect(result).toEqual({ text: "Hello world.", degraded: false });
     expect(chunks).toEqual(["Hello ", "world."]);
@@ -218,14 +217,14 @@ describe("askAboutSource", () => {
 });
 
 describe("askAboutCorpus", () => {
-  it("grounds with no source_id and uses the single shared corpus session", async () => {
+  it("grounds with no source_id and forwards the caller-supplied session key (E-1, I-CR9)", async () => {
     const client = new FakeClient();
     client.script([{ type: "text_delta", text: "Across your library..." }, { type: "done" }]);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await askAboutCorpus(client as any, "What have I learned about Kubernetes?");
+    await askAboutCorpus(client as any, "What have I learned about Kubernetes?", "corpus-abc123");
 
-    expect(client.lastParams?.sessionKey).toBe(CORPUS_SESSION_KEY);
+    expect(client.lastParams?.sessionKey).toMatch(/^corpus-abc123-\d+$/);
     expect(client.lastParams?.sessionKey).not.toMatch(/^note-/);
     expect(client.lastParams?.text).not.toContain("source_id:");
     expect(client.lastParams?.text).toContain("What have I learned about Kubernetes?");
@@ -240,21 +239,21 @@ describe("askAboutCorpus", () => {
     ]);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await askAboutCorpus(client as any, "hi");
+    const result = await askAboutCorpus(client as any, "hi", "corpus-test");
     expect(result.degraded).toBe(true);
     expect(result.text).toContain("connection refused");
     expect(result.text).not.toContain("I think probably");
   });
 
-  it("every corpus-scoped question uses the same session key, unlike per-note sessions", async () => {
+  it("forwards the caller-supplied session key to chatSend (E-1)", async () => {
     const client = new FakeClient();
     client.script([{ type: "text_delta", text: "a" }, { type: "done" }]);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await askAboutCorpus(client as any, "first question");
-    const first = client.lastParams?.sessionKey;
+    await askAboutCorpus(client as any, "first question", "corpus-unique-1");
+    expect(client.lastParams?.sessionKey).toMatch(/^corpus-unique-1-\d+$/);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await askAboutCorpus(client as any, "second question");
-    expect(client.lastParams?.sessionKey).toBe(first);
+    await askAboutCorpus(client as any, "second question", "corpus-unique-2");
+    expect(client.lastParams?.sessionKey).toMatch(/^corpus-unique-2-\d+$/);
   });
 
   it("returns a pre-flight degrade when ckoRetrieve throws, without calling chatSend", async () => {
@@ -262,11 +261,31 @@ describe("askAboutCorpus", () => {
     const client = new FakeClient();
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await askAboutCorpus(client as any, "anything");
+    const result = await askAboutCorpus(client as any, "anything", "corpus-test");
 
     expect(result.degraded).toBe(true);
     expect(result.text).toContain("CKO unreachable");
     expect(client.lastParams).toBeNull();
+  });
+
+  it("embeds recent turns in the prompt and uses a per-turn session key (E-2, I-CR10)", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "Follow-up answer." }, { type: "done" }]);
+
+    const recent = [
+      { role: "user" as const, content: "What topics do my notes cover?" },
+      { role: "assistant" as const, content: "Your notes cover Kubernetes and networking." },
+    ];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutCorpus(client as any, "Tell me more about Kubernetes", "corpus-e2", recent);
+
+    expect(client.lastParams?.text).toContain("Recent conversation:");
+    expect(client.lastParams?.text).toContain("What topics do my notes cover?");
+    expect(client.lastParams?.text).toContain("Your notes cover Kubernetes and networking.");
+    expect(client.lastParams?.text).toContain("Tell me more about Kubernetes");
+    // Per-turn session key: base key + timestamp suffix
+    expect(client.lastParams?.sessionKey).toMatch(/^corpus-e2-\d+$/);
+    expect(client.lastParams?.sessionKey).not.toBe("corpus-e2");
   });
 });
 
@@ -292,7 +311,7 @@ describe("askAboutScope", () => {
   it("short-circuits to 'nothing searchable' on an empty set without calling the model (F1-corollary)", async () => {
     const client = new FakeClient();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await askAboutScope(client as any, [], "anything");
+    const result = await askAboutScope(client as any, [], "anything", "scope-test");
 
     expect(client.lastParams).toBeNull();
     expect(result.degraded).toBe(false);
@@ -308,7 +327,7 @@ describe("askAboutScope", () => {
     client.script([{ type: "text_delta", text: "Across the folder..." }, { type: "done" }]);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await askAboutScope(client as any, ["src-a", "src-b"], "What did I learn?");
+    await askAboutScope(client as any, ["src-a", "src-b"], "What did I learn?", "scope-test");
 
     expect(client.lastParams?.text).toContain("src-a");
     expect(client.lastParams?.text).toContain("src-b");
@@ -318,13 +337,13 @@ describe("askAboutScope", () => {
     expect(client.lastParams?.text).toContain("What did I learn?");
   });
 
-  it("uses a session key derived from the set, order-independent", async () => {
+  it("forwards the caller-supplied session key to chatSend (E-1)", async () => {
     const client = new FakeClient();
     client.script([{ type: "text_delta", text: "a" }, { type: "done" }]);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await askAboutScope(client as any, ["src-b", "src-a"], "q");
-    expect(client.lastParams?.sessionKey).toBe(sessionKeyForScope(["src-a", "src-b"]));
+    await askAboutScope(client as any, ["src-b", "src-a"], "q", "scope-unique-42");
+    expect(client.lastParams?.sessionKey).toMatch(/^scope-unique-42-\d+$/);
   });
 
   it("shares the same degrade detection as askAboutSource/askAboutCorpus (I-NC11)", async () => {
@@ -336,7 +355,7 @@ describe("askAboutScope", () => {
     ]);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await askAboutScope(client as any, ["src-a"], "hi");
+    const result = await askAboutScope(client as any, ["src-a"], "hi", "scope-test");
     expect(result.degraded).toBe(true);
     expect(result.text).toContain("connection refused");
     expect(result.text).not.toContain("I think probably");
@@ -351,7 +370,7 @@ describe("askAboutScope", () => {
     ]);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await askAboutScope(client as any, ["src-a"], "hi");
+    const result = await askAboutScope(client as any, ["src-a"], "hi", "scope-test");
     expect(result).toEqual({ text: "Grounded via reinspect.", degraded: false });
   });
 
@@ -363,7 +382,7 @@ describe("askAboutScope", () => {
     client.script([{ type: "text_delta", text: "Scoped answer." }, { type: "done" }]);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await askAboutScope(client as any, ["src-a", "src-b"], "question");
+    await askAboutScope(client as any, ["src-a", "src-b"], "question", "scope-test");
 
     expect(mockCkoRetrieve).toHaveBeenCalledWith(
       "question",
@@ -378,7 +397,7 @@ describe("askAboutScope", () => {
     const client = new FakeClient();
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await askAboutScope(client as any, ["src-a"], "hi");
+    const result = await askAboutScope(client as any, ["src-a"], "hi", "scope-test");
 
     expect(result.degraded).toBe(true);
     expect(result.text).toContain("503 upstream");
