@@ -5,6 +5,10 @@ profile.local-8gb.env
 media-worker/__pycache__/*
 media-worker/tests_e2e/__pycache__/
 media-worker/tests_e2e/.pytest_cache/
+# General bytecode ignore (covers media-worker/extractors, media-worker/fetchers,
+# and any future package dirs) -- compiled artifacts are never source.
+__pycache__/
+*.pyc
 gochat_frame_current_situation.png
 *.md
 !README.md
