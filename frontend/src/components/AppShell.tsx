@@ -10,6 +10,7 @@ import {
   Palette,
   PenLine,
   RefreshCw,
+  Sparkles,
   Settings as SettingsIcon,
   X,
 } from "lucide-react";
@@ -18,6 +19,10 @@ import { useIsDesktop } from "../lib/useMediaQuery";
 import { useApp } from "../lib/app";
 import { sweepStaleness } from "../lib/cko/staleness";
 import { isDismissed } from "../lib/db/staleDismissals";
+import { ckoListCapabilities, ckoListCapabilityGaps } from "../lib/cko/client";
+import { capabilityLabel } from "../lib/cko/capabilityLabels";
+import { findGapClosures, type GapClosure } from "../lib/cko/gapClosure";
+import { isDismissed as isGapClosureDismissed, dismiss as dismissGapClosure } from "../lib/db/gapClosureDismissals";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: Home },
@@ -65,6 +70,36 @@ export default function AppShell() {
       alive = false;
     };
   }, [repo]);
+
+  /* Ship 1 item 3 (CAPABILITY-GAP-LOOP-SHIPS.md): "a user who filed a
+     matching request sees a notification within one page load." Swept once
+     per app load (same posture as the staleness sweep above), not per
+     navigation -- this is a one-time notification, not a live view. */
+  const [gapClosures, setGapClosures] = useState<GapClosure[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([ckoListCapabilityGaps(200), ckoListCapabilities()])
+      .then(([gaps, caps]) => {
+        if (!alive) return;
+        const active = caps.filter((c) => c.runnable);
+        const closures = findGapClosures(gaps, active).filter(
+          (c) => !isGapClosureDismissed(c.gap.id),
+        );
+        setGapClosures(closures);
+      })
+      .catch(() => {
+        if (alive) setGapClosures([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  function dismissClosure(gapId: string) {
+    dismissGapClosure(gapId);
+    setGapClosures((prev) => prev.filter((c) => c.gap.id !== gapId));
+  }
 
   // Navigating is the drawer's natural dismiss.
   useEffect(() => setDrawerOpen(false), [pathname]);
@@ -190,8 +225,35 @@ export default function AppShell() {
         </div>
       </aside>
 
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-        <Outlet />
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        {gapClosures.length > 0 && (
+          <div className="flex flex-col gap-2 p-3 pb-0">
+            {gapClosures.map(({ gap, capability }) => (
+              <div
+                key={gap.id}
+                className="flex items-start gap-3 rounded-xl border border-accent/30 bg-accent-soft px-4 py-3"
+              >
+                <Sparkles className="mt-0.5 size-4 shrink-0 text-accent" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-ink">
+                    A capability you requested is now available: {capabilityLabel(capability.name).title}
+                  </p>
+                  <p className="mt-0.5 truncate text-xs text-ink-faint">{gap.description || gap.requested_name}</p>
+                </div>
+                <button
+                  onClick={() => dismissClosure(gap.id)}
+                  className="shrink-0 rounded-lg p-1 text-ink-faint hover:bg-card-hover hover:text-ink"
+                  aria-label="Dismiss"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="min-h-0 flex-1">
+          <Outlet />
+        </div>
       </main>
     </div>
   );

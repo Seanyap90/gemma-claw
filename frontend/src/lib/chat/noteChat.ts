@@ -23,8 +23,22 @@
 
 import type { ChatEvent, GoclawClient } from "./goclawClient";
 import { sha256Hex } from "../generation/sha256";
-import { ckoRetrieve, CkoError } from "../cko/client";
+import { ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
 import type { CkoRetrieveResult } from "../cko/client";
+import { getEnginePrefs } from "../prefs";
+import type { AnnotatedAnswer } from "../types";
+
+/** E-2 (I-CR10): a turn from the recent conversation, passed by the caller
+ *  so the model retains short-term context without goclaw session replay. */
+export interface RecentTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** E-2 (I-CR10, Q-7): max number of recent turns embedded in each grounded
+ *  prompt. 6 keeps follow-up continuity while staying well under --ctx-size
+ *  alongside passages (~2.3k tok) and grounding instructions. */
+const TURN_WINDOW = 6;
 
 /* P11-4 (ADR-21, §0.6 ch.2): all three source_id-scoped scripts, not just
    retrieve.sh -- digest.sh/reinspect.sh are equally capable of reading
@@ -60,14 +74,19 @@ export function sessionKeyForNote(noteId: string): string {
   return `note-${noteId}`;
 }
 
-/** Single shared session for library-wide chat -- there is no per-note
- *  identity to key it by. */
+/** @deprecated E-1 (I-CR9): callers now supply a per-conversation session
+ *  key. Retained only for backward compatibility in tests that import it. */
 export const CORPUS_SESSION_KEY = "corpus";
 
 export interface CapabilityProposal {
   proposalId: string;
   name: string;
   arguments: unknown;
+}
+
+export interface CapabilityGap {
+  gapId: string;
+  description: string;
 }
 
 export interface NoteChatResult {
@@ -84,6 +103,17 @@ export interface NoteChatResult {
    *  render a confirm/deny affordance and call client.chatConfirm() before
    *  anything runs. Undefined on every ordinary turn. */
   proposal?: CapabilityProposal;
+  /** C-4 (I-CR4, AC-9/AC-10): claim_verify's output, chained automatically
+   *  after this turn when passages were pre-fetched and the toggle is on.
+   *  Undefined when the toggle is off, no passages were fetched, the turn
+   *  degraded (I-NC11 stated outage -- nothing to verify), or claim_verify
+   *  itself degraded/failed (the kill condition -- silent no-op, never
+   *  surfaced as an error). */
+  claimVerification?: AnnotatedAnswer;
+  /** F-1 (CR-SPEC §11, ADR-CR8): set when the model detected a
+   *  capability-shaped request with no matching capability. The caller
+   *  renders a "preview — not a saved capability" marker. */
+  capabilityGap?: CapabilityGap;
 }
 
 /** Sends one already-grounded question over a given session and resolves
@@ -96,19 +126,34 @@ export interface NoteChatResult {
  *  at least one passage. A successful pre-fetch MUST mask a subsequent
  *  tool-failure degrade (R1 rule: the model already had evidence; a
  *  redundant retrieve.sh failing is not an outage). */
+function formatRecentHistory(turns: RecentTurn[]): string {
+  const window = turns.slice(-TURN_WINDOW);
+  if (window.length === 0) return "";
+  const lines = window
+    .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${t.content}`)
+    .join("\n\n");
+  return `Recent conversation:\n\n${lines}\n\n---\n\n`;
+}
+
 function runGroundedChat(
   client: GoclawClient,
   sessionKey: string,
   groundedText: string,
+  recentTurns: RecentTurn[] = [],
   onToken?: (delta: string) => void,
   preFetchSucceeded = false,
 ): Promise<NoteChatResult> {
+  const history = formatRecentHistory(recentTurns);
+  const fullText = history + groundedText;
+  const turnSessionKey = `${sessionKey}-${Date.now()}`;
+
   return new Promise((resolve, reject) => {
     let text = "";
     let retrievalAttempted = false;
     let retrievalSucceeded = false;
     let lastRetrievalError: string | undefined;
     let proposal: CapabilityProposal | undefined;
+    let capabilityGap: CapabilityGap | undefined;
 
     const onEvent = (ev: ChatEvent) => {
       switch (ev.type) {
@@ -128,6 +173,9 @@ function runGroundedChat(
           // follows right after, same as any other tool result.
           proposal = { proposalId: ev.proposalId, name: ev.name, arguments: ev.arguments };
           break;
+        case "capability_gap":
+          capabilityGap = { gapId: ev.gapId, description: ev.description };
+          break;
         case "done": {
           /* R1 degrade rule: pre-fetch success masks any tool failure
              (model had evidence already); otherwise fall back to the
@@ -142,7 +190,7 @@ function runGroundedChat(
                     `. This is a stated outage, not a guess; try again once the CKO is reachable.`,
                   degraded: true,
                 }
-              : { text, degraded: false, proposal },
+              : { text, degraded: false, proposal, capabilityGap },
           );
           break;
         }
@@ -155,7 +203,7 @@ function runGroundedChat(
       }
     };
 
-    client.chatSend({ text: groundedText, sessionKey }, onEvent);
+    client.chatSend({ text: fullText, sessionKey: turnSessionKey }, onEvent);
   });
 }
 
@@ -264,6 +312,38 @@ function r1GroundedScopeQuestion(sourceIds: string[], question: string, passages
   );
 }
 
+/* C-4 (Q-3: on-by-default + toggle). Chains claim_verify after an
+ *  R1-grounded answer -- deterministically (I-CR4: the model never decides
+ *  whether this runs), via a direct HTTP call, never a second model turn.
+ *  Never throws and never blocks the visible answer: any failure (network,
+ *  timeout, claim_verify's own kill-condition degrade) resolves to
+ *  undefined, same posture as a capability the caller silently didn't run.
+ */
+async function maybeVerifyClaims(
+  answerText: string,
+  passages: CkoRetrieveResult[],
+): Promise<AnnotatedAnswer | undefined> {
+  if (!getEnginePrefs().claimVerifyEnabled || passages.length === 0) return undefined;
+  try {
+    const { run_id } = await ckoRunReasoningCapability("claim_verify", {
+      scope: "answer",
+      passages,
+      answerText,
+    });
+    const run = await ckoPollCapabilityRun(run_id);
+    if (run.state !== "succeeded" && run.state !== "degraded") return undefined;
+    const output = run.output as AnnotatedAnswer | null;
+    if (!output) return undefined;
+    // Kill-condition carry-through (C-3/C-4 §9): a degraded run may still
+    // carry a "claim_verify_degraded" warning rather than a null output --
+    // treated identically as a silent no-op either way.
+    if (output.warnings?.some((w) => w.startsWith("claim_verify_degraded"))) return undefined;
+    return output;
+  } catch {
+    return undefined;
+  }
+}
+
 function preFetchDegradeResult(e: unknown): NoteChatResult {
   const detail = e instanceof CkoError ? ` (${e.message})` : "";
   return {
@@ -284,6 +364,7 @@ export async function askAboutSource(
   sourceId: string,
   noteId: string,
   question: string,
+  recentTurns: RecentTurn[] = [],
   onToken?: (delta: string) => void,
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
@@ -293,13 +374,20 @@ export async function askAboutSource(
     return preFetchDegradeResult(e);
   }
 
-  return runGroundedChat(
+  const result = await runGroundedChat(
     client,
     sessionKeyForNote(noteId),
     r1GroundedQuestion(sourceId, question, results),
+    recentTurns,
     onToken,
     results.length > 0,
   );
+  // F-1: a capability-request turn is a meta-response, not a grounded answer
+  // -- there is nothing to verify, and claim_verify would flag the honest
+  // "not available yet" message as unsupported (misleading noise).
+  if (!result.degraded && !result.capabilityGap)
+    result.claimVerification = await maybeVerifyClaims(result.text, results);
+  return result;
 }
 
 /** Sends one corpus-scoped question -- not tied to any note, grounded
@@ -307,6 +395,8 @@ export async function askAboutSource(
 export async function askAboutCorpus(
   client: GoclawClient,
   question: string,
+  sessionKey: string,
+  recentTurns: RecentTurn[] = [],
   onToken?: (delta: string) => void,
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
@@ -316,13 +406,17 @@ export async function askAboutCorpus(
     return preFetchDegradeResult(e);
   }
 
-  return runGroundedChat(
+  const result = await runGroundedChat(
     client,
-    CORPUS_SESSION_KEY,
+    sessionKey,
     r1GroundedCorpusQuestion(question, results),
+    recentTurns,
     onToken,
     results.length > 0,
   );
+  if (!result.degraded && !result.capabilityGap)
+    result.claimVerification = await maybeVerifyClaims(result.text, results);
+  return result;
 }
 
 /** P11-4: a stable session key for an arbitrary source_id set (a folder's
@@ -355,6 +449,8 @@ export async function askAboutScope(
   client: GoclawClient,
   sourceIds: string[],
   question: string,
+  sessionKey: string,
+  recentTurns: RecentTurn[] = [],
   onToken?: (delta: string) => void,
 ): Promise<NoteChatResult> {
   if (sourceIds.length === 0) {
@@ -371,11 +467,15 @@ export async function askAboutScope(
     return preFetchDegradeResult(e);
   }
 
-  return runGroundedChat(
+  const result = await runGroundedChat(
     client,
-    sessionKeyForScope(sourceIds),
+    sessionKey,
     r1GroundedScopeQuestion(sourceIds, question, results),
+    recentTurns,
     onToken,
     results.length > 0,
   );
+  if (!result.degraded && !result.capabilityGap)
+    result.claimVerification = await maybeVerifyClaims(result.text, results);
+  return result;
 }

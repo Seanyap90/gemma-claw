@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sub_questions", "sub_answers", "merged"],
+  "properties": {
+    "sub_questions": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "sub_answers": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "merged": { "type": "string" }
+  }
+}

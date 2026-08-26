@@ -384,6 +384,29 @@ export async function ckoRunCapability(
   return res.json() as Promise<{ run_id: string }>;
 }
 
+/* C-2 (CR-SPEC §5.1/ADR-CR4): the passage_set/answer-scope counterpart of
+   ckoRunCapability above. Distinct function rather than an overload -- the
+   two scopes' bodies share no fields with `source` scope's (no source_id),
+   so a single signature would need every field optional and lose the
+   "which capability wants what" clarity at call sites. */
+export async function ckoRunReasoningCapability(
+  name: string,
+  body:
+    | { scope: "passage_set"; passages: CkoRetrieveResult[]; question: string }
+    | { scope: "answer"; passages: CkoRetrieveResult[]; answerText: string },
+  opts: { trial?: boolean } = {},
+): Promise<{ run_id: string }> {
+  const payload =
+    body.scope === "passage_set"
+      ? { passages: body.passages, question: body.question, trial: opts.trial ?? false }
+      : { passages: body.passages, answer_text: body.answerText, trial: opts.trial ?? false };
+  const res = await ckoFetch(`/capabilities/${encodeURIComponent(name)}/run`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.json() as Promise<{ run_id: string }>;
+}
+
 export async function ckoGetCapabilityRun(runId: string): Promise<CapabilityRun> {
   const res = await ckoFetch(`/capabilities/runs/${encodeURIComponent(runId)}`);
   return res.json() as Promise<CapabilityRun>;
@@ -409,4 +432,79 @@ export async function ckoPollCapabilityRun(
       signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new CkoError("Cancelled")); }, { once: true });
     });
   }
+}
+
+/* F-5 (CR-SPEC §11.4, ADR-CR8b): capability gap listing for the operator
+ *  backlog view. Read-only — never triggers run, promotion, or training. */
+
+export interface CapabilityGapRecord {
+  id: string;
+  requested_name: string;
+  arguments: unknown;
+  description: string | null;
+  desired_input_scope: string | null;
+  desired_output_type: string | null;
+  example: string | null;
+  one_shot_trace: string | null;
+  /* Ship 2 (CAPABILITY-GAP-LOOP-SHIPS.md): Gemma-drafted content, data on
+   *  the gap row until an operator clicks Author (I-CR13). */
+  draft_name: string | null;
+  draft_manifest: string | null;
+  draft_prompt: string | null;
+  draft_schema: string | null;
+  authored_at: string | null;
+  created_at: string;
+}
+
+export async function ckoListCapabilityGaps(limit = 100): Promise<CapabilityGapRecord[]> {
+  const res = await ckoFetch(`/capability_gaps?limit=${limit}`);
+  const body = (await res.json()) as { gaps: CapabilityGapRecord[] };
+  return body.gaps;
+}
+
+/* Ship 2 item 3: operator inline-edits a draft, or discards it. */
+export async function ckoUpdateCapabilityGapDrafts(
+  gapId: string,
+  fields: Partial<Pick<CapabilityGapRecord, "draft_name" | "draft_manifest" | "draft_prompt" | "draft_schema">>,
+): Promise<void> {
+  await ckoFetch(`/capability_gaps/${encodeURIComponent(gapId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(fields),
+  });
+}
+
+export async function ckoDiscardCapabilityGapDrafts(gapId: string): Promise<void> {
+  await ckoFetch(`/capability_gaps/${encodeURIComponent(gapId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ discard: true }),
+  });
+}
+
+/* Ship 2 item 4: the `[Author]` action -- writes the gap's drafts to the
+ *  registry as `proposed`. The human authoring action ADR-10/I-CR13
+ *  require; never sets `active` (that is still only ever /promote). */
+export async function ckoAuthorCapabilityGap(
+  gapId: string,
+): Promise<{ id: string; name: string; status: string; authored_at: string }> {
+  const res = await ckoFetch(`/capability_gaps/${encodeURIComponent(gapId)}/author`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  return res.json() as Promise<{ id: string; name: string; status: string; authored_at: string }>;
+}
+
+/* Ship 1 (CAPABILITY-GAP-LOOP-SHIPS.md): operator-triggered promotion of a
+ *  manifest that already has a succeeded run as evidence. This calls the
+ *  same /promote route an operator would otherwise curl -- I-CR13's
+ *  "operator promotion" requirement is satisfied by the human click, not
+ *  weakened by giving it a button. */
+export async function ckoPromoteCapability(
+  name: string,
+  runId: string,
+): Promise<{ status: string; id?: string; version: number }> {
+  const res = await ckoFetch(`/capabilities/${encodeURIComponent(name)}/promote`, {
+    method: "POST",
+    body: JSON.stringify({ run_id: runId }),
+  });
+  return res.json() as Promise<{ status: string; id?: string; version: number }>;
 }

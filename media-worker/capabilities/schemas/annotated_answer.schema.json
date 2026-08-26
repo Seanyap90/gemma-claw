@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "properties": {
+    "answer": { "type": "string" },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "classification": {
+            "type": "string",
+            "enum": ["grounded", "inference_marked", "unsupported"]
+          },
+          "evidence": { "type": "string" }
+        },
+        "required": ["text", "classification", "evidence"],
+        "additionalProperties": false
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": ["answer", "claims", "warnings"],
+  "additionalProperties": false
+}

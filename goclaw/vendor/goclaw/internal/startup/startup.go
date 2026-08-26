@@ -308,6 +308,7 @@ func StartGateway(configPath, version string, opts ...Options) (*Result, error) 
 	mediaAPIKey := os.Getenv("MEDIA_WORKER_API_KEY")
 	if mediaURL != "" {
 		tools.RegisterCapabilityProposal(toolReg, mediaURL, mediaAPIKey)
+		tools.RegisterCapabilityRequest(toolReg, mediaURL, mediaAPIKey)
 	}
 	wsHandler.SetCapabilities(mediaURL, mediaAPIKey)
 

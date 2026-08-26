@@ -1,0 +1,47 @@
+{
+  "name": "decompose_and_answer",
+  "version": 1,
+  "status": "proposed",
+  "input": { "type": "passage_set", "scope": "passage_set" },
+  "output": { "type": "decomposed_answer", "schema": "schemas/decomposed_answer.schema.json" },
+  "worker_context": ["gemma"],
+  "wall_clock_sec": 240,
+  "stages": [
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/decompose_and_answer_decompose.md",
+      "schema_ref": "schemas/decompose_subquestions.schema.json",
+      "output_as": "decomposed",
+      "max_tokens": 1500,
+      "temperature": 0.3,
+      "timeout_sec": 60,
+      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "retrieve",
+      "op": "retrieve_each",
+      "source": "decomposed",
+      "field": "sub_questions",
+      "output_as": "sub_retrieved",
+      "timeout_sec": 60,
+      "failure_policy": { "retry": 1, "on_exhaustion": "degrade" }
+    },
+    {
+      "kind": "render",
+      "op": "format_sub_retrieval",
+      "source": "sub_retrieved",
+      "output_as": "formatted",
+      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+    },
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/decompose_and_answer_merge.md",
+      "schema_ref": "schemas/decomposed_answer.schema.json",
+      "output_as": "answer",
+      "max_tokens": 2500,
+      "temperature": 0.3,
+      "timeout_sec": 90,
+      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["covered", "partial", "not_covered"],
+  "properties": {
+    "covered": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "partial": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "not_covered": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

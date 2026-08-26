@@ -1395,11 +1395,22 @@ CAPABILITY_REGISTRY_ROOT = os.environ.get("CAPABILITY_REGISTRY_ROOT",
 # same fixed vocabulary onto P5-3 as an equally-arbitrary decision later.
 STAGE_KINDS = ("retrieve", "llm", "deterministic", "render")
 
-# P5-6: the one real render op, added alongside the plain passthrough
-# _run_stage_render already had. A fixed vocabulary for the same reason
-# STAGE_KINDS is one -- a manifest supplies data, never code (I-NC31), so
-# `op` names a function that already exists here, never one it invents.
-RENDER_OPS = ("window",)
+# C-1 (I-CR5, CR-SPEC §5.1/ADR-CR4): the fixed scope taxonomy. "corpus" is
+# checked as its own dedicated branch above (I-NC31/6.9 item 3) and is
+# deliberately excluded from this allowlist even though it's a scope value
+# that exists conceptually -- it stays permanently prohibited, not merely
+# unimplemented.
+ALLOWED_SCOPES = {"source", "passage_set", "answer"}
+
+# P5-6/C-3: render ops. A fixed vocabulary for the same reason STAGE_KINDS
+# is one -- a manifest supplies data, never code (I-NC31), so `op` names a
+# function that already exists here, never one it invents. "format_passages"
+# (C-3) formats context["input"]["passages"] (or a named source) into the
+# numbered text block noteChat.ts:formatPassages produces client-side --
+# reused by claim_verify, synthesize_across_passages, and coverage_report.
+# "format_sub_retrieval" (C-6) formats decompose_and_answer's per-sub-
+# question retrieval results the same way.
+RENDER_OPS = ("window", "format_passages", "format_sub_retrieval")
 
 # P5-3 (I-NC31, I-NC32): executor constants. SCRATCH_ROOT sits under SPOOL_DIR
 # -- the same ephemeral, container-local volume ingest already uses for its
@@ -1501,7 +1512,10 @@ def validate_manifest(doc):
     # bad scope values".
     if scope == "corpus":
         raise ManifestError("scope_corpus_prohibited")
-    if scope != "source":
+    # C-1 (I-CR5, CR-SPEC §5.1): the scope taxonomy is fixed here, not
+    # user-extensible -- adding a scope value is a SPEC change (CR-SPEC
+    # ADR-CR4), never a manifest-supplied one.
+    if scope not in ALLOWED_SCOPES:
         raise ManifestError("invalid_scope", str(scope))
 
     out = doc.get("output")
@@ -1590,12 +1604,25 @@ def validate_manifest(doc):
                     raise ManifestError(f"invalid_{field}", f"stage {i}")
         elif kind == "retrieve":
             op = stage.get("op")
-            if op not in ("digest", "retrieve"):
+            if op not in ("digest", "retrieve", "retrieve_each"):
                 raise ManifestError("invalid_retrieve_op", f"stage {i}: {op!r}")
             if op == "retrieve":
                 query = stage.get("query")
                 if not isinstance(query, str) or not query:
                     raise ManifestError("missing_retrieve_query", f"stage {i}")
+            elif op == "retrieve_each":
+                # C-6: fans out one /retrieve call per sub-question. `source`
+                # names the context entry holding the sub-question list (an
+                # earlier llm stage's output_as); `field` (default
+                # "sub_questions") is the key within it holding the list --
+                # same source/field split _run_stage_render's "source" already
+                # uses, not a new pattern.
+                source = stage.get("source")
+                if not isinstance(source, str) or not source:
+                    raise ManifestError("missing_retrieve_source", f"stage {i}")
+                field = stage.get("field", "sub_questions")
+                if not isinstance(field, str) or not field:
+                    raise ManifestError("invalid_retrieve_field", f"stage {i}")
         elif kind == "deterministic":
             # Structural only, matching prompt_ref's own posture (P5-2):
             # checked for shape here, checked for existence in
@@ -1729,7 +1756,25 @@ def _load_schema(schema_ref):
         return json.load(fh)
 
 
-def _run_stage_retrieve(stage, context, manifest, source_id, run_id):
+def _source_ids_of(input_data):
+    """C-2: derives the set of source_ids a stage may retrieve/digest
+    against, from whichever scope's input shape this run carries. `source`
+    scope gives exactly one (source_id); `passage_set`/`answer` scope give
+    none directly -- their source_id(s) come from the passages already
+    carried, deduplicated, order-preserving (so a stable choice for anything
+    that wants "the" source_id, e.g. create_run's evidence column)."""
+    sid = input_data.get("source_id")
+    if sid:
+        return [sid]
+    seen = []
+    for p in (input_data.get("passages") or []):
+        psid = p.get("source_id")
+        if psid and psid not in seen:
+            seen.append(psid)
+    return seen
+
+
+def _run_stage_retrieve(stage, context, manifest, input_data, run_id):
     """Consumes /digest or /retrieve exactly as any other client would --
     a real loopback HTTP call, not an in-process function call -- so this
     stage touches zero lines of either route (P5-3's do-not-modify) and
@@ -1737,9 +1782,13 @@ def _run_stage_retrieve(stage, context, manifest, source_id, run_id):
     internal call."""
     headers = {"X-API-Key": API_KEY} if API_KEY else {}
     timeout = stage.get("timeout_sec", DEFAULT_STAGE_TIMEOUT_SEC)
+    source_ids = _source_ids_of(input_data)
     if stage["op"] == "digest":
+        # digest is a `source`-scope-only op (one source_id, not a set) --
+        # unaffected by C-2, since no new capability chains through it.
         r = requests.post("http://127.0.0.1:9000/digest",
-                           json={"source_id": source_id}, headers=headers, timeout=timeout)
+                           json={"source_id": input_data.get("source_id")},
+                           headers=headers, timeout=timeout)
         r.raise_for_status()
         data = r.json()
         chunks = data.get("chunks") or []
@@ -1751,16 +1800,35 @@ def _run_stage_retrieve(stage, context, manifest, source_id, run_id):
         # over these chunks, so the capability path never inherits the
         # product surface's flag state by accident.
         return {"chunks": chunks}
+    if stage["op"] == "retrieve_each":
+        # C-6: fans out one /retrieve call per sub-question, scoped to the
+        # source_ids implied by this run's passage set (never unscoped --
+        # ADR-21's F1-corollary applies here exactly as it does to the
+        # frontend's askAboutScope).
+        source = context.get(stage["source"]) or {}
+        field = stage.get("field", "sub_questions")
+        sub_questions = source.get(field) or []
+        sub_results = []
+        for sq in sub_questions:
+            r = requests.post("http://127.0.0.1:9000/retrieve",
+                               json={"q": sq, "source_ids": source_ids},
+                               headers=headers, timeout=timeout)
+            r.raise_for_status()
+            sub_results.append({"question": sq, "results": r.json().get("results") or []})
+        return {"sub_results": sub_results} if sub_results else None
     # op == "retrieve"
     query = _resolve_template(stage["query"], context)
+    body = {"q": query}
+    if source_ids:
+        body["source_ids"] = source_ids
     r = requests.post("http://127.0.0.1:9000/retrieve",
-                       json={"q": query, "source_id": source_id}, headers=headers, timeout=timeout)
+                       json=body, headers=headers, timeout=timeout)
     r.raise_for_status()
     results = r.json().get("results") or []
     return {"results": results} if results else None
 
 
-def _run_stage_llm(stage, context, manifest, source_id, run_id):
+def _run_stage_llm(stage, context, manifest, input_data, run_id):
     """Delegates to call_text_llm (P5-1) unmodified. The manifest's declared
     JSON schema IS the validate step (I-NC31: data, not code, can be a
     validator) -- llama.cpp's strict grammar already guarantees the shape,
@@ -1779,11 +1847,14 @@ def _run_stage_llm(stage, context, manifest, source_id, run_id):
     )
 
 
-def _run_stage_deterministic(stage, context, manifest, source_id, run_id):
+def _run_stage_deterministic(stage, context, manifest, input_data, run_id):
     fn = DETERMINISTIC_FNS.get(stage["fn"])
     if fn is None:
         raise RuntimeError(f"unregistered deterministic fn {stage['fn']!r}")
-    return fn(context, source_id)
+    # Every registered fn today (provenance_for_cards) is source-scope-only
+    # and expects a single source_id; a future passage_set-scope fn would
+    # read context["input"]["passages"] itself instead of taking this arg.
+    return fn(context, input_data.get("source_id"))
 
 
 def _prov_normalize(s):
@@ -1847,7 +1918,30 @@ DETERMINISTIC_FNS = {
 }
 
 
-def _run_stage_render(stage, context, manifest, source_id, run_id):
+def _format_passages_block(passages):
+    """C-3: ports frontend/src/lib/chat/noteChat.ts:formatPassages field-for-
+    field -- the same numbered block the R1 grounding prompt already builds
+    client-side, so a claim_verify/synthesize/coverage_report run sees
+    passages in the identical shape the model that produced the answer saw
+    them in."""
+    return "\n\n".join(
+        f"[source_id: {p.get('source_id')} | chunk: {p.get('chunk_index')}]\n{p.get('text', '')}"
+        for p in passages
+    )
+
+
+def _format_sub_retrieval_block(sub_results):
+    """C-6: one formatted passage block per sub-question, so
+    decompose_and_answer's merge stage can see which passages answer which
+    sub-question rather than one undifferentiated pile."""
+    parts = []
+    for sr in sub_results:
+        block = _format_passages_block(sr.get("results") or [])
+        parts.append(f"Sub-question: {sr.get('question', '')}\n{block or '(no passages retrieved)'}")
+    return "\n\n---\n\n".join(parts)
+
+
+def _run_stage_render(stage, context, manifest, input_data, run_id):
     """P5-6: `op: "window"` calls render_windowed_digest (P2-1) directly, in
     process, on a prior retrieve stage's raw chunks -- the same function and
     the same DIGEST_WINDOW_SEC/DIGEST_COLLAPSE_VISUAL parameters
@@ -1855,15 +1949,27 @@ def _run_stage_render(stage, context, manifest, source_id, run_id):
     identical by construction (I-NC30, AC-22), not by a second implementation
     kept in sync by hand. This is what makes the capability path independent
     of DIGEST_WINDOWED -- that flag gates the product surface's HTTP field
-    only; the executor now computes windowing itself regardless of it. With
-    no `op`, this stays the plain passthrough (plus the scratch-write path)
-    P5-3's own acceptance test exercises ("a manifest attempting to write
-    outside its scratch directory fails")."""
+    only; the executor now computes windowing itself regardless of it.
+    `op: "format_passages"` (C-3) and `op: "format_sub_retrieval"` (C-6) are
+    the render-kind reuse CR-SPEC's do-not-modify boundary calls for in place
+    of a fifth `passage_inject` stage kind -- `source` names a context entry
+    holding a `passages` list (context["input"] itself, for passage_set/
+    answer scope) or a retrieve_each stage's `sub_results`, respectively.
+    With no `op`, this stays the plain passthrough (plus the scratch-write
+    path) P5-3's own acceptance test exercises ("a manifest attempting to
+    write outside its scratch directory fails")."""
     value = context.get(stage["source"])
-    if stage.get("op") == "window":
+    op = stage.get("op")
+    if op == "window":
         chunks = (value or {}).get("chunks") or []
         value = {"text": render_windowed_digest(
             chunks, window_sec=DIGEST_WINDOW_SEC, collapse=DIGEST_COLLAPSE_VISUAL)}
+    elif op == "format_passages":
+        passages = (value or {}).get("passages") or []
+        value = {"text": _format_passages_block(passages)}
+    elif op == "format_sub_retrieval":
+        sub_results = (value or {}).get("sub_results") or []
+        value = {"text": _format_sub_retrieval_block(sub_results)}
     write_to = stage.get("write_to")
     if write_to:
         path = _resolve_scratch_ref(run_id, write_to)  # raises ScratchEscapeError if it escapes
@@ -1888,7 +1994,7 @@ _capability_stage_pool = concurrent.futures.ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="cap-stage")
 
 
-def _run_stage_with_budget(stage, context, manifest, source_id, run_id, timeout_sec):
+def _run_stage_with_budget(stage, context, manifest, input_data, run_id, timeout_sec):
     """Validate -> retry -> degrade (I-CKO3), generically, for every kind
     except `llm` (which is already a validate/retry/degrade unit by itself
     via call_text_llm -- retried again here would be retry x2, not x1).
@@ -1903,7 +2009,7 @@ def _run_stage_with_budget(stage, context, manifest, source_id, run_id, timeout_
     last_err = None
     for _attempt in range(retries + 1):
         future = _capability_stage_pool.submit(
-            runner, stage, context, manifest, source_id, run_id)
+            runner, stage, context, manifest, input_data, run_id)
         try:
             result = future.result(timeout=timeout_sec)
         except concurrent.futures.TimeoutError:
@@ -1943,7 +2049,7 @@ def _acquire_ingest_lock_bounded(timeout_sec):
             time.sleep(0.2)
 
 
-def _execute_capability(run_id, manifest, source_id):
+def _execute_capability(run_id, manifest, input_data):
     """The whole run, start to terminal state. ALWAYS writes a run record,
     including on an exception this function itself never anticipated
     (P5-3's acceptance test: "A run record is written for every run
@@ -1955,7 +2061,12 @@ def _execute_capability(run_id, manifest, source_id):
     wall_clock = manifest.get("wall_clock_sec", DEFAULT_WALL_CLOCK_SEC)
     scratch_dir = os.path.join(SCRATCH_ROOT, run_id)
     os.makedirs(scratch_dir, exist_ok=True)
-    context = {"input": {"source_id": source_id}}
+    # C-2: `input_data` is the scope-appropriate dict the run route built --
+    # {"source_id": ...} for `source` scope (unchanged shape), {"passages":
+    # ...} for `passage_set`, {"answer_text": ..., "passages": ...} for
+    # `answer`. Every stage runner now takes this dict instead of a bare
+    # source_id string.
+    context = {"input": input_data}
     stage_records = []
     start = time.monotonic()
     run_state, run_error, lock = "succeeded", None, None
@@ -1979,7 +2090,7 @@ def _execute_capability(run_id, manifest, source_id):
                 artifacts.update_run(run_id, _now_iso(), stages=stage_records)
 
                 result, stage_state, err = _run_stage_with_budget(
-                    stage, context, manifest, source_id, run_id, stage_timeout)
+                    stage, context, manifest, input_data, run_id, stage_timeout)
                 rec["state"], rec["ended_at"], rec["error"] = stage_state, _now_iso(), err
 
                 output_as = stage.get("output_as")
@@ -2020,9 +2131,9 @@ def _capability_worker():
     other the same way ingest jobs are (P1-2's own precedent), and against
     ingest via the LOCK_PATH flock each run acquires above."""
     while True:
-        run_id, manifest, source_id = _capability_run_queue.get()
+        run_id, manifest, input_data = _capability_run_queue.get()
         try:
-            _execute_capability(run_id, manifest, source_id)
+            _execute_capability(run_id, manifest, input_data)
         except Exception:  # noqa: BLE001 - must never kill the worker thread
             app.logger.exception("capability run %s crashed outside its own handler", run_id)
         finally:
@@ -4667,11 +4778,16 @@ def run_capability(name):
     `trial`, checks GET /capabilities' `runnable` before ever proposing,
     and calling this route with `trial: true` requires the same API key
     that can already promote/demote directly -- no new trust boundary,
-    just a way to produce the evidence the gate itself requires."""
+    just a way to produce the evidence the gate itself requires.
+
+    C-2 (CR-SPEC §5.1/ADR-CR4): the required body shape depends on the
+    manifest's own `input.scope` -- `source_id` is no longer unconditionally
+    required. `source` scope keeps its exact original contract; `passage_set`
+    takes `passages` (an array of CkoRetrieveResult-shaped dicts, already
+    fetched client-side -- this route never retrieves on the caller's
+    behalf); `answer` takes `answer_text` plus the `passages` it was built
+    from."""
     body = request.get_json(force=True, silent=True) or {}
-    source_id = (body.get("source_id") or "").strip()
-    if not source_id:
-        return jsonify(error="missing source_id"), 400
     trial = body.get("trial") is True
 
     try:
@@ -4684,10 +4800,47 @@ def run_capability(name):
     if not trial and effective_status(manifest) != "active":
         return jsonify(error="not_runnable", reason="manifest is proposed, not active"), 409
 
+    scope = manifest["input"]["scope"]
+    if scope == "source":
+        source_id = (body.get("source_id") or "").strip()
+        if not source_id:
+            return jsonify(error="missing source_id"), 400
+        input_data = {"source_id": source_id}
+    elif scope == "passage_set":
+        passages = body.get("passages")
+        if not isinstance(passages, list) or not passages:
+            return jsonify(error="missing_passages"), 400
+        # CR-SPEC §5.1's passage_set input shape is "an array of passages" --
+        # silent on a question, since the SPEC's scope taxonomy describes
+        # input SHAPE, not any one capability's prompt needs. Every
+        # passage_set capability registered under C-5/C-6/C-7 answers a
+        # question over the passages, so `question` is required here rather
+        # than left manifest-specific -- the alternative (each manifest
+        # inventing its own extra required field with no route-level
+        # validation) is worse, not more spec-faithful.
+        question = (body.get("question") or "").strip()
+        if not question:
+            return jsonify(error="missing_question"), 400
+        input_data = {"passages": passages, "question": question}
+    else:  # scope == "answer"
+        answer_text = body.get("answer_text")
+        passages = body.get("passages")
+        if not isinstance(answer_text, str) or not answer_text:
+            return jsonify(error="missing_answer_text"), 400
+        if not isinstance(passages, list):
+            return jsonify(error="missing_passages"), 400
+        input_data = {"answer_text": answer_text, "passages": passages}
+
+    # create_run's source_id column is evidence/filtering metadata, not
+    # executor input -- for non-source scope it's the first passage's
+    # source_id if any passages carry one (operator's call, C-2), or None.
+    evidence_source_ids = _source_ids_of(input_data)
+    evidence_source_id = evidence_source_ids[0] if evidence_source_ids else None
+
     run_id = uuid.uuid4().hex
-    artifacts.create_run(run_id, manifest["name"], manifest["version"], source_id, _now_iso())
+    artifacts.create_run(run_id, manifest["name"], manifest["version"], evidence_source_id, _now_iso())
     try:
-        _capability_run_queue.put_nowait((run_id, manifest, source_id))
+        _capability_run_queue.put_nowait((run_id, manifest, input_data))
     except queue.Full:
         artifacts.update_run(run_id, _now_iso(), state="failed",
                               error="capability run queue is full, try again later")
@@ -4792,6 +4945,51 @@ def list_capability_promotions_route(name):
 # path) -- it only appends a record for a human, or P10's offline step, to
 # read later.
 
+CAPABILITY_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+# Ship 2 (CAPABILITY-GAP-LOOP-SHIPS.md): the stage vocabulary is fixed
+# (STAGE_KINDS/RENDER_OPS above) because a manifest supplies data, never
+# code (I-NC31) -- so an LLM-drafted manifest must not be free to invent
+# `stages[].op` values, or most drafts would silently fail at run time with
+# no operator able to tell why from the JSON alone. Gemma drafts only the
+# two artifacts that are safe for a model to freehand -- the prompt
+# (markdown) and the output schema (JSON Schema) -- and this function fills
+# in the deterministic stage skeleton around them from the same fixed
+# templates the seven shipped capabilities already use (mirrors
+# enrichment_example.json for `source`, coverage_report.json/claim_verify.json
+# for `passage_set`/`answer`).
+def _draft_manifest_for_gap(name, scope, output_type):
+    prompt_ref = f"prompts/{name}.md"
+    schema_ref = f"schemas/{name}.schema.json"
+    if scope == "source":
+        input_type, stages = "cko_source", [
+            {"kind": "retrieve", "op": "digest", "output_as": "digest",
+             "timeout_sec": 30, "failure_policy": {"retry": 1, "on_exhaustion": "fail"}},
+            {"kind": "render", "op": "window", "source": "digest", "output_as": "windowed",
+             "failure_policy": {"retry": 0, "on_exhaustion": "fail"}},
+            {"kind": "llm", "prompt_ref": prompt_ref, "schema_ref": schema_ref,
+             "output_as": "result", "max_tokens": 1500, "temperature": 0.3,
+             "timeout_sec": 60, "failure_policy": {"retry": 1, "on_exhaustion": "degrade"}},
+        ]
+    elif scope in ("passage_set", "answer"):
+        input_type, stages = scope, [
+            {"kind": "render", "op": "format_passages", "source": "input", "output_as": "formatted",
+             "failure_policy": {"retry": 0, "on_exhaustion": "fail"}},
+            {"kind": "llm", "prompt_ref": prompt_ref, "schema_ref": schema_ref,
+             "output_as": "result", "max_tokens": 2000, "temperature": 0.3,
+             "timeout_sec": 90, "failure_policy": {"retry": 0, "on_exhaustion": "degrade"}},
+        ]
+    else:
+        return None
+    return {
+        "name": name, "version": 1, "status": "proposed",
+        "input": {"type": input_type, "scope": scope},
+        "output": {"type": output_type or "unknown", "schema": schema_ref},
+        "worker_context": ["gemma"], "wall_clock_sec": 180,
+        "stages": stages,
+    }
+
+
 @app.post("/capability_gaps")
 def record_capability_gap():
     body = request.get_json(force=True, silent=True) or {}
@@ -4799,17 +4997,166 @@ def record_capability_gap():
     if not name:
         return jsonify(error="missing name"), 400
     arguments = body.get("arguments")
+    description = body.get("description")
+    desired_input_scope = body.get("desired_input_scope")
+    desired_output_type = body.get("desired_output_type")
+    example = body.get("example")
+    one_shot_trace = body.get("one_shot_trace")
+
+    # Ship 2: Gemma may optionally draft a prompt + schema in the same tool
+    # call that records the gap (goclaw's capability_request.go). Both are
+    # required together -- a lone prompt or lone schema can't be turned into
+    # a runnable draft manifest, so it's stored as neither (I-CR11 still
+    # holds: this route never registers, promotes, or executes anything,
+    # drafted or not).
+    draft_name = (body.get("draft_name") or "").strip() or None
+    draft_prompt = body.get("draft_prompt") or None
+    draft_schema = body.get("draft_schema") or None
+    draft_manifest = None
+    if (draft_name and draft_prompt and draft_schema
+            and CAPABILITY_NAME_RE.match(draft_name)
+            and desired_input_scope in ALLOWED_SCOPES):
+        template = _draft_manifest_for_gap(draft_name, desired_input_scope, desired_output_type)
+        if template is not None:
+            draft_manifest = json.dumps(template, indent=2)
 
     gap_id = uuid.uuid4().hex
     now = _now_iso()
-    artifacts.record_gap(gap_id, name, arguments, now)
-    return jsonify(id=gap_id, requested_name=name, created_at=now), 201
+    artifacts.record_gap(gap_id, name, arguments, now,
+                         description=description,
+                         desired_input_scope=desired_input_scope,
+                         desired_output_type=desired_output_type,
+                         example=example,
+                         one_shot_trace=one_shot_trace,
+                         draft_name=draft_name if draft_manifest else None,
+                         draft_manifest=draft_manifest,
+                         draft_prompt=draft_prompt if draft_manifest else None,
+                         draft_schema=draft_schema if draft_manifest else None)
+    return jsonify(id=gap_id, requested_name=name, created_at=now,
+                   drafted=draft_manifest is not None), 201
+
+
+@app.patch("/capability_gaps/<gap_id>")
+def update_capability_gap(gap_id):
+    """Ship 2: also the operator's inline-edit + discard surface for a
+    gap's drafts (CAPABILITY-GAP-LOOP-SHIPS.md Ship 2 item 3). `discard:
+    true` clears all three draft fields but keeps the gap row -- the demand
+    signal survives a rejected draft."""
+    body = request.get_json(force=True, silent=True) or {}
+    if body.get("discard") is True:
+        artifacts.clear_gap_drafts(gap_id)
+        return jsonify(id=gap_id, discarded=True), 200
+
+    trace = body.get("one_shot_trace")
+    draft_name = body.get("draft_name")
+    draft_manifest = body.get("draft_manifest")
+    draft_prompt = body.get("draft_prompt")
+    draft_schema = body.get("draft_schema")
+    if trace is None and draft_name is None and draft_manifest is None \
+            and draft_prompt is None and draft_schema is None:
+        return jsonify(error="nothing to update"), 400
+    if trace is not None:
+        artifacts.update_gap_trace(gap_id, trace)
+    if draft_name is not None or draft_manifest is not None \
+            or draft_prompt is not None or draft_schema is not None:
+        artifacts.update_gap_drafts(gap_id, draft_name=draft_name,
+                                    draft_manifest=draft_manifest,
+                                    draft_prompt=draft_prompt,
+                                    draft_schema=draft_schema)
+    return jsonify(id=gap_id, updated=True), 200
 
 
 @app.get("/capability_gaps")
 def list_capability_gaps_route():
     limit = min(int(request.args.get("limit", 50)), 200)
     return jsonify(gaps=artifacts.list_gaps(limit=limit))
+
+
+@app.post("/capability_gaps/<gap_id>/author")
+def author_capability_gap(gap_id):
+    """Ship 2's `[Author]` action (CAPABILITY-GAP-LOOP-SHIPS.md) -- the
+    human authoring action ADR-10/I-CR13 require. Writes the gap's (possibly
+    operator-edited) drafts to the registry as `proposed`; it never sets
+    `active` itself (that is still only ever /promote, ADR-19), and it never
+    executes anything. Idempotent guard: a manifest name already present in
+    the registry is rejected, not overwritten -- silently replacing an
+    existing capability's files would be a different, much larger action
+    than "author this draft" and needs its own explicit step if ever wanted."""
+    gap = artifacts.get_gap(gap_id)
+    if gap is None:
+        return jsonify(error="gap not found"), 404
+
+    manifest_text = gap.get("draft_manifest")
+    prompt_text = gap.get("draft_prompt")
+    schema_text = gap.get("draft_schema")
+    if not manifest_text or not prompt_text or not schema_text:
+        return jsonify(error="incomplete_draft",
+                       reason="draft_manifest, draft_prompt, and draft_schema are all required"), 400
+
+    try:
+        doc = json.loads(manifest_text)
+    except ValueError as e:
+        return jsonify(error="invalid_manifest_json", detail=str(e)), 400
+    try:
+        schema_doc = json.loads(schema_text)
+    except ValueError as e:
+        return jsonify(error="invalid_schema_json", detail=str(e)), 400
+
+    name = doc.get("name")
+    if not isinstance(name, str) or not CAPABILITY_NAME_RE.match(name):
+        return jsonify(error="invalid_name", detail=str(name)), 400
+    if doc.get("status", "proposed") != "proposed":
+        return jsonify(error="cannot_author_as_active",
+                       reason="authored manifests always land as proposed; use /promote"), 400
+    doc["status"] = "proposed"
+
+    try:
+        validate_manifest(doc)
+    except ManifestError as e:
+        return jsonify(error=e.reason, detail=e.detail), 400
+
+    if name in list_manifests():
+        return jsonify(error="name_taken", detail=name), 409
+
+    llm_stage = next((s for s in doc["stages"] if s.get("kind") == "llm"), None)
+    if llm_stage is None:
+        return jsonify(error="missing_llm_stage"), 400
+
+    try:
+        manifest_path = _resolve_registry_ref(os.path.join("manifests", f"{name}.json"))
+        prompt_path = _resolve_registry_ref(llm_stage["prompt_ref"])
+        schema_path = _resolve_registry_ref(doc["output"]["schema"])
+    except ManifestError as e:
+        return jsonify(error=e.reason, detail=e.detail), 400
+
+    # Reject, never overwrite: `name in list_manifests()` above only guards
+    # the manifest file, but prompt_ref/output.schema come from the
+    # operator-editable manifest JSON and could (accidentally, or via an
+    # unedited draft) point at another capability's existing prompt/schema
+    # files. _resolve_registry_ref keeps them inside the registry root but
+    # does not stop them clobbering a sibling capability -- so a target that
+    # already exists on disk is refused here, matching the manifest-name
+    # posture. Authoring is create-only; replacing a shipped capability's
+    # files is a different, larger action that needs its own explicit step.
+    for path in (prompt_path, schema_path):
+        if os.path.exists(path):
+            return jsonify(error="ref_target_exists",
+                           detail=os.path.relpath(path, os.path.realpath(CAPABILITY_REGISTRY_ROOT))), 409
+
+    for path in (manifest_path, prompt_path, schema_path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2)
+        fh.write("\n")
+    with open(prompt_path, "w", encoding="utf-8") as fh:
+        fh.write(prompt_text)
+    with open(schema_path, "w", encoding="utf-8") as fh:
+        json.dump(schema_doc, fh, indent=2)
+        fh.write("\n")
+
+    now = _now_iso()
+    artifacts.mark_gap_authored(gap_id, now)
+    return jsonify(id=gap_id, name=name, status="proposed", authored_at=now), 201
 
 
 if __name__ == "__main__":

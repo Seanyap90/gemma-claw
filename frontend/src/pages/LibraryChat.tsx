@@ -14,11 +14,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Folder as FolderIcon, Library, Loader2 } from "lucide-react";
 import { useApp } from "../lib/app";
 import { GoclawClient } from "../lib/chat/goclawClient";
-import { askAboutCorpus, askAboutScope, type CapabilityProposal } from "../lib/chat/noteChat";
+import { askAboutCorpus, askAboutScope, type CapabilityProposal, type CapabilityGap, type RecentTurn } from "../lib/chat/noteChat";
 import { resolveFolderScope } from "../lib/chat/scope";
 import { uuid, now } from "../lib/ids";
-import type { Folder, Note } from "../lib/types";
-import { Bubble, ChatInput, CapabilityProposalCard, type Attachment } from "../components/chat/ChatWidgets";
+import type { AnnotatedAnswer, Folder, Note } from "../lib/types";
+import {
+  Bubble,
+  ChatInput,
+  CapabilityProposalCard,
+  CapabilityGapCard,
+  ClaimVerificationCard,
+  type Attachment,
+} from "../components/chat/ChatWidgets";
 
 interface LocalTurn {
   id: string;
@@ -28,6 +35,10 @@ interface LocalTurn {
   // P7-2: set only on the assistant turn that proposed a capability.
   proposal?: CapabilityProposal;
   proposalResolution?: "confirmed" | "denied" | "failed";
+  // C-4: set only on the assistant turn claim_verify ran against.
+  claimVerification?: AnnotatedAnswer;
+  // F-1: set when the model detected a capability-shaped request with no match.
+  capabilityGap?: CapabilityGap;
 }
 
 export default function LibraryChat() {
@@ -43,6 +54,7 @@ export default function LibraryChat() {
      re-resolved per message rather than cached, so a note moved into or out
      of the folder mid-conversation is reflected on the next turn. */
   const [scopeFolderId, setScopeFolderId] = useState<string | null>(null);
+  const [sessionKey, setSessionKey] = useState(() => `corpus-${uuid()}`);
   const scrollRef = useRef<HTMLDivElement>(null);
   const goclawRef = useRef<GoclawClient | null>(null);
 
@@ -103,19 +115,27 @@ export default function LibraryChat() {
       // degraded run (I-NC11) discards whatever prose the model produced,
       // so showing it live first would violate "never" even briefly.
       const client = await getGoclawClient();
+      const recent: RecentTurn[] = turns.map((t) => ({
+        role: t.role,
+        content: t.content,
+      }));
       const result = scopeFolderId
         ? await askAboutScope(
             client,
             resolveFolderScope(folders, await repo.listNotes(), scopeFolderId).sourceIds,
             modelQuestion,
+            sessionKey,
+            recent,
           )
-        : await askAboutCorpus(client, modelQuestion);
+        : await askAboutCorpus(client, modelQuestion, sessionKey, recent);
       const asst: LocalTurn = {
         id: uuid(),
         role: "assistant",
         content: result.text,
         at: now(),
         proposal: result.proposal,
+        claimVerification: result.claimVerification,
+        capabilityGap: result.capabilityGap,
       };
       setTurns((t) => [...t, asst]);
     } catch (e) {
@@ -150,6 +170,7 @@ export default function LibraryChat() {
   function selectScope(folderId: string | null) {
     if (folderId === scopeFolderId) return;
     setScopeFolderId(folderId);
+    setSessionKey(`${folderId ? "scope" : "corpus"}-${uuid()}`);
     setTurns([]);
     setStreaming(null);
     setErr(null);
@@ -215,6 +236,8 @@ export default function LibraryChat() {
                       onDeny={() => void resolveProposal(t.id, t.proposal!, false)}
                     />
                   )}
+                  {t.capabilityGap && <CapabilityGapCard gap={t.capabilityGap} />}
+                  {t.claimVerification && <ClaimVerificationCard result={t.claimVerification} />}
                 </div>
               ))}
               {streaming !== null && (
