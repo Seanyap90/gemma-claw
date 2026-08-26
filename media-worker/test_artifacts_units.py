@@ -1228,6 +1228,44 @@ class CapabilityGapTests(unittest.TestCase):
     def test_empty_store_returns_empty_list(self):
         self.assertEqual(artifacts.list_gaps(), [])
 
+    def test_record_gap_with_drafts_round_trips(self):
+        artifacts.record_gap("gap-1", "summarize_playlist", None, "2026-08-14T00:00:00Z",
+                              draft_name="summarize_playlist", draft_manifest='{"name":"x"}',
+                              draft_prompt="do X", draft_schema='{"type":"object"}')
+        gap = artifacts.list_gaps()[0]
+        self.assertEqual(gap["draft_name"], "summarize_playlist")
+        self.assertEqual(gap["draft_manifest"], '{"name":"x"}')
+        self.assertEqual(gap["draft_prompt"], "do X")
+        self.assertEqual(gap["draft_schema"], '{"type":"object"}')
+        self.assertIsNone(gap["authored_at"])
+
+    def test_update_gap_drafts_only_touches_given_fields(self):
+        artifacts.record_gap("gap-1", "x", None, "2026-08-14T00:00:00Z",
+                              draft_prompt="original prompt", draft_schema="{}")
+        artifacts.update_gap_drafts("gap-1", draft_prompt="edited prompt")
+        gap = artifacts.get_gap("gap-1")
+        self.assertEqual(gap["draft_prompt"], "edited prompt")
+        self.assertEqual(gap["draft_schema"], "{}")
+
+    def test_clear_gap_drafts_discards_all_four(self):
+        artifacts.record_gap("gap-1", "x", None, "2026-08-14T00:00:00Z",
+                              draft_name="n", draft_manifest="m", draft_prompt="p",
+                              draft_schema="s")
+        artifacts.clear_gap_drafts("gap-1")
+        gap = artifacts.get_gap("gap-1")
+        self.assertIsNone(gap["draft_name"])
+        self.assertIsNone(gap["draft_manifest"])
+        self.assertIsNone(gap["draft_prompt"])
+        self.assertIsNone(gap["draft_schema"])
+
+    def test_mark_gap_authored_sets_timestamp(self):
+        artifacts.record_gap("gap-1", "x", None, "2026-08-14T00:00:00Z")
+        artifacts.mark_gap_authored("gap-1", "2026-08-14T01:00:00Z")
+        self.assertEqual(artifacts.get_gap("gap-1")["authored_at"], "2026-08-14T01:00:00Z")
+
+    def test_get_gap_missing_returns_none(self):
+        self.assertIsNone(artifacts.get_gap("nope"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -84,6 +84,11 @@ export interface CapabilityProposal {
   arguments: unknown;
 }
 
+export interface CapabilityGap {
+  gapId: string;
+  description: string;
+}
+
 export interface NoteChatResult {
   text: string;
   /** True when retrieval was attempted at least once and EVERY attempt
@@ -105,6 +110,10 @@ export interface NoteChatResult {
    *  itself degraded/failed (the kill condition -- silent no-op, never
    *  surfaced as an error). */
   claimVerification?: AnnotatedAnswer;
+  /** F-1 (CR-SPEC §11, ADR-CR8): set when the model detected a
+   *  capability-shaped request with no matching capability. The caller
+   *  renders a "preview — not a saved capability" marker. */
+  capabilityGap?: CapabilityGap;
 }
 
 /** Sends one already-grounded question over a given session and resolves
@@ -144,6 +153,7 @@ function runGroundedChat(
     let retrievalSucceeded = false;
     let lastRetrievalError: string | undefined;
     let proposal: CapabilityProposal | undefined;
+    let capabilityGap: CapabilityGap | undefined;
 
     const onEvent = (ev: ChatEvent) => {
       switch (ev.type) {
@@ -163,6 +173,9 @@ function runGroundedChat(
           // follows right after, same as any other tool result.
           proposal = { proposalId: ev.proposalId, name: ev.name, arguments: ev.arguments };
           break;
+        case "capability_gap":
+          capabilityGap = { gapId: ev.gapId, description: ev.description };
+          break;
         case "done": {
           /* R1 degrade rule: pre-fetch success masks any tool failure
              (model had evidence already); otherwise fall back to the
@@ -177,7 +190,7 @@ function runGroundedChat(
                     `. This is a stated outage, not a guess; try again once the CKO is reachable.`,
                   degraded: true,
                 }
-              : { text, degraded: false, proposal },
+              : { text, degraded: false, proposal, capabilityGap },
           );
           break;
         }
@@ -369,7 +382,11 @@ export async function askAboutSource(
     onToken,
     results.length > 0,
   );
-  if (!result.degraded) result.claimVerification = await maybeVerifyClaims(result.text, results);
+  // F-1: a capability-request turn is a meta-response, not a grounded answer
+  // -- there is nothing to verify, and claim_verify would flag the honest
+  // "not available yet" message as unsupported (misleading noise).
+  if (!result.degraded && !result.capabilityGap)
+    result.claimVerification = await maybeVerifyClaims(result.text, results);
   return result;
 }
 
@@ -397,7 +414,8 @@ export async function askAboutCorpus(
     onToken,
     results.length > 0,
   );
-  if (!result.degraded) result.claimVerification = await maybeVerifyClaims(result.text, results);
+  if (!result.degraded && !result.capabilityGap)
+    result.claimVerification = await maybeVerifyClaims(result.text, results);
   return result;
 }
 
@@ -457,6 +475,7 @@ export async function askAboutScope(
     onToken,
     results.length > 0,
   );
-  if (!result.degraded) result.claimVerification = await maybeVerifyClaims(result.text, results);
+  if (!result.degraded && !result.capabilityGap)
+    result.claimVerification = await maybeVerifyClaims(result.text, results);
   return result;
 }

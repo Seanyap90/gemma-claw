@@ -34,6 +34,11 @@ const (
 	// distinctly so a client never mistakes a capability proposal for an
 	// ordinary tool result requiring no further action.
 	EventCapabilityProposal
+	// EventCapabilityGap (F-1, CR-SPEC §11, ADR-CR8) fires when a tool's
+	// result carries capability_gap metadata — a structured request for a
+	// capability that does not exist yet. The gateway renders a distinct UI
+	// marker; nothing executes.
+	EventCapabilityGap
 )
 
 // AgentEvent is a single streaming event from the agent.
@@ -248,6 +253,8 @@ func (r *Runtime) Run(ctx context.Context, userMsg string, images []llm.ImageCon
 				eventType := EventToolResult
 				if proposal, _ := result.Metadata["capability_proposal"].(bool); proposal {
 					eventType = EventCapabilityProposal
+				} else if gap, _ := result.Metadata["capability_gap"].(bool); gap {
+					eventType = EventCapabilityGap
 				}
 
 				events <- AgentEvent{

@@ -435,6 +435,20 @@ func (h *WebSocketHandler) handleChatSend(conn *websocket.Conn, req JSONRPCReque
 					"type": "capability_proposal", "proposalId": proposalID,
 					"name": capName, "arguments": capArgs,
 				}
+			case agent.EventCapabilityGap:
+				// F-1 (CR-SPEC §11, ADR-CR8): the model detected a
+				// capability-shaped request with no matching capability.
+				// Nothing executes — the client gets the gap_id and
+				// description so it can render a "not a saved capability"
+				// marker. No server-side stash (unlike proposals, there
+				// is nothing to confirm or execute).
+				gapID, _ := event.Result.Metadata["gap_id"].(string)
+				gapDesc, _ := event.Result.Metadata["description"].(string)
+				result = map[string]any{
+					"type":        "capability_gap",
+					"gapId":       gapID,
+					"description": gapDesc,
+				}
 			case agent.EventDone:
 				result = map[string]any{"type": "done"}
 			case agent.EventError:

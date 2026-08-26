@@ -103,7 +103,14 @@ func (t *CapabilityProposalTool) Execute(ctx context.Context, input json.RawMess
 		// offline step, to read later. Never blocks, never retried, never
 		// escalated into a different error message on failure.
 		t.recordGap(ctx, in.Name, in.Arguments)
-		return ToolResult{Error: fmt.Sprintf("no capability named %q is registered", in.Name)}, nil
+		// F-1: redirect within the turn. If the model reached for
+		// propose_capability with a name that does not exist, the user is
+		// almost always describing a NEW capability -- steer it to
+		// request_capability (Explicit-B) rather than leaving a dead end.
+		return ToolResult{Error: fmt.Sprintf(
+			"no capability named %q is registered. Do not invent capability names. "+
+				"If the user is describing a new capability that does not exist yet, "+
+				"use request_capability instead to record their request.", in.Name)}, nil
 	}
 	if !found.Runnable {
 		return ToolResult{Error: fmt.Sprintf(

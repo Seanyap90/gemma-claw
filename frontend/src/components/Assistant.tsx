@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { useApp } from "../lib/app";
 import { chatAnswer } from "../lib/generation";
 import { GoclawClient } from "../lib/chat/goclawClient";
-import { askAboutSource, type CapabilityProposal, type RecentTurn } from "../lib/chat/noteChat";
+import { askAboutSource, type CapabilityProposal, type CapabilityGap, type RecentTurn } from "../lib/chat/noteChat";
 import { uuid, now } from "../lib/ids";
 import type { AnnotatedAnswer, ChatTurn, Note } from "../lib/types";
-import { Bubble, ChatInput, CapabilityProposalCard, ClaimVerificationCard, type Attachment } from "./chat/ChatWidgets";
+import { Bubble, ChatInput, CapabilityProposalCard, CapabilityGapCard, ClaimVerificationCard, type Attachment } from "./chat/ChatWidgets";
 
 /* Shared chat surface. `hero` = the full-page chat view; `panel` = the editor's
    collapsible side assistant. Streams tokens live and persists both turns. */
@@ -60,6 +60,7 @@ export default function Assistant({
   /* C-4: same transient, turn-id-keyed, session-only posture as `proposals`
      above -- claim_verify's output has nowhere to live in ChatTurn either. */
   const [claimVerifications, setClaimVerifications] = useState<Record<string, AnnotatedAnswer>>({});
+  const [capabilityGaps, setCapabilityGaps] = useState<Record<string, CapabilityGap>>({});
 
   useEffect(() => {
     setOutage(null);
@@ -129,6 +130,10 @@ export default function Assistant({
         if (result.claimVerification) {
           const cv = result.claimVerification;
           setClaimVerifications((p) => ({ ...p, [pendingAssistantId]: cv }));
+        }
+        if (result.capabilityGap) {
+          const gap = result.capabilityGap;
+          setCapabilityGaps((p) => ({ ...p, [pendingAssistantId]: gap }));
         }
       } else {
         // Guaranteed non-null: the guard above returns early for a non-CKO
@@ -236,6 +241,7 @@ export default function Assistant({
                       onDeny={() => void resolveProposal(t.id, proposals[t.id], false)}
                     />
                   )}
+                  {capabilityGaps[t.id] && <CapabilityGapCard gap={capabilityGaps[t.id]} />}
                   {claimVerifications[t.id] && <ClaimVerificationCard result={claimVerifications[t.id]} />}
                 </div>
               ))}

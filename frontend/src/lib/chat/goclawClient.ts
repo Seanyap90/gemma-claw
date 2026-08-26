@@ -45,6 +45,9 @@ export type ChatEvent =
   // ends in `done` right after, same as an ordinary tool_result -- and
   // nothing executes until a separate chatConfirm() call.
   | { type: "capability_proposal"; proposalId: string; name: string; arguments: unknown }
+  // F-1 (CR-SPEC §11, ADR-CR8): a structured request for a capability that
+  // does not exist yet. Nothing executes; the frontend renders a marker.
+  | { type: "capability_gap"; gapId: string; description: string }
   | { type: "done" }
   | { type: "error"; message: string }
   | { type: "aborted" };

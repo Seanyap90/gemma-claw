@@ -4945,6 +4945,51 @@ def list_capability_promotions_route(name):
 # path) -- it only appends a record for a human, or P10's offline step, to
 # read later.
 
+CAPABILITY_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+# Ship 2 (CAPABILITY-GAP-LOOP-SHIPS.md): the stage vocabulary is fixed
+# (STAGE_KINDS/RENDER_OPS above) because a manifest supplies data, never
+# code (I-NC31) -- so an LLM-drafted manifest must not be free to invent
+# `stages[].op` values, or most drafts would silently fail at run time with
+# no operator able to tell why from the JSON alone. Gemma drafts only the
+# two artifacts that are safe for a model to freehand -- the prompt
+# (markdown) and the output schema (JSON Schema) -- and this function fills
+# in the deterministic stage skeleton around them from the same fixed
+# templates the seven shipped capabilities already use (mirrors
+# enrichment_example.json for `source`, coverage_report.json/claim_verify.json
+# for `passage_set`/`answer`).
+def _draft_manifest_for_gap(name, scope, output_type):
+    prompt_ref = f"prompts/{name}.md"
+    schema_ref = f"schemas/{name}.schema.json"
+    if scope == "source":
+        input_type, stages = "cko_source", [
+            {"kind": "retrieve", "op": "digest", "output_as": "digest",
+             "timeout_sec": 30, "failure_policy": {"retry": 1, "on_exhaustion": "fail"}},
+            {"kind": "render", "op": "window", "source": "digest", "output_as": "windowed",
+             "failure_policy": {"retry": 0, "on_exhaustion": "fail"}},
+            {"kind": "llm", "prompt_ref": prompt_ref, "schema_ref": schema_ref,
+             "output_as": "result", "max_tokens": 1500, "temperature": 0.3,
+             "timeout_sec": 60, "failure_policy": {"retry": 1, "on_exhaustion": "degrade"}},
+        ]
+    elif scope in ("passage_set", "answer"):
+        input_type, stages = scope, [
+            {"kind": "render", "op": "format_passages", "source": "input", "output_as": "formatted",
+             "failure_policy": {"retry": 0, "on_exhaustion": "fail"}},
+            {"kind": "llm", "prompt_ref": prompt_ref, "schema_ref": schema_ref,
+             "output_as": "result", "max_tokens": 2000, "temperature": 0.3,
+             "timeout_sec": 90, "failure_policy": {"retry": 0, "on_exhaustion": "degrade"}},
+        ]
+    else:
+        return None
+    return {
+        "name": name, "version": 1, "status": "proposed",
+        "input": {"type": input_type, "scope": scope},
+        "output": {"type": output_type or "unknown", "schema": schema_ref},
+        "worker_context": ["gemma"], "wall_clock_sec": 180,
+        "stages": stages,
+    }
+
+
 @app.post("/capability_gaps")
 def record_capability_gap():
     body = request.get_json(force=True, silent=True) or {}
@@ -4952,17 +4997,166 @@ def record_capability_gap():
     if not name:
         return jsonify(error="missing name"), 400
     arguments = body.get("arguments")
+    description = body.get("description")
+    desired_input_scope = body.get("desired_input_scope")
+    desired_output_type = body.get("desired_output_type")
+    example = body.get("example")
+    one_shot_trace = body.get("one_shot_trace")
+
+    # Ship 2: Gemma may optionally draft a prompt + schema in the same tool
+    # call that records the gap (goclaw's capability_request.go). Both are
+    # required together -- a lone prompt or lone schema can't be turned into
+    # a runnable draft manifest, so it's stored as neither (I-CR11 still
+    # holds: this route never registers, promotes, or executes anything,
+    # drafted or not).
+    draft_name = (body.get("draft_name") or "").strip() or None
+    draft_prompt = body.get("draft_prompt") or None
+    draft_schema = body.get("draft_schema") or None
+    draft_manifest = None
+    if (draft_name and draft_prompt and draft_schema
+            and CAPABILITY_NAME_RE.match(draft_name)
+            and desired_input_scope in ALLOWED_SCOPES):
+        template = _draft_manifest_for_gap(draft_name, desired_input_scope, desired_output_type)
+        if template is not None:
+            draft_manifest = json.dumps(template, indent=2)
 
     gap_id = uuid.uuid4().hex
     now = _now_iso()
-    artifacts.record_gap(gap_id, name, arguments, now)
-    return jsonify(id=gap_id, requested_name=name, created_at=now), 201
+    artifacts.record_gap(gap_id, name, arguments, now,
+                         description=description,
+                         desired_input_scope=desired_input_scope,
+                         desired_output_type=desired_output_type,
+                         example=example,
+                         one_shot_trace=one_shot_trace,
+                         draft_name=draft_name if draft_manifest else None,
+                         draft_manifest=draft_manifest,
+                         draft_prompt=draft_prompt if draft_manifest else None,
+                         draft_schema=draft_schema if draft_manifest else None)
+    return jsonify(id=gap_id, requested_name=name, created_at=now,
+                   drafted=draft_manifest is not None), 201
+
+
+@app.patch("/capability_gaps/<gap_id>")
+def update_capability_gap(gap_id):
+    """Ship 2: also the operator's inline-edit + discard surface for a
+    gap's drafts (CAPABILITY-GAP-LOOP-SHIPS.md Ship 2 item 3). `discard:
+    true` clears all three draft fields but keeps the gap row -- the demand
+    signal survives a rejected draft."""
+    body = request.get_json(force=True, silent=True) or {}
+    if body.get("discard") is True:
+        artifacts.clear_gap_drafts(gap_id)
+        return jsonify(id=gap_id, discarded=True), 200
+
+    trace = body.get("one_shot_trace")
+    draft_name = body.get("draft_name")
+    draft_manifest = body.get("draft_manifest")
+    draft_prompt = body.get("draft_prompt")
+    draft_schema = body.get("draft_schema")
+    if trace is None and draft_name is None and draft_manifest is None \
+            and draft_prompt is None and draft_schema is None:
+        return jsonify(error="nothing to update"), 400
+    if trace is not None:
+        artifacts.update_gap_trace(gap_id, trace)
+    if draft_name is not None or draft_manifest is not None \
+            or draft_prompt is not None or draft_schema is not None:
+        artifacts.update_gap_drafts(gap_id, draft_name=draft_name,
+                                    draft_manifest=draft_manifest,
+                                    draft_prompt=draft_prompt,
+                                    draft_schema=draft_schema)
+    return jsonify(id=gap_id, updated=True), 200
 
 
 @app.get("/capability_gaps")
 def list_capability_gaps_route():
     limit = min(int(request.args.get("limit", 50)), 200)
     return jsonify(gaps=artifacts.list_gaps(limit=limit))
+
+
+@app.post("/capability_gaps/<gap_id>/author")
+def author_capability_gap(gap_id):
+    """Ship 2's `[Author]` action (CAPABILITY-GAP-LOOP-SHIPS.md) -- the
+    human authoring action ADR-10/I-CR13 require. Writes the gap's (possibly
+    operator-edited) drafts to the registry as `proposed`; it never sets
+    `active` itself (that is still only ever /promote, ADR-19), and it never
+    executes anything. Idempotent guard: a manifest name already present in
+    the registry is rejected, not overwritten -- silently replacing an
+    existing capability's files would be a different, much larger action
+    than "author this draft" and needs its own explicit step if ever wanted."""
+    gap = artifacts.get_gap(gap_id)
+    if gap is None:
+        return jsonify(error="gap not found"), 404
+
+    manifest_text = gap.get("draft_manifest")
+    prompt_text = gap.get("draft_prompt")
+    schema_text = gap.get("draft_schema")
+    if not manifest_text or not prompt_text or not schema_text:
+        return jsonify(error="incomplete_draft",
+                       reason="draft_manifest, draft_prompt, and draft_schema are all required"), 400
+
+    try:
+        doc = json.loads(manifest_text)
+    except ValueError as e:
+        return jsonify(error="invalid_manifest_json", detail=str(e)), 400
+    try:
+        schema_doc = json.loads(schema_text)
+    except ValueError as e:
+        return jsonify(error="invalid_schema_json", detail=str(e)), 400
+
+    name = doc.get("name")
+    if not isinstance(name, str) or not CAPABILITY_NAME_RE.match(name):
+        return jsonify(error="invalid_name", detail=str(name)), 400
+    if doc.get("status", "proposed") != "proposed":
+        return jsonify(error="cannot_author_as_active",
+                       reason="authored manifests always land as proposed; use /promote"), 400
+    doc["status"] = "proposed"
+
+    try:
+        validate_manifest(doc)
+    except ManifestError as e:
+        return jsonify(error=e.reason, detail=e.detail), 400
+
+    if name in list_manifests():
+        return jsonify(error="name_taken", detail=name), 409
+
+    llm_stage = next((s for s in doc["stages"] if s.get("kind") == "llm"), None)
+    if llm_stage is None:
+        return jsonify(error="missing_llm_stage"), 400
+
+    try:
+        manifest_path = _resolve_registry_ref(os.path.join("manifests", f"{name}.json"))
+        prompt_path = _resolve_registry_ref(llm_stage["prompt_ref"])
+        schema_path = _resolve_registry_ref(doc["output"]["schema"])
+    except ManifestError as e:
+        return jsonify(error=e.reason, detail=e.detail), 400
+
+    # Reject, never overwrite: `name in list_manifests()` above only guards
+    # the manifest file, but prompt_ref/output.schema come from the
+    # operator-editable manifest JSON and could (accidentally, or via an
+    # unedited draft) point at another capability's existing prompt/schema
+    # files. _resolve_registry_ref keeps them inside the registry root but
+    # does not stop them clobbering a sibling capability -- so a target that
+    # already exists on disk is refused here, matching the manifest-name
+    # posture. Authoring is create-only; replacing a shipped capability's
+    # files is a different, larger action that needs its own explicit step.
+    for path in (prompt_path, schema_path):
+        if os.path.exists(path):
+            return jsonify(error="ref_target_exists",
+                           detail=os.path.relpath(path, os.path.realpath(CAPABILITY_REGISTRY_ROOT))), 409
+
+    for path in (manifest_path, prompt_path, schema_path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2)
+        fh.write("\n")
+    with open(prompt_path, "w", encoding="utf-8") as fh:
+        fh.write(prompt_text)
+    with open(schema_path, "w", encoding="utf-8") as fh:
+        json.dump(schema_doc, fh, indent=2)
+        fh.write("\n")
+
+    now = _now_iso()
+    artifacts.mark_gap_authored(gap_id, now)
+    return jsonify(id=gap_id, name=name, status="proposed", authored_at=now), 201
 
 
 if __name__ == "__main__":

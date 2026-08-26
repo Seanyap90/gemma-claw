@@ -207,6 +207,16 @@ CREATE TABLE IF NOT EXISTS capability_gaps (
   id TEXT PRIMARY KEY,
   requested_name TEXT NOT NULL,
   arguments_json TEXT,
+  description TEXT,
+  desired_input_scope TEXT,
+  desired_output_type TEXT,
+  example TEXT,
+  one_shot_trace TEXT,
+  draft_name TEXT,
+  draft_manifest TEXT,
+  draft_prompt TEXT,
+  draft_schema TEXT,
+  authored_at INTEGER,
   created_at INTEGER NOT NULL
 );
 
@@ -293,6 +303,16 @@ def write_transaction():
 ADDED_COLUMNS = (
     ("notes", "source_stamp_parts", "TEXT"),
     ("cards", "retired_at", "INTEGER"),
+    ("capability_gaps", "description", "TEXT"),
+    ("capability_gaps", "desired_input_scope", "TEXT"),
+    ("capability_gaps", "desired_output_type", "TEXT"),
+    ("capability_gaps", "example", "TEXT"),
+    ("capability_gaps", "one_shot_trace", "TEXT"),
+    ("capability_gaps", "draft_name", "TEXT"),
+    ("capability_gaps", "draft_manifest", "TEXT"),
+    ("capability_gaps", "draft_prompt", "TEXT"),
+    ("capability_gaps", "draft_schema", "TEXT"),
+    ("capability_gaps", "authored_at", "INTEGER"),
 )
 
 
@@ -1296,25 +1316,118 @@ def list_promotions(manifest_name=None, limit=50):
 # posture.
 
 def _row_to_gap(r):
-    return {
+    d = {
         "id": r["id"],
         "requested_name": r["requested_name"],
         "arguments": json.loads(r["arguments_json"]) if r["arguments_json"] else None,
         "created_at": r["created_at"],
     }
+    for col in ("description", "desired_input_scope", "desired_output_type",
+                "example", "one_shot_trace", "draft_name", "draft_manifest",
+                "draft_prompt", "draft_schema", "authored_at"):
+        val = r[col] if col in r.keys() else None
+        d[col] = val
+    return d
 
 
-def record_gap(gap_id, requested_name, arguments, now):
+def record_gap(gap_id, requested_name, arguments, now,
+               description=None, desired_input_scope=None,
+               desired_output_type=None, example=None,
+               one_shot_trace=None, draft_name=None, draft_manifest=None,
+               draft_prompt=None, draft_schema=None):
     conn = connect()
     try:
         with conn:
             conn.execute(
                 """INSERT INTO capability_gaps
-                   (id, requested_name, arguments_json, created_at)
-                   VALUES (?,?,?,?)""",
+                   (id, requested_name, arguments_json, description,
+                    desired_input_scope, desired_output_type, example,
+                    one_shot_trace, draft_name, draft_manifest, draft_prompt,
+                    draft_schema, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (gap_id, requested_name,
-                 json.dumps(arguments) if arguments is not None else None, now),
+                 json.dumps(arguments) if arguments is not None else None,
+                 description, desired_input_scope, desired_output_type,
+                 example, one_shot_trace, draft_name, draft_manifest,
+                 draft_prompt, draft_schema, now),
             )
+    finally:
+        conn.close()
+
+
+def update_gap_trace(gap_id, one_shot_trace):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE capability_gaps SET one_shot_trace=? WHERE id=?",
+                (one_shot_trace, gap_id),
+            )
+    finally:
+        conn.close()
+
+
+def update_gap_drafts(gap_id, draft_name=None, draft_manifest=None,
+                      draft_prompt=None, draft_schema=None):
+    """Ship 2: operator inline-edits a drafted manifest/prompt/schema before
+    authoring, or the drafts are (re)computed server-side. Each field is set
+    independently -- None means "leave unchanged", matching update_gap_trace's
+    own single-field convention, since the caller may only be touching one
+    of the three files."""
+    sets, values = [], []
+    for col, val in (("draft_name", draft_name),
+                      ("draft_manifest", draft_manifest),
+                      ("draft_prompt", draft_prompt),
+                      ("draft_schema", draft_schema)):
+        if val is not None:
+            sets.append(f"{col}=?")
+            values.append(val)
+    if not sets:
+        return
+    values.append(gap_id)
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(f"UPDATE capability_gaps SET {', '.join(sets)} WHERE id=?", values)
+    finally:
+        conn.close()
+
+
+def clear_gap_drafts(gap_id):
+    """Discard: drops the drafted content but keeps the gap row itself (the
+    demand signal is still real even if this draft was rejected)."""
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                """UPDATE capability_gaps
+                   SET draft_name=NULL, draft_manifest=NULL, draft_prompt=NULL,
+                       draft_schema=NULL
+                   WHERE id=?""",
+                (gap_id,),
+            )
+    finally:
+        conn.close()
+
+
+def mark_gap_authored(gap_id, now):
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE capability_gaps SET authored_at=? WHERE id=?",
+                (now, gap_id),
+            )
+    finally:
+        conn.close()
+
+
+def get_gap(gap_id):
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM capability_gaps WHERE id=?", (gap_id,)).fetchone()
+        return _row_to_gap(row) if row is not None else None
     finally:
         conn.close()
 

@@ -21,6 +21,7 @@ import { useIsDesktop } from "../lib/useMediaQuery";
 import BlockEditor from "../components/BlockEditor";
 import Assistant from "../components/Assistant";
 import FlashcardsView from "../components/FlashcardsView";
+import NoteCapabilities from "../components/NoteCapabilities";
 import {
   downloadMarkdownWithProvenance,
   downloadText,
@@ -304,6 +305,11 @@ function EditorView({
         {saveStatus?.kind === "conflict" && (
           <div className="mx-3 mb-3 rounded-xl border border-danger-ink/30 bg-danger-soft px-4 py-2.5 text-sm font-semibold text-danger-ink lg:mx-6 lg:mb-4">
             {saveStatus.detail}
+          </div>
+        )}
+        {note.sourceId && (
+          <div className="mx-3 mb-3 lg:mx-6">
+            <NoteCapabilities note={note} />
           </div>
         )}
         <div className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto rounded-card border border-edge bg-card p-4 shadow-soft lg:mx-6 lg:mb-6 lg:p-8">

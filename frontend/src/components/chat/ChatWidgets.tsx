@@ -4,10 +4,10 @@
    component knows about goclaw, Repo, or persistence. */
 
 import { useRef, useState } from "react";
-import { ArrowUp, ChevronDown, ChevronRight, Paperclip, ShieldCheck, ShieldAlert, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronRight, Lightbulb, Paperclip, ShieldCheck, ShieldAlert, X } from "lucide-react";
 import { renderMarkdown } from "../../lib/markdown";
 import { ingest } from "../../lib/ingest";
-import type { CapabilityProposal } from "../../lib/chat/noteChat";
+import type { CapabilityProposal, CapabilityGap } from "../../lib/chat/noteChat";
 import type { AnnotatedAnswer } from "../../lib/types";
 
 export interface Attachment {
@@ -148,6 +148,28 @@ export function ClaimVerificationCard({ result }: { result: AnnotatedAnswer }) {
           )}
         </ul>
       )}
+    </div>
+  );
+}
+
+/* F-1/F-3 (CR-SPEC §11, ADR-CR8, I-CR12): rendered when the model detected
+ *  a capability-shaped request that has no matching registered capability.
+ *  Marks the accompanying answer as a preview, not a saved capability. */
+export function CapabilityGapCard({ gap }: { gap: CapabilityGap }) {
+  return (
+    <div className="max-w-[85%] rounded-xl border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs">
+      <div className="flex items-center gap-1.5 font-semibold text-sky-700">
+        <Lightbulb className="size-3.5 shrink-0" />
+        Preview — not a saved capability
+      </div>
+      {gap.description && (
+        <p className="mt-1 break-words text-ink-dim">
+          Requested: {gap.description}
+        </p>
+      )}
+      <p className="mt-1 text-ink-dim">
+        This request has been captured. It may become a repeatable capability through the development process.
+      </p>
     </div>
   );
 }
