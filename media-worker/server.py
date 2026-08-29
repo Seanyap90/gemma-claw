@@ -1890,32 +1890,29 @@ def _prov_for(source_id, texts, chunks):
     return {"source_id": source_id, "verbatim": False}
 
 
-def _fn_provenance_for_cards(context, source_id):
-    """P5-5's deterministic stage, replacing frontend/src/lib/cko/
-    provenance.ts's provenanceForCards() -- same batch entry point (back
-    checked before front, P2-4's own ordering rationale: an answer is more
-    often a directly quotable phrase than the question), reading the digest
-    stage's raw chunks and the cards stage's generated cards from the run
-    context instead of a live ckoDigest() fetch, since the executor already
-    resolved both earlier in this same run."""
-    digest = context.get("digest") or {}
-    chunks = digest.get("chunks") or []
-    cards_out = context.get("cards") or {}
-    cards = cards_out.get("cards") or []
-    annotated = []
-    for c in cards:
-        prov = _prov_for(source_id, [c.get("back", ""), c.get("front", "")], chunks)
-        annotated.append({**c, **prov})
-    return {"cards": annotated}
+# Populated at import time by substrate + vertical modules via
+# `register_deterministic_fn` below. I-NC31 forbids a manifest supplying
+# code, so `fn` can only ever name a function that this dict already holds,
+# never one a manifest defines — the registration surface is code, not data.
+# ADR-28's boundary: substrate ships an empty dict + the registration API;
+# each vertical registers its own entries in its bootstrap module (see
+# capabilities/learning/deterministic.py for `provenance_for_cards`).
+DETERMINISTIC_FNS = {}
 
 
-# Populated by real capabilities as they're added. A fixed, reviewed
-# registry -- I-NC31 forbids a manifest supplying code, so `fn` can only
-# ever name a function that already exists here, never one a manifest
-# defines.
-DETERMINISTIC_FNS = {
-    "provenance_for_cards": _fn_provenance_for_cards,
-}
+def register_deterministic_fn(name, fn):
+    """Register a deterministic-stage function. Idempotent under identical
+    (name, fn); a second registration with a different fn under the same
+    name is rejected loudly rather than silently overwritten — a manifest
+    referencing `fn` must resolve to exactly one implementation. ADR-27's
+    Track A invariant.
+    """
+    existing = DETERMINISTIC_FNS.get(name)
+    if existing is not None and existing is not fn:
+        raise RuntimeError(
+            f"deterministic fn {name!r} already registered with a different implementation"
+        )
+    DETERMINISTIC_FNS[name] = fn
 
 
 def _format_passages_block(passages):
@@ -4646,33 +4643,10 @@ def artifacts_delete_folder(folder_id):
     return jsonify(status="ok", **result)
 
 
-@app.get("/artifacts/notes/<note_id>/cards")
-def artifacts_cards_for_note(note_id):
-    return jsonify(cards=artifacts.cards_for_note(note_id))
-
-
-@app.get("/artifacts/cards/<card_id>")
-def artifacts_get_card(card_id):
-    card = artifacts.get_card(card_id)
-    if card is None:
-        return jsonify(error="card not found"), 404
-    return jsonify(card)
-
-
-@app.put("/artifacts/cards/<card_id>")
-def artifacts_put_card(card_id):
-    payload = request.get_json(silent=True)
-    if payload is None:
-        return jsonify(error="expected a JSON card body"), 400
-    if payload.get("id") != card_id:
-        return jsonify(error="body id must match the URL"), 400
-    return jsonify(artifacts.put_card(payload))
-
-
-@app.delete("/artifacts/cards/<card_id>")
-def artifacts_delete_card(card_id):
-    artifacts.delete_card(card_id)
-    return jsonify(status="ok")
+# Card CRUD routes moved to capabilities/learning/routes.py under
+# FLASHCARDS-BACKEND-SEPARATION.md Phase 3-A. The blueprint is registered
+# at the bottom of this file (see the `capabilities.learning` import), so
+# the URL surface is unchanged and no client migration is needed.
 
 
 @app.get("/artifacts/notes/<note_id>/chat")
@@ -5157,6 +5131,14 @@ def author_capability_gap(gap_id):
     now = _now_iso()
     artifacts.mark_gap_authored(gap_id, now)
     return jsonify(id=gap_id, name=name, status="proposed", authored_at=now), 201
+
+
+# Learning vertical bootstrap (FLASHCARDS-BACKEND-SEPARATION.md Phase 3-A,
+# ADR-28). The single import site substrate has that names the vertical;
+# nothing else in server.py imports capabilities.learning.* by name.
+# Deleting the package produces an ImportError here and nowhere deeper.
+import capabilities.learning as _learning  # noqa: E402
+app.register_blueprint(_learning.routes.bp)
 
 
 if __name__ == "__main__":
