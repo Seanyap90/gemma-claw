@@ -1398,6 +1398,218 @@ test, I-DE2) — see the follow-through above, done 2026-08-17.
 exactly F-39, the defect ADR-16's own preconditions (I-NC37/38/39) already
 required closing before any second source type was written.
 
+### ADR-27 — Capability authoring is two-track: data manifests are automated, code-bearing capabilities are human-reviewed **[NEW, 2026-08-29]**
+
+**Status:** Accepted. Records a boundary; authorizes no build. Ratifying this
+ADR does not implement Track B tooling — see "Decision" for the explicit defer.
+Companion plans: `OPERATOR-CHAT-SPEC.md` §5, `FLASHCARDS-BACKEND-SEPARATION.md`.
+
+**Context.** The capability platform's security rests on one invariant
+(§ manifest-as-data, verified adversarially under P9-2): a manifest can never
+introduce code the executor runs — `prompt_ref`/`schema_ref` are confined to
+the registry root, and `deterministic.fn` resolves only against the
+hand-written `DETERMINISTIC_FNS` dict (`media-worker/server.py:1916`). The
+automated authoring path (gap → `POST /capability_gaps/<id>/author`, ADR-10/
+ADR-19) has **no human in the loop by design**, so that sandbox is the *entire*
+safety story for it. A live proposal (`OPERATOR-CHAT-SPEC.md`) asked whether
+the gap loop could author capabilities that ship new TypeScript — a custom
+renderer, a study widget, a new output type. Some specific-use-case
+capabilities genuinely need such code, so a flat "no code" both under- and
+over-answers: it forbids useful capabilities while leaving unstated *which*
+path may write code and when it is reviewed.
+
+**Decision.** Capability authoring is two tracks, distinguished by whether the
+capability needs code the executor or bundle does not already contain:
+
+- **Track A — data-manifest capabilities (automated, no human in the loop).**
+  gap → draft → author → promote, model/agent-drivable end to end. Composes
+  only *existing* primitives (`retrieve`/`render`/`llm`/whitelisted
+  `deterministic`) and reuses an *existing* output renderer. `author` still
+  lands `proposed`; `promote` to `active` remains the human sign-off ADR-19
+  requires. This is the path shipped today and is unchanged by this ADR.
+- **Track B — code-bearing capabilities (human-in-the-loop).** When a
+  capability needs a new `DETERMINISTIC_FNS` entry, a new stage kind, or a new
+  frontend renderer/UX module, the automated path must **not** author it. The
+  gap analyzer emits a typed *implementation request*; a coding agent (ADR-10's
+  development-layer activity) or an engineer implements it as a normal reviewed
+  diff, and only then does a Track-A data manifest compose the new primitive.
+  The executor invariant is preserved: it still only ever runs data +
+  whitelisted fns; the autonomous loop never ships executable code into the
+  running system or the browser bundle.
+
+**Track B tooling is deferred, not authorized here** (Backlog Rule 1). Building
+the implementation-request format before a real Track-B case exists would
+design a schema against zero examples. The trigger to build it is concrete: the
+first capability the automated path cannot express — a new output type with no
+renderer, a `deterministic.fn` not in `DETERMINISTIC_FNS`, or a new stage kind.
+Until then, that case's clean off-ramp (a "needs an engineer, here is what is
+missing" result in place of a raw manifest-validation error) is the only Track-B
+work worth doing, and it too waits for the first real occurrence to spec it.
+
+**Alternatives rejected.** *Let the gap loop author code-bearing capabilities* —
+rejected: this makes the registry-root + `DETERMINISTIC_FNS` sandbox no longer
+the whole safety story, putting a code-generating agent on the path to
+production with nobody in the loop; it is the boundary between "capability
+platform" and "autonomous code deploy." *Forbid code-bearing capabilities
+entirely* — rejected: bespoke-UX capabilities are legitimately useful, and
+ADR-10 already sanctions coding agents as a reviewed development-layer activity;
+the constraint is *who writes the code and when it is reviewed*, not whether
+such capabilities may exist. *Specify the Track-B request format now* —
+rejected as premature: deferred to the first real case per Backlog Rule 1.
+
+---
+
+### ADR-28 — Flashcards is a colocated vertical: the `cards` table stays in `artifacts.db`, and the substrate→vertical dependency is one-way and CI-enforced **[NEW, 2026-08-29]**
+
+**Status:** Accepted. Records the boundary; authorizes only the CI guards, the
+`src/lib/learning/` frontend seam, and the `media-worker/capabilities/learning/`
+Flask module carved from `server.py`/`artifacts.py`. Companion plan:
+`FLASHCARDS-BACKEND-SEPARATION.md`.
+
+**Context.** Decoupling invariant #1 (`DECOUPLING-IMPLEMENTATION.md`,
+`substrate knows nothing about capabilities`) already holds for the read path:
+`index_source`, `/ingest`, `/retrieve`, `/digest`, and the capability executor
+contain zero `card`/`flashcard`/`fsrs` references, and
+`generate_flashcards.json` rides the same manifest rails as every other
+capability. What remains is **physical colocation**: the `cards` table
+(`media-worker/artifacts.py`) and its CRUD routes
+(`/artifacts/notes/<id>/cards`, `/artifacts/cards/<id>` in
+`media-worker/server.py`), the `COLLECTIONS.flashcards` member and card helpers
+in the generic Store (`frontend/src/lib/db/index.ts`), the `Flashcard` type and
+`"flashcards"` view union in `frontend/src/lib/types.ts`, `mergeCards` inside
+the generic regeneration pipeline, the `cards: Flashcard[]` field in the
+snapshot shape, and the `FlashcardSetOutput` renderer branch inside the generic
+`NoteCapabilities` component all name the vertical from inside modules the
+substrate must otherwise not know about.
+
+**Decision.** Colocation is acceptable; hidden logic coupling and unlabelled
+built-ins are not. The `cards` table stays in `artifacts.db` and its routes
+stay in the same media-worker process — full extraction to a second store or
+service is deferred until a second vertical exists (Backlog Rule 1). But the
+seam is drawn and machine-enforced now:
+
+- **CI-guarded one-way dependency.** A media-worker grep-test fails the build
+  if substrate modules (`locator.py`, retrieval, `/ingest|/retrieve|/digest`,
+  the capability executor) contain any `card`/`flashcard`/`fsrs` reference. A
+  frontend ESLint boundary rule fails the build if anything outside
+  `src/lib/learning/**` imports from it, or if `learning/**` reaches back into
+  substrate internals it should not touch.
+- **Vertical lives behind a marked boundary.** Frontend: `src/lib/learning/`
+  owns `fsrs.ts`, the `Flashcard` type, `FlashcardsView`, the
+  `FlashcardSetOutput` renderer, `mergeCards`, and the card helpers. Backend:
+  `media-worker/capabilities/learning/` owns the card routes and the `cards`
+  schema fragment, imported by the app but never imported *by* substrate code.
+- **Extension over enumeration.** Every place the substrate currently *names*
+  the vertical becomes a registry the vertical writes into at startup: Store
+  collections, output renderers, snapshot contributors, note-view rail. A
+  registry with one registrant is only accepted if it is *cheaper at the call
+  site* than the branch it replaces; otherwise it is decoration, not
+  abstraction, and the hardcoded branch is retained.
+
+**Non-goals.** Not an extraction; not a plugin framework; not a second
+deployable; no FSRS behaviour change; no change to the regeneration
+do-not-modify rules for card state (`due`/`stability`/`reps`/`lapses`/`state`).
+
+**Alternatives rejected.** *Extract `cards` to its own store now* — rejected as
+premature abstraction: an interface validated by exactly one caller is a
+guessed contract, and the shared `artifacts.db` is not a contention point.
+*Leave colocation implicit and rely on review* — rejected: invariant #1 is
+already true for the read path but was drifting on the write path, and review
+does not catch the next such drift; the guards make the invariant a build-time
+error, not a review comment.
+
+---
+
+### ADR-29 — Operator chat is a distinct goclaw agent with a fenced lifecycle tool profile **[NEW, 2026-08-29]**
+
+**Status:** Accepted. Authorizes the `operator` agent entry in
+`goclaw/goclaw.json5` and the thin tool wrappers over the existing
+media-worker capability endpoints. Companion plan: `OPERATOR-CHAT-SPEC.md`.
+
+**Context.** Library chat and capability management are different tasks with
+different toolsets and different mental models. Library chat is grounded QA
+over the corpus (R1: deterministic pre-retrieve → synthesize), and its tool
+surface is retrieval. Capability management drives the lifecycle
+(gap → draft → author → promote), and its tool surface is the registry, not
+retrieval. Mixing both in one agent leaves the library agent one prompt away
+from firing lifecycle tools it should never touch (ADR-19), and forces the
+learner to see registry affordances irrelevant to their task
+(`capabilties-UI-feedback.md`). goclaw already speaks multi-agent by design:
+`GoclawClient` addresses sessions by `agentId`
+(`frontend/src/lib/chat/goclawClient.ts`), so a second agent is a config +
+allow-list entry, not new transport.
+
+**Decision.** A new goclaw agent with `id: "operator"` is added to
+`goclaw/goclaw.json5`, with a system prompt scoped to the capability lifecycle
+and a tools allow-list containing only the lifecycle surface: `list_gaps`,
+`propose_capability` (already exposed), `request_capability` (already exposed),
+`draft_capability`, `author_capability`, `list_capabilities`, `list_runs`,
+`promote_capability`. Each new tool is a thin wrapper over an existing
+media-worker endpoint (`GET /capability_gaps`,
+`PATCH /capability_gaps/<id>`, `POST /capability_gaps/<id>/author`,
+`GET /capabilities`, `GET /capabilities/<name>/runs`,
+`POST /capabilities/<name>/promote`) — no new endpoints are introduced, and the
+server-side guardrails they inherit are load-bearing:
+
+- `author_capability` writes files only as `proposed`, validates the manifest,
+  is create-only (rejects name/ref collisions), and never executes
+  (`media-worker/server.py`).
+- `promote_capability` is the *only* path to `active`, requires a succeeded run
+  as evidence, is append-only (ADR-19), and in operator chat it stays a
+  **human confirm** — the model never fires it autonomously (ADR-11).
+- Manifests remain data, never code: `prompt_ref`/`schema_ref` confined to the
+  registry root, `deterministic.fn` resolvable only against `DETERMINISTIC_FNS`
+  (ADR-27's Track A invariant).
+
+The library agent's allow-list is unchanged, and the operator tools are
+unreachable from `agentId: "default"`; the fence is symmetric.
+
+**Alternatives rejected.** *Extend the library agent's allow-list with
+lifecycle tools* — rejected: puts the retrieve-and-answer agent one prompt away
+from mutating the registry, and dilutes its system prompt against its own
+grounding contract. *Build a separate transport for operator actions* —
+rejected: `GoclawClient`'s `agentId`-scoped sessions are exactly the multiplex
+this needs; a second transport would duplicate session store, streaming, and
+the confirmation gate for no gain.
+
+---
+
+### ADR-30 — The operator surface is an IA regrouping, not a role or an auth boundary **[NEW, 2026-08-29]**
+
+**Status:** Accepted. Authorizes the `/operator/` route group and the nav
+regrouping that moves the capability registry out of the learner path.
+Companion plan: `OPERATOR-CHAT-SPEC.md` §1, §4.
+
+**Context.** The same human operates and learns; there is no second persona,
+and the app is single-tenant. The confusion `capabilties-UI-feedback.md`
+records is not that the wrong person sees the registry — it is that the
+registry, gaps, promotion affordances, and raw JSON sit on the learner's path
+(Dashboard / Notes / Flashcards / Chat) while none of them help the learner
+learn.
+
+**Decision.** The frontend introduces an operator *section* — a route group
+under `/operator/` — that houses the existing `Capabilities.tsx` registry page
+and the new operator chat (ADR-29). The learner nav no longer surfaces the
+registry directly; a single "Operator" entry (or equivalent) is the sole
+learner-visible affordance for reaching the section. This is **information
+architecture only**:
+
+- No authentication, no login, no role-gating, no permissions checks. The
+  operator section is a URL prefix, not a security boundary.
+- Learner-facing capability *invocation* is unchanged — capability outcomes
+  still render inline on a note via `NoteCapabilities.tsx`. The registry never
+  appears in the learner path.
+- Nothing prevents a bookmark or a deep link to an operator route; the section
+  is discoverability, not enforcement. If a real second persona ever emerges,
+  auth is layered on top without moving code.
+
+**Alternatives rejected.** *Introduce role-based access on the operator
+section* — rejected: single-tenant, single-persona; adds an auth surface with
+no threat model to answer to, and defers the actual fix (IA) behind a login
+flow. *Keep everything in one nav and hide by convention* — rejected: the
+feedback note is that the convention is already invisible; the fix is a named
+place to put operator concerns, not a subtler hiding of them.
+
 ---
 
 ## 5.2 Rollback contract **[NEW v3.0 — I-NC47]**
