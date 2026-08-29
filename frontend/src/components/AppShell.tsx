@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Sparkles,
   Settings as SettingsIcon,
+  Wrench,
   X,
 } from "lucide-react";
 import { toggleTheme } from "../lib/theme";
@@ -24,12 +25,33 @@ import { capabilityLabel } from "../lib/cko/capabilityLabels";
 import { findGapClosures, type GapClosure } from "../lib/cko/gapClosure";
 import { isDismissed as isGapClosureDismissed, dismiss as dismissGapClosure } from "../lib/db/gapClosureDismissals";
 
-const navItems = [
-  { to: "/", label: "Dashboard", icon: Home },
-  { to: "/chat", label: "Library Chat", icon: Library },
-  { to: "/stale", label: "Stale Notes", icon: RefreshCw },
-  { to: "/capabilities", label: "Capabilities", icon: Layers },
-  { to: "/settings", label: "Settings", icon: SettingsIcon },
+/* Nav regrouped under ADR-30 (OPERATOR-CHAT-SPEC.md Phase 2): the learner
+   items come first; the operator group (Operator Chat + Capabilities) is
+   labelled separately so the registry is off the learner's path without
+   introducing an auth boundary. Settings sits by itself as the account/
+   preferences area. */
+interface NavItem { to: string; label: string; icon: typeof Home }
+interface NavGroup { label?: string; items: NavItem[] }
+const navGroups: NavGroup[] = [
+  {
+    items: [
+      { to: "/", label: "Dashboard", icon: Home },
+      { to: "/chat", label: "Library Chat", icon: Library },
+      { to: "/stale", label: "Stale Notes", icon: RefreshCw },
+    ],
+  },
+  {
+    label: "Operator",
+    items: [
+      { to: "/operator/chat", label: "Operator Chat", icon: Wrench },
+      { to: "/operator/capabilities", label: "Capabilities", icon: Layers },
+    ],
+  },
+  {
+    items: [
+      { to: "/settings", label: "Settings", icon: SettingsIcon },
+    ],
+  },
 ];
 
 /* Desktop (>= lg): the UI-SPEC sidebar — 256px, collapsible to 64px, always
@@ -177,34 +199,46 @@ export default function AppShell() {
         </div>
 
         <nav className="flex flex-col gap-1 px-3">
-          {navItems.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === "/"}
-              className={({ isActive }) =>
-                `relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${
-                  isActive
-                    ? "bg-card-hover text-ink"
-                    : "text-ink-dim hover:bg-card-hover hover:text-ink"
-                }`
-              }
-            >
-              <Icon className="size-4.5 shrink-0" />
-              {!railCollapsed && (
-                <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                  <span className="truncate">{label}</span>
-                  {to === "/stale" && staleCount > 0 && (
-                    <span className="shrink-0 rounded-full bg-danger-soft px-2 py-0.5 text-xs font-bold text-danger-ink">
-                      {staleCount}
+          {navGroups.map((group, groupIdx) => (
+            <div key={groupIdx} className={groupIdx > 0 ? "mt-3" : ""}>
+              {group.label && !railCollapsed && (
+                <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-ink-faint">
+                  {group.label}
+                </p>
+              )}
+              {group.label && railCollapsed && groupIdx > 0 && (
+                <div className="mx-2 mb-1 border-t border-edge" aria-hidden="true" />
+              )}
+              {group.items.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === "/"}
+                  className={({ isActive }) =>
+                    `relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${
+                      isActive
+                        ? "bg-card-hover text-ink"
+                        : "text-ink-dim hover:bg-card-hover hover:text-ink"
+                    }`
+                  }
+                >
+                  <Icon className="size-4.5 shrink-0" />
+                  {!railCollapsed && (
+                    <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                      <span className="truncate">{label}</span>
+                      {to === "/stale" && staleCount > 0 && (
+                        <span className="shrink-0 rounded-full bg-danger-soft px-2 py-0.5 text-xs font-bold text-danger-ink">
+                          {staleCount}
+                        </span>
+                      )}
                     </span>
                   )}
-                </span>
-              )}
-              {railCollapsed && to === "/stale" && staleCount > 0 && (
-                <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-danger-ink" />
-              )}
-            </NavLink>
+                  {railCollapsed && to === "/stale" && staleCount > 0 && (
+                    <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-danger-ink" />
+                  )}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
 

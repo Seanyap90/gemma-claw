@@ -7,6 +7,7 @@ import StaleQueue from "./pages/StaleQueue";
 import LibraryChat from "./pages/LibraryChat";
 import NoteView from "./pages/NoteView";
 import Capabilities from "./pages/Capabilities";
+import OperatorChat from "./pages/OperatorChat";
 import { useApp } from "./lib/app";
 
 /* No onboarding gate: prefs default to local mode (llama-server, ADR-12)
@@ -32,7 +33,13 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/chat" element={<LibraryChat />} />
         <Route path="/stale" element={<StaleQueue />} />
-        <Route path="/capabilities" element={<Capabilities />} />
+        {/* Operator section (ADR-30 / OPERATOR-CHAT-SPEC.md Phase 2):
+            URL prefix that groups the registry + operator chat off the
+            learner path. IA only — no auth boundary. The legacy
+            /capabilities URL redirects into the section. */}
+        <Route path="/operator/chat" element={<OperatorChat />} />
+        <Route path="/operator/capabilities" element={<Capabilities />} />
+        <Route path="/capabilities" element={<Navigate to="/operator/capabilities" replace />} />
         <Route path="/settings" element={<Settings />} />
       </Route>
       <Route path="/notes/:id" element={<Navigate to="editor" replace />} />
