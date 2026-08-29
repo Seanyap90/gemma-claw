@@ -20,7 +20,10 @@ import { useApp } from "../lib/app";
 import { useIsDesktop } from "../lib/useMediaQuery";
 import BlockEditor from "../components/BlockEditor";
 import Assistant from "../components/Assistant";
-import FlashcardsView from "../components/FlashcardsView";
+// Transitional import from the learning vertical (ADR-28, Phase 1-1):
+// Phase 2-4 converts the view rail into a registry and this direct import
+// disappears; the boundary test's allow-list references this file until then.
+import FlashcardsView from "../lib/learning/FlashcardsView";
 import NoteCapabilities from "../components/NoteCapabilities";
 import {
   downloadMarkdownWithProvenance,

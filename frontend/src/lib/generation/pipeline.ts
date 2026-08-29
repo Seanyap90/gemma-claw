@@ -6,10 +6,10 @@
 import type { Engine } from "../engine/types";
 import { EngineError } from "../engine/types";
 import type { Repo } from "../db";
-import type { Flashcard, Job, JobFile, Note, SourceKind } from "../types";
+import type { Job, JobFile, Note, SourceKind } from "../types";
 import { uuid, now } from "../ids";
 import { ingest, type IngestInput } from "../ingest";
-import { generateFlashcards, generateNoteBody, generateTitle } from "./index";
+import { generateNoteBody, generateTitle } from "./index";
 import { ingestCkoSource, ingestCkoUpload } from "../cko/ingest";
 import type { CkoJob } from "../cko/client";
 import { ckoGetSource, ckoRunCapability, ckoPollCapabilityRun, sourceStampFrom } from "../cko/client";
@@ -328,77 +328,10 @@ export async function createNoteFromSources(
   return primaryNoteId;
 }
 
-export interface GenerateFlashcardsJobOptions {
-  repo: Repo;
-  engine: Engine;
-  note: Note;
-  onProgress?: ProgressCb;
-  signal?: AbortSignal;
-}
-
-/* Flashcard generation as a job (P2-6, NITRO-CKO-BACKLOG.md; ADR-2 as amended,
-   AC-32/F-38). Unlike note creation above, this call previously had no Job at
-   all: two sequential model round trips (88-267 s, F-38's measurement) awaited
-   directly by the UI, with no persisted state, no observable progress and no
-   way to cancel. Reuses the same Job type/store/JobStage ("flashcards", already
-   reserved in types.ts) rather than inventing a second progress model --
-   reconcileJobs below already recovers a job of any stage left "running" after
-   a crash, so that half of ADR-2 needed no change. No percent: like
-   createNoteFromSources's "notes" stage, the two round trips inside
-   generateFlashcards() aren't independently observable, and a fabricated bar
-   would misrepresent progress it doesn't have (see JobOverlay's own reasoning
-   in Dashboard.tsx). */
-export async function generateFlashcardsJob(
-  opts: GenerateFlashcardsJobOptions,
-): Promise<Flashcard[]> {
-  const { repo, engine, note, onProgress, signal } = opts;
-
-  let job: Job = {
-    id: uuid(),
-    noteId: note.id,
-    label: note.title,
-    stage: "flashcards",
-    status: "running",
-    progress: 0,
-    message: "Generating flashcards…",
-    createdAt: now(),
-    updatedAt: now(),
-  };
-  // See createNoteFromSources's emit above: a fresh object each call, not a
-  // mutate-in-place, or a React onProgress consumer's setState bails out on
-  // the unchanged reference and every intermediate render freezes.
-  const emit = async (patch: Partial<Job>) => {
-    job = { ...job, ...patch, updatedAt: now() };
-    await repo.putJob(job);
-    onProgress?.(job);
-  };
-  await emit({});
-
-  try {
-    const cards = await generateFlashcards(engine, note, signal);
-    await emit({ message: "Saving flashcards…" });
-    await repo.putCards(cards);
-    await emit({ status: "done", progress: 1, message: "Done" });
-    return cards;
-  } catch (err) {
-    // signal.aborted, not the error's shape, is the source of truth for
-    // "was this cancelled" -- an aborted fetch surfaces as a native
-    // AbortError, but one aborted during resilient.ts's backoff sleep
-    // surfaces as EngineError("Cancelled", "network") instead (see
-    // openai.ts/anthropic.ts/openrouter.ts/local.ts's shared comment on this).
-    const cancelled = signal?.aborted ?? false;
-    await emit({
-      status: "error",
-      message: cancelled ? "Cancelled" : "Flashcard generation failed.",
-      error: cancelled
-        ? "Cancelled"
-        : err instanceof EngineError || err instanceof Error
-          ? err.message
-          : "Flashcard generation failed.",
-    });
-    throw err;
-  }
-}
+/* generateFlashcardsJob moved to lib/learning/generation.ts under
+   FLASHCARDS-BACKEND-SEPARATION.md Phase 1-3. Job orchestration primitives
+   (`Job`, `ProgressCb`, `reconcileJobs`) stay here as generic pipeline
+   scaffolding the vertical composes with. */
 
 /* On relaunch, mark any jobs left "running" as errored so the UI doesn't show a
    phantom spinner. (Real resumption would re-enqueue; we surface the failure.) */
