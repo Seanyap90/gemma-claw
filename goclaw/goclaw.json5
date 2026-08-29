@@ -41,17 +41,43 @@
           // exposing it alongside bash does not change bash's own routing.
           "allow": ["bash", "propose_capability", "request_capability"]
         }
+      },
+      {
+        // Operator chat (ADR-29, OPERATOR-CHAT-SPEC.md Phase 1): a distinct
+        // agent with a system prompt scoped to the capability lifecycle and
+        // the same three top-level tools (bash + propose/request) as the
+        // library agent. The FENCE is the workspace's IDENTITY.md (scopes
+        // behavior) plus the fact that the operator's bash calls use the
+        // `op_*.sh` scripts below, which the library agent has no prompt-
+        // level reason to invoke. Per-agent allowlists would harden this
+        // further; the security block below is currently global (goclaw
+        // upstream config), and moving it per-agent is deferred until
+        // there is a real cross-agent threat.
+        "id": "operator",
+        "name": "OperatorAgent",
+        "model": "llama/local-model",
+        "workspace": "/home/goclaw/.goclaw/workspace-operator",
+        "maxTurns": 6,
+        "tools": {
+          "allow": ["bash", "propose_capability", "request_capability"]
+        }
       }
     ]
   },
 
   // Two-layer safety gate: the bash tool is exposed, but in allowlist mode only
   // the allowlisted commands can run (matched by basename), and shell
-  // metacharacters ($(), backticks, <(), ${}) are rejected.
+  // metacharacters ($(), backticks, <(), ${}) are rejected. The op_*.sh
+  // scripts back the operator agent's tools (ADR-29); they thin-wrap the
+  // media-worker capability lifecycle endpoints (list/draft/author/promote).
   "security": {
     "execApprovals": {
       "level": "allowlist",
-      "allowlist": ["digest.sh", "retrieve.sh", "memory_status.sh", "reinspect.sh", "correction.sh"]
+      "allowlist": [
+        "digest.sh", "retrieve.sh", "memory_status.sh", "reinspect.sh", "correction.sh",
+        "op_list_gaps.sh", "op_draft_capability.sh", "op_author_capability.sh",
+        "op_list_capabilities.sh", "op_list_runs.sh", "op_promote_capability.sh"
+      ]
     }
   },
 

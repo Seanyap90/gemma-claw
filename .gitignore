@@ -13,6 +13,7 @@ gochat_frame_current_situation.png
 *.md
 !README.md
 !goclaw/workspace-default/IDENTITY.md
+!goclaw/workspace-operator/IDENTITY.md
 !NITRO-CKO-SPEC.md
 !NITRO-CKO-BACKLOG.md
 !DE2E-SPEC.md

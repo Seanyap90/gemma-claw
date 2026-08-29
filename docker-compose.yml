@@ -230,6 +230,10 @@ services:
     volumes:
       - ./goclaw/goclaw.json5:/home/goclaw/.goclaw/goclaw.json5:ro
       - ./goclaw/workspace-default:/home/goclaw/.goclaw/workspace-default:ro
+      # Operator-agent workspace (ADR-29, OPERATOR-CHAT-SPEC.md Phase 1):
+      # same mount pattern as the default workspace, so the container sees
+      # the operator's IDENTITY.md at the path goclaw.json5 references.
+      - ./goclaw/workspace-operator:/home/goclaw/.goclaw/workspace-operator:ro
       - goclaw-memory:/home/goclaw/.goclaw/memory
       - goclaw-sessions:/home/goclaw/.goclaw/sessions
     restart: unless-stopped
