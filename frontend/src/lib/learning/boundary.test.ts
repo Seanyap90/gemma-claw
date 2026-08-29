@@ -47,14 +47,22 @@ function resolvesInto(target: string, fromFile: string, spec: string): boolean {
 }
 
 const TRANSITIONAL_IMPORTERS = new Set<string>([
-  // Phase 2-2 (renderer registry) removes this direct FlashcardSetOutput import.
-  "components/NoteCapabilities.tsx",
-  // Phase 2-4 (view registry) removes this direct FlashcardsView import.
-  "pages/NoteView.tsx",
-  // Phase 2 flashcard-generation handler registry removes the mergeCards +
-  // newCardState imports here. Not on the Phase-2 list in the spec's §7
-  // file-by-file table but a direct consequence of §Phase 1-3's "flashcard
-  // specifics become a handler the vertical supplies".
+  // The learning-vertical bootstrap (spec §5 acceptance): a single import in
+  // the substrate app entry point that wires the vertical's registrations
+  // into substrate registries. Deleting src/lib/learning/ breaks compilation
+  // HERE and nowhere deeper — that is the extraction-readiness test the
+  // spec requires. This is the one permanent allow-list entry, not
+  // transitional.
+  "main.tsx",
+  // Test-time twin of main.tsx: vitest doesn't run main.tsx, so the setup
+  // file imports the vertical bootstrap so tests see the same wired-up
+  // registrations. Same rationale as main.tsx; not transitional.
+  "test/setup.ts",
+  // regenerateNote's card branch still calls mergeCards + newCardState
+  // directly. Removed by the 2-1 partial (card helpers off Repo, into
+  // learning/cards.ts) — deferred within Phase 2 because the alternative
+  // (a card-regeneration handler registry with one registrant) fails the
+  // spec §6 "one-registrant = decoration" test.
   "lib/generation/regenerateNote.ts",
 ]);
 

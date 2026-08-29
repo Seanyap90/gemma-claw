@@ -15,10 +15,7 @@ import {
 import { capabilityLabel } from "../lib/cko/capabilityLabels";
 import { renderMarkdown } from "../lib/markdown";
 import { ClaimVerificationCard } from "./chat/ChatWidgets";
-// Transitional import from the learning vertical (ADR-28, Phase 1-1):
-// Phase 2-2 replaces the outputType branch below with a renderer registry;
-// the boundary test's allow-list references this file until then.
-import { FlashcardSetOutput } from "../lib/learning/FlashcardSetOutput";
+import { outputRenderer, outputRenderers, registerOutputRenderer } from "../lib/cko/outputRenderers";
 import type { Capability, CapabilityRun, AnnotatedAnswer, CoverageReport, DecomposedAnswer } from "../lib/types";
 
 /* ---- Typed output renderers (spec §3.2) -------------------------------- */
@@ -38,15 +35,12 @@ function RenderedOutput({ run }: { run: CapabilityRun }) {
   if (!output) return <p className="text-sm text-ink-faint">No output.</p>;
 
   const outputType = guessOutputType(run);
+  const renderer = outputType === "unknown" ? undefined : outputRenderer(outputType);
+  const Renderer = renderer?.render ?? FallbackOutput;
 
   return (
     <div className="space-y-2">
-      {outputType === "note_markdown" && <NoteMarkdownOutput output={output} />}
-      {outputType === "flashcard_set" && <FlashcardSetOutput output={output} />}
-      {outputType === "annotated_answer" && <AnnotatedAnswerOutput output={output} />}
-      {outputType === "coverage_report" && <CoverageReportOutput output={output} />}
-      {outputType === "decomposed_answer" && <DecomposedAnswerOutput output={output} />}
-      {outputType === "unknown" && <FallbackOutput output={output} />}
+      <Renderer output={output} />
 
       {outputType !== "unknown" && (
         <div>
@@ -74,11 +68,10 @@ function guessOutputType(run: CapabilityRun): string {
   const output = run.output as Record<string, unknown> | null;
   if (!output || typeof output !== "object") return "unknown";
 
-  if (hint === "note_markdown" || typeof (output as Record<string, unknown>).markdown === "string") return "note_markdown";
-  if (hint === "flashcard_set" || Array.isArray((output as Record<string, unknown>).cards)) return "flashcard_set";
-  if (hint === "annotated_answer" || (Array.isArray((output as Record<string, unknown>).claims) && typeof (output as Record<string, unknown>).answer === "string")) return "annotated_answer";
-  if (hint === "coverage_report" || (Array.isArray((output as Record<string, unknown>).covered) && Array.isArray((output as Record<string, unknown>).not_covered))) return "coverage_report";
-  if (hint === "decomposed_answer" || (Array.isArray((output as Record<string, unknown>).sub_questions) && typeof (output as Record<string, unknown>).merged === "string")) return "decomposed_answer";
+  if (hint && outputRenderer(hint)) return hint;
+  for (const r of outputRenderers()) {
+    if (r.match(output)) return r.name;
+  }
   return "unknown";
 }
 
@@ -93,7 +86,8 @@ function NoteMarkdownOutput({ output }: { output: unknown }) {
 }
 
 /* FlashcardSetOutput moved to lib/learning/FlashcardSetOutput.tsx under
-   FLASHCARDS-BACKEND-SEPARATION.md Phase 1-1. */
+   FLASHCARDS-BACKEND-SEPARATION.md Phase 1-1; registered against the renderer
+   registry by lib/learning/index.ts's bootstrap import (Phase 2-2). */
 
 function AnnotatedAnswerOutput({ output }: { output: unknown }) {
   const result = output as AnnotatedAnswer;
@@ -172,6 +166,30 @@ function FallbackOutput({ output }: { output: unknown }) {
     </pre>
   );
 }
+
+/* Substrate renderers register themselves at module-load. Order is
+   registration order (substrate first) so a vertical shape-sniffer only runs
+   if the substrate hints/shapes did not match. */
+registerOutputRenderer({
+  name: "note_markdown",
+  match: (o) => typeof o.markdown === "string",
+  render: NoteMarkdownOutput,
+});
+registerOutputRenderer({
+  name: "annotated_answer",
+  match: (o) => Array.isArray(o.claims) && typeof o.answer === "string",
+  render: AnnotatedAnswerOutput,
+});
+registerOutputRenderer({
+  name: "coverage_report",
+  match: (o) => Array.isArray(o.covered) && Array.isArray(o.not_covered),
+  render: CoverageReportOutput,
+});
+registerOutputRenderer({
+  name: "decomposed_answer",
+  match: (o) => Array.isArray(o.sub_questions) && typeof o.merged === "string",
+  render: DecomposedAnswerOutput,
+});
 
 /* ---- Note-scoped run history (spec §3.3) -------------------------------- */
 
