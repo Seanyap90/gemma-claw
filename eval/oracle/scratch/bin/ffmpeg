@@ -1,9 +1,0 @@
-#!/usr/bin/env bash
-# Temporary shim: exec ffmpeg inside an ephemeral gemma-openclaw-media-worker
-# container so host doesn't need ffmpeg installed. Mounts /tmp read-write (video
-# stage lives there) and CWD read-write for skill work-dirs.
-set -e
-docker run --rm -i \
-  -v /tmp:/tmp \
-  -v "$PWD:$PWD" -w "$PWD" \
-  --entrypoint ffmpeg gemma-openclaw-media-worker "$@"
