@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Temporary shim: exec ffprobe inside an ephemeral gemma-openclaw-media-worker
+# container. See ffmpeg shim for details.
+set -e
+docker run --rm -i \
+  -v /tmp:/tmp \
+  -v "$PWD:$PWD" -w "$PWD" \
+  --entrypoint ffprobe gemma-openclaw-media-worker "$@"
