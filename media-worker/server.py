@@ -644,7 +644,38 @@ def try_captions(url: str, workdir: str) -> str | None:
     return text or None
 
 
-def whisper_transcribe(url: str, workdir: str) -> str:
+# Ordered domain -> whisper.cpp `--prompt` glossary registry. First-match
+# precedence, substring-checked (lowercased) against yt-dlp's title +
+# description. An unrelated source matches nothing and gets no prompt --
+# byte-identical to the pre-registry behavior. Prompts stay under ~224
+# tokens; whisper.cpp weights the tail more strongly, so highest-value rare
+# tokens go last. Add new entries as new content classes appear in the
+# corpus (Python, JS, AWS, etc); keep keywords specific enough that a
+# generic tech video doesn't trip a domain by accident.
+WHISPER_DOMAIN_GLOSSARIES = (
+    {"name": "kubernetes",
+     "keywords": ("kubernetes", "kubectl", "kubelet", "k8s", "kube-",
+                  "openshift", "helm chart"),
+     "prompt": ("Kubernetes video: kubectl kube-apiserver kube-proxy "
+                "calico etcd nodes namespaces conflist kubeconfig ABAC "
+                "PVC ReadWriteOnce ReadWriteMany systemctl RBAC tigera "
+                "journalctl kubelet")},
+)
+
+
+def derive_whisper_prompt(metadata) -> str:
+    """First-match on title+description; empty string when no domain fires."""
+    if not metadata:
+        return ""
+    hay = " ".join([(metadata.get("title") or ""),
+                    (metadata.get("description") or "")]).lower()
+    for entry in WHISPER_DOMAIN_GLOSSARIES:
+        if any(kw in hay for kw in entry["keywords"]):
+            return entry["prompt"]
+    return ""
+
+
+def whisper_transcribe(url: str, workdir: str, prompt: str = "") -> str:
     audio_tpl = os.path.join(workdir, "audio.%(ext)s")
     r = subprocess.run(
         ["yt-dlp", "-x", "--audio-format", "wav", "--no-playlist",
@@ -657,11 +688,15 @@ def whisper_transcribe(url: str, workdir: str) -> str:
         raise RuntimeError(f"audio extraction failed: {r.stderr[-400:]}")
     ensure_model()
     out_base = os.path.join(workdir, "out")
-    subprocess.run(
-        [WHISPER_BIN, "-m", model_path(), "-f", wavs[0],
-         "-l", "en", "-ovtt", "-of", out_base],
-        check=True, capture_output=True, text=True, timeout=7200,
-    )
+    # Precedence: caller-supplied prompt > env override > empty (no --prompt).
+    # Empty = byte-identical to the pre-primer behavior.
+    if not prompt:
+        prompt = os.environ.get("WHISPER_INITIAL_PROMPT", "").strip()
+    cmd = [WHISPER_BIN, "-m", model_path(), "-f", wavs[0],
+           "-l", "en", "-ovtt", "-of", out_base]
+    if prompt:
+        cmd += ["--prompt", prompt]
+    subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=7200)
     return vtt_to_text(out_base + ".vtt")
 
 
@@ -2625,14 +2660,20 @@ def write_and_index_from_payload(payload, db, mem_dir=None):
     return source_id, source_type, n
 
 
-def _acquire_transcript_and_visual(url, workdir, want_visual, source_id):
+def _acquire_transcript_and_visual(url, workdir, want_visual, source_id,
+                                    metadata=None):
     """Shared by both /ingest paths: caption-first transcript with whisper
     fallback, then the visual pass if requested. Raises on failure; callers
-    decide how to report it (sync 502 vs. a failed job record)."""
+    decide how to report it (sync 502 vs. a failed job record).
+
+    `metadata` (yt-dlp dict) is only consulted for the whisper `--prompt`
+    auto-derive; omit or pass None to skip priming (byte-identical to prior
+    behavior, no domain bias)."""
     transcript = try_captions(url, workdir)
     source = "captions"
     if not transcript or len(transcript.strip()) < 20:
-        transcript = whisper_transcribe(url, workdir)
+        transcript = whisper_transcribe(url, workdir,
+                                         prompt=derive_whisper_prompt(metadata))
         source = "whisper"
     if not transcript or not transcript.strip():
         raise RuntimeError("no transcript could be produced")
@@ -2868,7 +2909,8 @@ def _run_ingest_job(job_id, meta, url, want_visual):
 
             _stage_start(job_id, "transcript")
             transcript, source, visual = _acquire_transcript_and_visual(
-                url, workdir, want_visual, meta.get("video_id"))
+                url, workdir, want_visual, meta.get("video_id"),
+                metadata=meta)
             _stage_end(job_id, "transcript")
 
             _stage_start(job_id, "enrichment")
@@ -3305,7 +3347,8 @@ def ingest():
         try:
             meta = fetch_metadata(url)
             transcript, source, visual = _acquire_transcript_and_visual(
-                url, workdir, want_visual, meta.get("video_id"))
+                url, workdir, want_visual, meta.get("video_id"),
+                metadata=meta)
             return jsonify(metadata=meta, transcript=transcript,
                            source=source, visual=visual)
         except subprocess.TimeoutExpired:
