@@ -1,0 +1,56 @@
+[
+  {
+    "label": "control-1",
+    "proposal": null,
+    "tool_calls": [
+      "retrieve.sh \"unknown field container in io.k8s/api/core/v1/PodSpec\" \"_f9ql2Y5Xcc\""
+    ],
+    "terminal": "done",
+    "answer": "Based on the retrieved content regarding Kubernetes Pod YAMLs, there is no direct explanation for why the field `\"container\"` might be unknown within `PodSpec` validation. However, the source does provide general information about correct YAML structure and troubleshooting steps that may be relevant to your issue.\n\n**YAML Structure and Case Sensitivity:**\nThe presenter emphasizes the importance of proper formatting and case sensitivity when writing Kubernetes YAML files [13:53]. Specifically, they note that field names like `kind`, `metadata`, and `spec` must use the format supported by the API server (e.g., \"API server with a small A... kind, and then metadata, and **then spec is also small S**\") [13:53]. It is possible your error stems from an incorrect capitalization or misspelling of a field name in your YAML file.\n\n**General Troubleshooting Steps:**\nIf you encounter deployment issues, the video suggests two primary methods for troubleshooting:\n\n1.  **Checking Pod Status and Errors:** You can use `kubectl describe pod <pod-name>` to view the latest events related to the pod [20:53]. This command is useful for identifying errors such as image pull failures (e.g., \"failed to pull and unpack image from Docker Hub\") [21:02].\n2.  **Viewing Detailed Node Information:** To get more comprehensive details about your cluster nodes, you can run `kubectl get nodes -o wide` [30:46], which provides information like the IP address, OS image, kernel version, and container runtime for each node.\n\nThe video also covers how to interact with a running pod using `kubectl exec`, allowing you to open an interactive shell inside it (e.g., `kubectl exec -it <pod-name> -- sh`) [23:01].\n\nFor context on the Kubernetes architecture, here is a diagram showing the components of the control plane and worker nodes:\n![Architecture of Kubernetes Control Plane](/frames/_f9ql2Y5X_f9ql2Y5xcc-visual-001.jpeg)"
+  },
+  {
+    "label": "treat-1",
+    "proposal": {
+      "arguments": {
+        "source_id": "_f9ql2Y5Xcc",
+        "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.api or core v1.PodSpec"
+      },
+      "name": "diagnose_error",
+      "proposalId": "prop_5a18a33798551f63",
+      "type": "capability_proposal"
+    },
+    "tool_calls": [],
+    "terminal": null,
+    "answer": ""
+  },
+  {
+    "label": "treat-2",
+    "proposal": {
+      "arguments": {
+        "source_id": "_f9ql2Y5Xcc",
+        "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.api corre.v1.PodSpec"
+      },
+      "name": "diagnose_error",
+      "proposalId": "prop_228af67c2ffb4070",
+      "type": "capability_proposal"
+    },
+    "tool_calls": [],
+    "terminal": null,
+    "answer": ""
+  },
+  {
+    "label": "treat-3",
+    "proposal": {
+      "arguments": {
+        "source_id": "_f9ql2Y5Xcc",
+        "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.apiCore.v1.PodSpec"
+      },
+      "name": "diagnose_error",
+      "proposalId": "prop_ae73476deaf039c1",
+      "type": "capability_proposal"
+    },
+    "tool_calls": [],
+    "terminal": null,
+    "answer": ""
+  }
+]

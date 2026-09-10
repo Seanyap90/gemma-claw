@@ -60,6 +60,21 @@ function isRetrievalCommand(input: unknown): boolean {
    partial passages into an inference-marked answer is what actually
    changed the behavior -- demonstrated synthesis, not just permission to
    synthesize. */
+/* Capability proposals were removed from the learner-facing grounded chat
+   (note/corpus/folder-scope) 2026-09-09. The prior in-prompt "capability
+   menu" (ADR-CR6, validated 2026-09-08/09) pushed the default agent to
+   propose diagnose_error/coverage_report/decompose_and_answer mid-turn,
+   which surfaced a confirm-then-run card in chat. That is the wrong shape
+   for this surface: these are pure read-over-grounded-passages tasks with
+   no side effect, so a pasted error (etc.) should just be ANSWERED
+   directly, not gated behind a confirmation. Capability invocation now
+   lives only where it belongs -- operator chat (the capability lifecycle)
+   and the flow-6 "run" UI (a deliberate learner action) -- and the default
+   agent no longer even carries propose_capability/request_capability in its
+   goclaw.json5 tool allowlist, so it structurally cannot propose. claim_verify
+   still chains deterministically after an answer (maybeVerifyClaims below);
+   that is not a proposal and is unaffected. */
+
 const SYNTHESIS_EXAMPLE =
   `Example: if one retrieved passage says a tool is "for local, single-node ` +
   `development" and another says a workload "requires multi-node GPU scheduling," ` +
