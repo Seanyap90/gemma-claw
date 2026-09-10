@@ -802,6 +802,71 @@ VISUAL_PROMPT = (
     "exactly: NO_CONTENT")
 NO_CONTENT_RE = re.compile(r"^[\s\W]*no[_\s]?content[\s\W]*$", re.I)
 
+# CH-D1: 0/off by default (VA-I4 inertness discipline) -- ±15s activates.
+VISUAL_CTX_WINDOW_SEC = int(os.environ.get("VISUAL_CTX_WINDOW_SEC", "0"))
+
+# CH-D3: hard cap on the injected slice. Truncation keeps words nearest the
+# frame timestamp first (trims from the window edges inward), bounding the
+# worst case for a high-WPM speaker without an uncapped hit to the per-slot
+# context budget (_safe_parallel's margin is not free -- SPEC CH-D3).
+VISUAL_CTX_MAX_WORDS = 120
+VISUAL_CTX_MAX_CHARS = 700
+
+
+def _transcript_slice(transcript, frame_ts_sec, window_sec):
+    """Pure function (SPEC CH interfaces §3): slice `transcript` (flat
+    '[mm:ss] text' lines, vtt_to_text's format) to the lines whose timestamp
+    falls within `frame_ts_sec +/- window_sec`, nearest-first, capped at
+    VISUAL_CTX_MAX_WORDS/CHARS. Returns "" (never a placeholder -- CH-D4) when
+    window_sec<=0, transcript is empty, frame_ts_sec is unparseable, or no
+    line falls in the window."""
+    if window_sec <= 0 or not transcript or frame_ts_sec is None:
+        return ""
+    lines = []
+    for line in transcript.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        m = TS_RETRIEVAL_RE.match(line)
+        if not m:
+            continue
+        sec = int(m.group(1)) * 60 + int(m.group(2))
+        text = line[m.end():].strip()
+        if not text:
+            continue
+        lines.append((abs(sec - frame_ts_sec), sec, text))
+    if not lines:
+        return ""
+    lines.sort(key=lambda t: (t[0], t[1]))
+    in_window = [(delta, sec, text) for delta, sec, text in lines if delta <= window_sec]
+    if not in_window:
+        return ""
+    words, out_words, out_chars = [], [], 0
+    for _, _, text in in_window:
+        for w in text.split():
+            if len(words) >= VISUAL_CTX_MAX_WORDS or out_chars + len(w) + 1 > VISUAL_CTX_MAX_CHARS:
+                break
+            words.append(w)
+            out_chars += len(w) + 1
+        if len(words) >= VISUAL_CTX_MAX_WORDS or out_chars >= VISUAL_CTX_MAX_CHARS:
+            break
+    return " ".join(words)
+
+
+VISUAL_CTX_BLOCK_TEMPLATE = (
+    "\n\nAudio transcript near this moment (may be unrelated to what's on "
+    "screen): '{slice}'. Use this only to help read blurry or ambiguous text "
+    "that resembles these words -- do not report a term from this list "
+    "unless you can actually see it in the frame.")
+
+
+def _build_visual_prompt(ctx_slice=""):
+    """CH-D2/CH-I1: byte-identical to the bare VISUAL_PROMPT when ctx_slice
+    is empty; appends the fallible-context block otherwise."""
+    if not ctx_slice:
+        return VISUAL_PROMPT
+    return VISUAL_PROMPT + VISUAL_CTX_BLOCK_TEMPLATE.format(slice=ctx_slice)
+
 # VR-A1: NO_CONTENT_RE only catches a frame whose *entire* output is the
 # sentinel. The model sometimes appends the marker after otherwise-valid
 # content (measured: 11 NO_CONTENT + 1 NO_CODE_SHOWN leaked into stored
@@ -840,14 +905,14 @@ def smolvlm_sampling():
     return sampling
 
 
-def _describe_frame(port, fp, ts):
+def _describe_frame(port, fp, ts, ctx_slice=""):
     with open(fp, "rb") as fh:
         b64 = base64.b64encode(fh.read()).decode()
     payload = {"model": "smolvlm2", "max_tokens": 256, **smolvlm_sampling(),
         "messages": [{"role": "user", "content": [
             {"type": "image_url",
              "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-            {"type": "text", "text": VISUAL_PROMPT}]}]}
+            {"type": "text", "text": _build_visual_prompt(ctx_slice)}]}]}
     r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions",
                       json=payload, timeout=120)
     r.raise_for_status()
@@ -1031,7 +1096,30 @@ STRUCTURED_VISUAL_SCHEMA = {
 STRUCTURED_VISUAL_EMPTY = {"on_screen_text": "", "commands": [], "entities": []}
 
 
-def _describe_frame_structured(port, fp):
+# CH-A6 / SPEC §7 Q2, resolved: the shared CH-D2 block alone could read as
+# license to expand on_screen_text beyond what's visible, which directly
+# conflicts with this prompt's existing "verbatim" instruction. One line
+# pins the block's effect to legibility-assistance only, never content
+# addition, for this prompt specifically.
+STRUCTURED_VISUAL_CTX_SUFFIX = (
+    " This applies to every field above; on_screen_text must still be "
+    "transcribed verbatim from what you actually see -- the audio context "
+    "may help you read illegible glyphs, never add words absent from the "
+    "frame.")
+
+
+def _build_structured_visual_prompt(ctx_slice=""):
+    """CH-D2/CH-I1: byte-identical to the bare STRUCTURED_VISUAL_PROMPT when
+    ctx_slice is empty; appends the shared context block plus this prompt's
+    Q2 clarifying suffix otherwise."""
+    if not ctx_slice:
+        return STRUCTURED_VISUAL_PROMPT
+    return (STRUCTURED_VISUAL_PROMPT
+            + VISUAL_CTX_BLOCK_TEMPLATE.format(slice=ctx_slice)
+            + STRUCTURED_VISUAL_CTX_SUFFIX)
+
+
+def _describe_frame_structured(port, fp, ctx_slice=""):
     """A SEPARATE model call from _describe_frame, same frame, same model,
     asking for schema-constrained structured fields instead of prose. Never
     routed through Gemma (I-CKO6). Degrades to STRUCTURED_VISUAL_EMPTY on any
@@ -1052,7 +1140,7 @@ def _describe_frame_structured(port, fp):
             "messages": [{"role": "user", "content": [
                 {"type": "image_url",
                  "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                {"type": "text", "text": STRUCTURED_VISUAL_PROMPT}]}]}
+                {"type": "text", "text": _build_structured_visual_prompt(ctx_slice)}]}]}
         r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions",
                           json=payload, timeout=120)
         r.raise_for_status()
@@ -1220,7 +1308,7 @@ def smolvlm_server(port=SMOLVLM_PORT, parallel=None):
         except subprocess.TimeoutExpired: proc.kill()
 
 
-def run_visual_pass(video, workdir, source_id=None):
+def run_visual_pass(video, workdir, source_id=None, transcript=None):
     max_frames = int(os.environ.get("SMOLVLM_MAX_FRAMES", "50"))
     frame_width = int(os.environ.get("SMOLVLM_FRAME_WIDTH", "448"))
     frame_height = int(os.environ.get("SMOLVLM_FRAME_HEIGHT", "448"))
@@ -1235,9 +1323,15 @@ def run_visual_pass(video, workdir, source_id=None):
         frames = _extract_frames(video, workdir, max_frames,
                                   width=frame_width, height=frame_height, pad=frame_pad)
         descs, content_bearing_frames, no_c, err = [], [], 0, 0
+        # CH-A4: per-frame slice computed ahead of dispatch -- cheap (no I/O),
+        # and _transcript_slice short-circuits to "" when VISUAL_CTX_WINDOW_SEC
+        # is 0 (CH-I1 default), so this is a no-op on the byte-identical path.
+        ctx_slices = [_transcript_slice(transcript, parse_ts_seconds(ts), VISUAL_CTX_WINDOW_SEC)
+                      for _, ts in frames]
         # Bounded parallel dispatch: submit up to `parallel` concurrent requests
         with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as executor:
-            futures = [executor.submit(_describe_frame, port, fp, ts) for fp, ts in frames]
+            futures = [executor.submit(_describe_frame, port, fp, ts, ctx)
+                       for (fp, ts), ctx in zip(frames, ctx_slices)]
         # Reduce in original index order to preserve timestamp ordering and seq monotonicity (VP-I2)
         for i, (fp, ts) in enumerate(frames):
             try:
@@ -1259,8 +1353,11 @@ def run_visual_pass(video, workdir, source_id=None):
         structured_records = {}
         if CKO_LEVEL1A and content_bearing_frames:
             with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as executor:
-                struct_futures = {fp: executor.submit(_describe_frame_structured, port, fp)
-                                   for fp, _, _ in content_bearing_frames}
+                struct_futures = {
+                    fp: executor.submit(
+                        _describe_frame_structured, port, fp,
+                        _transcript_slice(transcript, parse_ts_seconds(ts), VISUAL_CTX_WINDOW_SEC))
+                    for fp, ts, _ in content_bearing_frames}
             for fp, _, _ in content_bearing_frames:
                 try:
                     structured_records[fp] = struct_futures[fp].result()
@@ -2682,7 +2779,7 @@ def _acquire_transcript_and_visual(url, workdir, want_visual, source_id,
         source_max_height = int(os.environ.get("SMOLVLM_SOURCE_MAX_HEIGHT", "480"))
         visual = run_visual_pass(
             download_video(url, workdir, max_height=source_max_height),
-            workdir, source_id=source_id)
+            workdir, source_id=source_id, transcript=transcript)
     return transcript, source, visual
 
 

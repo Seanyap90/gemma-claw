@@ -96,6 +96,10 @@ services:
       - SMOLVLM_FRAME_HEIGHT=${SMOLVLM_FRAME_HEIGHT:-448}
       - SMOLVLM_FRAME_PAD=${SMOLVLM_FRAME_PAD:-1}
       - SMOLVLM_SOURCE_MAX_HEIGHT=${SMOLVLM_SOURCE_MAX_HEIGHT:-480}
+      # CH-D1: 0/off by default (inert -- SPEC CH-I1). ±15s (or the gate's
+      # winning window) activates transcript-context injection into the
+      # visual prompt.
+      - VISUAL_CTX_WINDOW_SEC=${VISUAL_CTX_WINDOW_SEC:-0}
       # VA-7: ctx-size is now configurable (was hardcoded 4096); default unchanged.
       - SMOLVLM_CTX_SIZE=${SMOLVLM_CTX_SIZE:-4096}
       # QV: model swap plumbing (all inert until set — SPEC I-QV1). Compose's

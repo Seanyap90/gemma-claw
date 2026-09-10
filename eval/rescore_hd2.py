@@ -41,6 +41,13 @@ def main():
     ap.add_argument("--dir", default="/eval/runs/hd",
                      help="directory holding raw_results.json; hd2_summary_v2.json is "
                           "written here too (QV runs must pass /eval/runs/qv - SPEC I-QV3)")
+    # CH-C1 (visual-context-injection-BACKLOG.md): the CH gate compares two
+    # arms on ONE model (no "base" model cell exists in that run), unlike
+    # HD/QV's base-vs-candidate-model comparisons. Default unchanged so
+    # existing HD/QV invocations are byte-identical.
+    ap.add_argument("--base-cell", default="base/prod_prompt",
+                     help="'model/arm' key to treat as the baseline for reduction/"
+                          "coverage-drop comparisons (default reproduces HD/QV)")
     args = ap.parse_args()
     run_dir = Path(args.dir)
     RAW = run_dir / "raw_results.json"
@@ -98,7 +105,7 @@ def main():
 
     # HD-D7 verdict using the BROAD, all-frames confabulation rate (bad4 alone has too few
     # samples per cell (12) for the narrow metric to be trustworthy - already proven unreliable)
-    base_key = "base/prod_prompt"
+    base_key = args.base_cell
     base = summary[base_key]
     verdict = {"base_cell": base_key, "base": base, "candidates": {}}
     for cell, s in summary.items():
