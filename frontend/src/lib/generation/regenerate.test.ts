@@ -1,27 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { Block, Flashcard } from "../types";
-import { genHashFor, stampGeneratedBlocks, stampGeneratedCards } from "./identity";
-import { classifyBlock, mergeBlocks, mergeCards, regenerationNeedsConfirmation } from "./regenerate";
+import type { Block } from "../types";
+import { genHashFor, stampGeneratedBlocks } from "./identity";
+import { classifyBlock, mergeBlocks, regenerationNeedsConfirmation } from "./regenerate";
 
 const block = (over: Partial<Block> = {}): Block => ({
   id: "b1",
   type: "paragraph",
   text: "Plants convert light into energy.",
-  ...over,
-});
-
-const card = (over: Partial<Flashcard> = {}): Flashcard => ({
-  id: "c1",
-  noteId: "n1",
-  front: "Q?",
-  back: "A.",
-  topic: "General",
-  due: 0,
-  stability: 0,
-  difficulty: 0,
-  reps: 0,
-  lapses: 0,
-  state: "new",
   ...over,
 });
 
@@ -135,47 +120,5 @@ describe("mergeBlocks", () => {
   });
 });
 
-describe("mergeCards", () => {
-  const triple = { sourceId: "src1", contentType: "transcript" as const, chunkIndex: 4, verbatim: true };
-
-  it("AC-10: scheduling survives regeneration for a matched card", () => {
-    const [oldCard] = stampGeneratedCards([card({ id: "old", front: "Old front?", ...triple })]);
-    const reviewed: Flashcard = { ...oldCard, due: 12345, stability: 9, difficulty: 3, reps: 5, lapses: 1, lastReview: 999, state: "review" };
-
-    const newCards = [card({ id: "new", front: "New front?", back: "New back.", ...triple })];
-    const merged = mergeCards([reviewed], newCards);
-
-    expect(merged).toHaveLength(1);
-    expect(merged[0].front).toBe("New front?"); // content: from the new generation
-    expect(merged[0].id).toBe("old");
-    expect(merged[0]).toMatchObject({ due: 12345, stability: 9, difficulty: 3, reps: 5, lapses: 1, lastReview: 999, state: "review" });
-  });
-
-  it("retires an unmatched old card instead of deleting it", () => {
-    const [oldCard] = stampGeneratedCards([card({ id: "old", ...triple })]);
-    const merged = mergeCards([oldCard], []);
-    expect(merged).toHaveLength(1);
-    expect(merged[0].id).toBe("old");
-    expect(merged[0].retiredAt).toBeTypeOf("number");
-  });
-
-  it("retires a card whose triple never resolved (no stableKey)", () => {
-    const unkeyed = card({ id: "unkeyed" }); // no sourceId/contentType/chunkIndex
-    const merged = mergeCards([unkeyed], []);
-    expect(merged[0].retiredAt).toBeTypeOf("number");
-  });
-
-  it("a new unmatched card is added as-is", () => {
-    const merged = mergeCards([], [card({ id: "brand-new", ...triple })]);
-    expect(merged).toHaveLength(1);
-    expect(merged[0].retiredAt).toBeUndefined();
-  });
-
-  it("re-matching un-retires a previously retired card", () => {
-    const [oldCard] = stampGeneratedCards([card({ id: "old", ...triple })]);
-    const retired = { ...oldCard, retiredAt: Date.now() - 1000 };
-    const newCards = [card({ id: "new", ...triple })];
-    const merged = mergeCards([retired], newCards);
-    expect(merged[0].retiredAt).toBeUndefined();
-  });
-});
+/* mergeCards tests moved to lib/learning/generation.test.ts under
+   FLASHCARDS-BACKEND-SEPARATION.md Phase 1-3. */

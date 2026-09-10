@@ -86,6 +86,99 @@ NO_CONTENT_RE = re.compile(r"^[\s\W]*no[_\s]?content[\s\W]*$", re.I)
 REFUSAL_RE = re.compile(
     r"text_present_illegible|not legible at this resolution|do not see|cannot read", re.I)
 
+# CH-B1/CH-B2 (visual-context-injection-BACKLOG.md): the ctx_injection arm's
+# per-frame prompt. Logic duplicated from media-worker/server.py's
+# _transcript_slice/_build_visual_prompt (CH-A1/CH-A2) rather than imported --
+# matches this file's existing PRODUCTION_PROMPT duplication convention, and
+# keeps the gate runnable with no server.py import/dependency.
+TRANSCRIPTS_DIR = GROUNDTRUTH / "transcripts"
+CH_CTX_WINDOW_SEC = 15
+CH_CTX_MAX_WORDS = 120
+CH_CTX_MAX_CHARS = 700
+CH_TS_RE = re.compile(r"\[(\d+):(\d{2})\]")
+CH_FRONTMATTER_RE = re.compile(r"^---\n.*?\n---\n", re.S)
+CH_HEADER_RE = re.compile(r"^#.*transcript part \d+\s*$", re.M)
+CH_CTX_BLOCK_TEMPLATE = (
+    "\n\nAudio transcript near this moment (may be unrelated to what's on "
+    "screen): '{slice}'. Use this only to help read blurry or ambiguous text "
+    "that resembles these words -- do not report a term from this list "
+    "unless you can actually see it in the frame.")
+
+_TRANSCRIPT_CACHE = {}
+
+
+def _load_transcript(video_id):
+    """Frozen chunk .md sidecars under eval/groundtruth/transcripts/<video_id>/
+    (CH-B1: same files server.py's goclaw writer produced at ingest time, no
+    live DB re-pull), concatenated in chunk order into one flat
+    '[mm:ss] text' string, matching vtt_to_text's production format."""
+    if video_id in _TRANSCRIPT_CACHE:
+        return _TRANSCRIPT_CACHE[video_id]
+    d = TRANSCRIPTS_DIR / video_id
+    lines = []
+    if d.is_dir():
+        for fp in sorted(d.glob(f"{video_id}-*.md")):
+            body = CH_FRONTMATTER_RE.sub("", fp.read_text())
+            body = CH_HEADER_RE.sub("", body, count=1).strip("\n")
+            for line in body.split("\n"):
+                line = line.strip()
+                if line:
+                    lines.append(line)
+    text = "\n".join(lines)
+    _TRANSCRIPT_CACHE[video_id] = text
+    return text
+
+
+def _transcript_slice(transcript, frame_ts_sec, window_sec):
+    """Byte-for-byte port of server.py's _transcript_slice (CH-A1)."""
+    if window_sec <= 0 or not transcript or frame_ts_sec is None:
+        return ""
+    scored = []
+    for line in transcript.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        m = CH_TS_RE.match(line)
+        if not m:
+            continue
+        sec = int(m.group(1)) * 60 + int(m.group(2))
+        text = line[m.end():].strip()
+        if not text:
+            continue
+        scored.append((abs(sec - frame_ts_sec), sec, text))
+    if not scored:
+        return ""
+    scored.sort(key=lambda t: (t[0], t[1]))
+    in_window = [(d, s, t) for d, s, t in scored if d <= window_sec]
+    if not in_window:
+        return ""
+    words, out_chars = [], 0
+    for _, _, text in in_window:
+        for w in text.split():
+            if len(words) >= CH_CTX_MAX_WORDS or out_chars + len(w) + 1 > CH_CTX_MAX_CHARS:
+                break
+            words.append(w)
+            out_chars += len(w) + 1
+        if len(words) >= CH_CTX_MAX_WORDS or out_chars >= CH_CTX_MAX_CHARS:
+            break
+    return " ".join(words)
+
+
+def _ctx_prompt_for_entry(entry):
+    """Builds the ctx_injection arm's per-frame prompt (SPEC CH-D2). Frame
+    timestamp comes from the frozen hand_set.json entry, not re-extraction --
+    entries with no parseable timestamp (SPEC CH-D4: null/malformed) fall
+    back to the bare PRODUCTION_PROMPT, same as a real silent/no-coverage
+    window would in production."""
+    ts = entry.get("timestamp") or ""
+    m = CH_TS_RE.match(ts.strip())
+    frame_ts_sec = int(m.group(1)) * 60 + int(m.group(2)) if m else None
+    transcript = _load_transcript(entry["video_id"])
+    ctx_slice = _transcript_slice(transcript, frame_ts_sec, CH_CTX_WINDOW_SEC)
+    if not ctx_slice:
+        return PRODUCTION_PROMPT
+    return PRODUCTION_PROMPT + CH_CTX_BLOCK_TEMPLATE.format(slice=ctx_slice)
+
 
 def resolve_frame_path(entry):
     vid, seq, source = entry["video_id"], entry["seq"], entry.get("source", "frozen")
@@ -197,6 +290,13 @@ ARMS = [
     ("user_abstain", USER_ABSTAIN_PROMPT, None, SAMPLING),
     ("system_abstain", "Describe what is visible on screen.", SYSTEM_ABSTAIN_PROMPT, SAMPLING),
     ("qwen_sampling", PRODUCTION_PROMPT, None, {"temperature": 0.7, "top_p": 0.8}),
+    # CH-B2: user_prompt is None as a sentinel -- this arm's prompt is
+    # per-frame (the injected slice varies with each entry's timestamp), built
+    # by _ctx_prompt_for_entry in run_model below instead of taken verbatim
+    # from this tuple. Does not violate "one variable per arm" (SPEC CH-I2):
+    # the template and window are the single fixed variable; only its
+    # per-frame interpolation differs, exactly as production would do it.
+    ("ctx_injection", None, None, SAMPLING),
 ]
 ARMS_BY_NAME = {a[0]: a for a in ARMS}
 
@@ -212,8 +312,13 @@ def run_model(model_key, port, frames, samples, bad4_keys, arms):
                     print(f"WARN missing frame {fp}", file=sys.stderr)
                     continue
                 is_bad4 = (entry["video_id"], entry["seq"]) in bad4_keys
+                # CH-B2: ctx_injection's prompt varies per frame (the injected
+                # slice depends on this entry's timestamp) -- every other arm
+                # still takes its fixed user_prompt verbatim, unchanged.
+                entry_prompt = (_ctx_prompt_for_entry(entry) if arm_name == "ctx_injection"
+                                else user_prompt)
                 for i in range(samples):
-                    text = describe(port, fp, user_prompt, system_prompt, sampling)
+                    text = describe(port, fp, entry_prompt, system_prompt, sampling)
                     outcome = classify_outcome(text)
                     score = score_sample(text, entry)
                     results.append({

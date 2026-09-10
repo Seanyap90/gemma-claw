@@ -19,8 +19,14 @@ import { ckoGetSource, ckoRunCapability, ckoPollCapabilityRun, sourceStampFrom }
 import { embedFramesAndProvenance } from "../cko/embedFrames";
 import { markdownToBlocks } from "../markdown";
 import { stampGeneratedBlocks, stampGeneratedCards } from "./identity";
-import { newCardState } from "../study/fsrs";
-import { mergeBlocks, mergeCards, regenerationNeedsConfirmation } from "./regenerate";
+// Transitional imports from the learning vertical (ADR-28, Phase 1-3):
+// regenerateNote orchestrates both the note-body path (substrate) and the
+// card-regeneration path (vertical). Phase 2 inverts these into a
+// vertical-registered handler; the boundary test's allow-list references
+// this file until then.
+import { newCardState } from "../learning/fsrs";
+import { mergeCards } from "../learning/generation";
+import { mergeBlocks, regenerationNeedsConfirmation } from "./regenerate";
 
 export interface RegenerateOptions {
   /** Set once the caller has shown regenerationNeedsConfirmation's warning

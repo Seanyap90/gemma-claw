@@ -9,30 +9,26 @@ import type {
 } from "../engine/types";
 import { Repo } from "../db";
 import { memoryStore } from "../db/memory";
-import type { CapabilityRun, Note } from "../types";
-import { uuid, now } from "../ids";
+import type { CapabilityRun } from "../types";
 import {
-  generateFlashcards,
   generateNoteBody,
   generateTitle,
 } from "./index";
-import { createNoteFromSources, generateFlashcardsJob } from "./pipeline";
+import { createNoteFromSources } from "./pipeline";
 import type { CkoIngestResult } from "../cko/ingest";
 import { ingestCkoSource } from "../cko/ingest";
 import type { CkoSource } from "../cko/client";
-import { ckoDigest, ckoGetSource, ckoRunCapability, ckoPollCapabilityRun } from "../cko/client";
+import { ckoGetSource, ckoRunCapability, ckoPollCapabilityRun } from "../cko/client";
 
 vi.mock("../cko/ingest", () => ({ ingestCkoSource: vi.fn() }));
 const mockIngestCkoSource = vi.mocked(ingestCkoSource);
 
 vi.mock("../cko/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cko/client")>()),
-  ckoDigest: vi.fn(),
   ckoGetSource: vi.fn(),
   ckoRunCapability: vi.fn(),
   ckoPollCapabilityRun: vi.fn(),
 }));
-const mockCkoDigest = vi.mocked(ckoDigest);
 const mockCkoGetSource = vi.mocked(ckoGetSource);
 const mockCkoRunCapability = vi.mocked(ckoRunCapability);
 const mockCkoPollCapabilityRun = vi.mocked(ckoPollCapabilityRun);
@@ -118,20 +114,6 @@ class FakeEngine implements Engine {
   async validate(): Promise<void> {}
 }
 
-function makeNote(over: Partial<Note> = {}): Note {
-  return {
-    id: uuid(),
-    title: "T",
-    sourceKind: "text",
-    sourceText: "Plants convert light and water into energy.",
-    blocks: [],
-    createdAt: now(),
-    updatedAt: now(),
-    lastOpenedAt: now(),
-    ...over,
-  };
-}
-
 describe("generation tasks", () => {
   it("generateNoteBody parses streamed markdown into blocks", async () => {
     const engine = new FakeEngine();
@@ -156,21 +138,9 @@ describe("generation tasks", () => {
     expect(await generateTitle(engine, "text")).toBe("Photosynthesis Basics");
   });
 
-  it("generateFlashcards runs two phases and seeds FSRS state", async () => {
-    const engine = new FakeEngine();
-    const cards = await generateFlashcards(engine, makeNote());
-    expect(engine.calls).toEqual(["topics", "flashcards"]);
-    expect(cards).toHaveLength(2);
-    expect(cards[0].state).toBe("new");
-    expect(cards[0].noteId).toBeTruthy();
-  });
-
-  it("CR-SPEC A-6: non-CKO flashcards carry no provenance (CKO cards flow through the capability API)", async () => {
-    const engine = new FakeEngine();
-    const cards = await generateFlashcards(engine, makeNote());
-    expect(mockCkoDigest).not.toHaveBeenCalled();
-    expect(cards.every((c) => c.verbatim === undefined && c.sourceId === undefined)).toBe(true);
-  });
+  /* generateFlashcards + generateFlashcardsJob tests moved to
+     lib/learning/generation.test.ts under
+     FLASHCARDS-BACKEND-SEPARATION.md Phase 1-3. */
 
 });
 
@@ -445,129 +415,5 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
   });
 });
 
-describe("generateFlashcardsJob (P2-6, AC-32)", () => {
-  it("submits a job, reports progress, persists cards, and reaches a done terminal state", async () => {
-    const repo = new Repo(memoryStore());
-    const engine = new FakeEngine();
-    const note = makeNote();
-    await repo.putNote(note);
-
-    const statuses: string[] = [];
-    const cards = await generateFlashcardsJob({
-      repo,
-      engine,
-      note,
-      onProgress: (j) => statuses.push(j.status),
-    });
-
-    expect(cards).toHaveLength(2);
-    expect(statuses[0]).toBe("running");
-    expect(statuses.at(-1)).toBe("done");
-    expect(await repo.cardsFor(note.id)).toHaveLength(2);
-
-    const jobs = await repo.listJobs();
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0].stage).toBe("flashcards");
-    expect(jobs[0].status).toBe("done");
-    expect(jobs[0].noteId).toBe(note.id);
-  });
-
-  it("cancellation: aborting mid-call reports a Cancelled terminal state, rejects, and persists no cards", async () => {
-    // An engine whose structured() never resolves on its own -- only the
-    // abort signal settles it -- so the test can assert the abort actually
-    // interrupted an in-flight call, not just a call that never started.
-    class HangingEngine implements Engine {
-      readonly mode = "cloud" as const;
-      capabilities(): EngineCapabilities {
-        return { chat: true, transcription: true, tts: true, embeddings: true };
-      }
-      async complete(): Promise<string> {
-        return "";
-      }
-      structured<T>(opts: StructuredOptions<T>): Promise<T> {
-        return new Promise<T>((_resolve, reject) => {
-          opts.signal?.addEventListener("abort", () => {
-            const err = new Error("The operation was aborted.");
-            err.name = "AbortError";
-            reject(err);
-          });
-        });
-      }
-      async transcribe(): Promise<TranscriptResult> {
-        return { text: "", segments: [] };
-      }
-      async tts(): Promise<Blob> {
-        return new Blob();
-      }
-      async embed(texts: string[]): Promise<number[][]> {
-        return texts.map(() => []);
-      }
-      async validate(): Promise<void> {}
-    }
-
-    const repo = new Repo(memoryStore());
-    const engine = new HangingEngine();
-    const note = makeNote();
-    await repo.putNote(note);
-    const controller = new AbortController();
-
-    const statuses: string[] = [];
-    const promise = generateFlashcardsJob({
-      repo,
-      engine,
-      note,
-      onProgress: (j) => statuses.push(j.status),
-      signal: controller.signal,
-    });
-    // Drain pending microtasks so execution actually reaches structured()'s
-    // abort-listener registration before we abort -- otherwise the signal
-    // fires before anything is listening and HangingEngine never settles.
-    for (let i = 0; i < 20; i++) await Promise.resolve();
-    controller.abort();
-
-    await expect(promise).rejects.toThrow();
-    expect(statuses.at(-1)).toBe("error");
-    const jobs = await repo.listJobs();
-    expect(jobs[0].status).toBe("error");
-    expect(jobs[0].error).toBe("Cancelled");
-    expect(await repo.cardsFor(note.id)).toHaveLength(0);
-  });
-
-  it("a non-cancellation failure reports the underlying error as the job's terminal state", async () => {
-    class FailingEngine implements Engine {
-      readonly mode = "cloud" as const;
-      capabilities(): EngineCapabilities {
-        return { chat: true, transcription: true, tts: true, embeddings: true };
-      }
-      async complete(): Promise<string> {
-        return "";
-      }
-      async structured<T>(): Promise<T> {
-        throw new Error("model unavailable");
-      }
-      async transcribe(): Promise<TranscriptResult> {
-        return { text: "", segments: [] };
-      }
-      async tts(): Promise<Blob> {
-        return new Blob();
-      }
-      async embed(texts: string[]): Promise<number[][]> {
-        return texts.map(() => []);
-      }
-      async validate(): Promise<void> {}
-    }
-
-    const repo = new Repo(memoryStore());
-    const engine = new FailingEngine();
-    const note = makeNote();
-    await repo.putNote(note);
-
-    await expect(generateFlashcardsJob({ repo, engine, note })).rejects.toThrow(
-      "model unavailable",
-    );
-    const jobs = await repo.listJobs();
-    expect(jobs[0].status).toBe("error");
-    expect(jobs[0].error).toBe("model unavailable");
-    expect(await repo.cardsFor(note.id)).toHaveLength(0);
-  });
-});
+/* generateFlashcardsJob tests moved to lib/learning/generation.test.ts under
+   FLASHCARDS-BACKEND-SEPARATION.md Phase 1-3. */

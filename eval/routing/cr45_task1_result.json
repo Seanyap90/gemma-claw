@@ -1,0 +1,142 @@
+{
+  "corpus": {
+    "positive": [
+      {
+        "label": "corpus-pos-1",
+        "proposal": {
+          "arguments": {
+            "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.apicore/v1.PodSpec"
+          },
+          "name": "diagnose_error",
+          "proposalId": "prop_b4da16040e681ba0",
+          "type": "capability_proposal"
+        },
+        "tool_calls": [],
+        "terminal": null,
+        "answer": ""
+      },
+      {
+        "label": "corpus-pos-2",
+        "proposal": {
+          "arguments": {
+            "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.api core v1 PodSpec"
+          },
+          "name": "diagnose_error",
+          "proposalId": "prop_ec7a9b4390189a43",
+          "type": "capability_proposal"
+        },
+        "tool_calls": [],
+        "terminal": null,
+        "answer": ""
+      },
+      {
+        "label": "corpus-pos-3",
+        "proposal": {
+          "arguments": {
+            "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.api ke.v1.PodSpec"
+          },
+          "name": "diagnose_error",
+          "proposalId": "prop_4e9ddb60b96d1815",
+          "type": "capability_proposal"
+        },
+        "tool_calls": [],
+        "terminal": null,
+        "answer": ""
+      }
+    ],
+    "negative": [
+      {
+        "label": "corpus-neg-1",
+        "proposal": null,
+        "tool_calls": [],
+        "terminal": "done",
+        "answer": "Based on the retrieved passages, the difference between the imperative and declarative ways of creating a Pod is defined by how the creation process is initiated:\n\n*   **Imperative Approach:** This method involves running direct commands to perform an action. For example, the diagram illustrates this approach using the command `kubectl run nginx` [03:20], [04:00].\n*   **Declarative Approach:** This method relies on configuration files written in structured formats like JSON or YAML [03:20], [04:00]. The speaker explains that for this approach, one creates a new YAML file (such as `day7-yaml.yaml`), which serves as the configuration language or serialized language for Kubernetes [08:12], [09:00]. This YAML file can then be applied to create the desired state in the cluster [24:38]."
+      },
+      {
+        "label": "corpus-neg-2",
+        "proposal": null,
+        "tool_calls": [],
+        "terminal": "done",
+        "answer": "Based on the retrieved passages, the difference between the imperative and declarative ways of creating a Pod in Kubernetes can be understood through how the desired state is achieved:\n\n**Imperative Approach:**\n*   This approach involves using direct commands to instruct the cluster what to do. For example, the diagram shows that \"Imperative\" is linked to running the command `\"kubectl run nginx\"` [04:00], [05:20].\n\n**Declarative Approach:**\n*   This approach focuses on defining the desired state of the application using configuration files. The diagrams show that \"Declarative\" is linked to using `\"JSON\"` and `\"YAML\"` files [04:00], [05:20].\n*   The presenter explains that YAML serves as a clean, intuitive language for this method, acting as a configuration or serialized language for Kubernetes [09:00]. This involves creating a YAML file (like `day7-yaml.yaml`) and then applying the changes to the cluster [08:25], [24:38].\n\nIn summary, while both methods result in components connected to the \"cluster\" [04:00], the imperative way uses direct commands (`kubectl run nginx`), whereas the declarative way uses configuration files (JSON/YAML) to define and manage the desired state."
+      },
+      {
+        "label": "corpus-neg-3",
+        "proposal": null,
+        "tool_calls": [],
+        "terminal": "done",
+        "answer": "Based on the retrieved passages, the difference between the imperative and declarative ways of creating a Pod in Kubernetes is defined by the method used to define or initiate the resource:\n\n*   **Imperative Approach:** This approach involves using direct commands, such as `kubectl run nginx` [03:20], [04:00], [05:20].\n*   **Declarative Approach:** This approach relies on configuration files written in \"JSON\" and \"YAML\" [04:00], [04:40], [05:20].\n\nThe diagrams illustrating these concepts show both approaches connecting the Pod/nginx component to the overall cluster, but they differ fundamentally in how that connection is established\u2014via a direct command (Imperative) or via structured configuration files (Declarative) [04:00], [04:40], [05:20]."
+      }
+    ]
+  },
+  "scope": {
+    "positive": [
+      {
+        "label": "scope-pos-1",
+        "proposal": {
+          "arguments": {
+            "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.core.v1.PodSpec"
+          },
+          "name": "diagnose_error",
+          "proposalId": "prop_18a527135641c549",
+          "type": "capability_proposal"
+        },
+        "tool_calls": [],
+        "terminal": null,
+        "answer": ""
+      },
+      {
+        "label": "scope-pos-2",
+        "proposal": {
+          "arguments": {
+            "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.core.v1.PodSpec"
+          },
+          "name": "diagnose_error",
+          "proposalId": "prop_c4fbe00797af0921",
+          "type": "capability_proposal"
+        },
+        "tool_calls": [],
+        "terminal": null,
+        "answer": ""
+      },
+      {
+        "label": "scope-pos-3",
+        "proposal": {
+          "arguments": {
+            "question": "error: error validating \"pod.yaml\": error validating data: ValidationError(Pod.spec): unknown field \"container\" in io.k8s.api./core/v1.PodSpec"
+          },
+          "name": "diagnose_error",
+          "proposalId": "prop_057fa99e3bda9de8",
+          "type": "capability_proposal"
+        },
+        "tool_calls": [],
+        "terminal": null,
+        "answer": ""
+      }
+    ],
+    "negative": [
+      {
+        "label": "scope-neg-1",
+        "proposal": null,
+        "tool_calls": [],
+        "terminal": "done",
+        "answer": "The videos describe two main approaches to configuring Kubernetes: Imperative and Declarative. The key difference lies in how the desired state is achieved\u2014through direct commands or through configuration files.\n\n**Imperative Approach:**\n*   This approach involves issuing a specific command to make something happen. For example, the diagram illustrates this method using the command `\"kubectl run nginx\"` (as seen in [03:20] and [04:40]).\n*   In this model, the action itself is performed directly on the cluster.\n\n**Declarative Approach:**\n*   This approach involves defining the desired state of the system using configuration files, such as `\"JSON\"` or `\"YAML\"` (as seen in [04:00] and [05:20]). The user defines *what* they want, and Kubernetes handles *how* to achieve it.\n*   The presenter explains that YAML is used as a \"configuration language\" or \"serialized language\" throughout the Kubernetes series ([09:00]).\n*   To implement this, one must create a new configuration file (e.g., `day7-yaml.yaml`) and then apply those changes to the cluster ([08:22]\u2013[08:31]).\n\n**Summary of Difference:**\nIn essence, the Imperative way is about telling Kubernetes *how* to do something (running a command), while the Declarative way is about describing *what* you want the final state to be (defining it in YAML or JSON)."
+      },
+      {
+        "label": "scope-neg-2",
+        "proposal": null,
+        "tool_calls": [
+          "retrieve.sh \"difference between imperative and declarative way of configuring kubernetes\" \"_f9ql2Y5Xc\""
+        ],
+        "terminal": "done",
+        "answer": "Based on the provided passages, the difference between the imperative and declarative approach for configuring Kubernetes is illustrated by how each method interacts with components like a Pod and a cluster:\n\n**Imperative Approach:**\n*   This approach involves using direct commands, such as `\"kubectl run nginx\"` [04:00], [05:20].\n*   In the visual diagrams, this method shows the command (`\"kubectl run nginx\"`) directly linked to a \"POD\" containing \"nginx,\" which is then connected to the \"cluster\" box [04:00], [05:20].\n\n**Declarative Approach:**\n*   This approach relies on configuration files using data formats like **JSON** and **YAML** [04:00], [05:20]. The presenter notes that YAML is used as the \"configuration language or as the serialized language\" in this context [09:00].\n*   In the visual diagrams, the declarative method shows that both \"JSON\" and \"YAML\" are linked to a \"POD\" containing \"nginx,\" which is also connected to the \"cluster\" box [04:00], [05:20].\n\nIn summary, the imperative way uses direct commands (like `kubectl run nginx`), while the declarative way defines the desired state using configuration files (YAML/JSON)."
+      },
+      {
+        "label": "scope-neg-3",
+        "proposal": null,
+        "tool_calls": [],
+        "terminal": "done",
+        "answer": "Based on the retrieved passages, the difference between the imperative and declarative ways of creating a Pod in Kubernetes is defined by whether you use direct commands or configuration files to define the desired state.\n\n**Imperative Approach:**\n*   This approach involves using direct commands, such as `kubectl run nginx` [04:00], [05:20]. It is an action-oriented method where you tell Kubernetes exactly what command to execute. The diagrams illustrate this by linking \"Imperative\" directly to the execution of a command like `kubectl run nginx`, which then results in a POD within the cluster [03:20], [04:40], [05:20].\n\n**Declarative Approach:**\n*   This approach relies on defining the desired state using configuration files, specifically **JSON** and **YAML** [04:00], [04:40], [05:20]. Instead of running a command to create the resource, you define it in a YAML file (e.g., `day7-yaml.yaml`) [08:19]\u2013[08:31].\n*   In this method, the configuration files are linked to the POD and cluster components [04:40], indicating that you are describing *what* you want, and Kubernetes handles the process of making it happen. The presenter notes that YAML is used as a configuration or serialized language in this context [09:00]\u2013[09:10].\n*   The declarative workflow also involves techniques like running a \"dry run\" to see what changes will occur before applying them, and outputting the result into a structured YAML format for later modification [24:38]\u2013[25:00].\n\nIn summary, the imperative method uses commands (`kubectl run nginx`), while the declarative method uses configuration files (JSON/YAML) to define the target state."
+      }
+    ]
+  }
+}

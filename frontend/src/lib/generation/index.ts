@@ -2,33 +2,27 @@
    and returns domain objects. Persistence is the caller's job. */
 
 import type { Engine, ChatMessage, TokenHandler } from "../engine/types";
-import type { Block, ChatTurn, Flashcard, Note } from "../types";
-import { uuid } from "../ids";
+import type { Block, ChatTurn, Note } from "../types";
 import { markdownToBlocks, plainText } from "../markdown";
-import { newCardState } from "../study/fsrs";
 import { capTokens } from "./chunk";
 import { generateNoteMarkdown } from "./noteMarkdown";
-import { stampGeneratedCards } from "./identity";
 import {
   chatSystem,
-  flashcardsSchema,
-  flashcardsSystem,
   titleSystem,
   titleUser,
-  topicsSchema,
-  topicsSystem,
 } from "../prompts";
 
-/* Token budget for study-tool grounding (cards/chat). Note-body budgets live
-   with the map-reduce in ./noteMarkdown. */
-const STUDY_TOKENS = 8000; // grounding cap for cards/chat
+/* Token budget for chat grounding. Note-body budgets live with the map-reduce
+   in ./noteMarkdown; card-generation grounding lives with the vertical in
+   lib/learning/generation.ts. */
+const CHAT_TOKENS = 8000;
 
-/* Study tools are generated from the *notes* (like Turbo), which are far smaller
-   than a raw transcript; fall back to raw source only for a note with no body. */
+/* Chat grounds on the *notes* (like Turbo), which are far smaller than a raw
+   transcript; fall back to raw source only for a note with no body. */
 export function studyContent(note: Note): string {
   const body = plainText(note.blocks);
   const base = body.trim() ? body : note.sourceText;
-  return capTokens(base, STUDY_TOKENS);
+  return capTokens(base, CHAT_TOKENS);
 }
 
 /* The text used to ground generation: prefer the raw source; fall back to the
@@ -69,46 +63,8 @@ export async function generateTitle(
   return cleanTitle(t);
 }
 
-/* ---- Flashcards (two-phase: topics, then cards) ------------------------- */
-
-export async function generateFlashcards(
-  engine: Engine,
-  note: Note,
-  signal?: AbortSignal,
-): Promise<Flashcard[]> {
-  const content = studyContent(note);
-  const { topics } = await engine.structured<{ topics: string[] }>({
-    system: topicsSystem,
-    messages: [{ role: "user", content }],
-    schema: topicsSchema as unknown as Record<string, unknown>,
-    schemaName: "topics",
-    tier: "fast",
-    signal,
-  });
-  const { cards } = await engine.structured<{
-    cards: { front: string; back: string; topic: string }[];
-  }>({
-    system: flashcardsSystem(topics.length ? topics : ["General"]),
-    messages: [{ role: "user", content }],
-    schema: flashcardsSchema as unknown as Record<string, unknown>,
-    schemaName: "flashcards",
-    tier: "strong",
-    signal,
-  });
-  // CR-SPEC A-6: this function is non-CKO-only after the migration. CKO-backed
-  // flashcards flow through POST /capabilities/generate_flashcards/run, whose
-  // deterministic provenance_for_cards stage handles server-side provenance.
-  // Non-CKO notes have no source_id and no CKO chunks to match against, so
-  // I-NC6's provenance triple stays absent (a valid absent state, I-NC6).
-  return stampGeneratedCards(cards.map((c) => ({
-    id: uuid(),
-    noteId: note.id,
-    front: c.front,
-    back: c.back,
-    topic: c.topic || "General",
-    ...newCardState(),
-  })));
-}
+/* Flashcard generation moved to lib/learning/generation.ts under
+   FLASHCARDS-BACKEND-SEPARATION.md Phase 1-3. */
 
 /* ---- Chat --------------------------------------------------------------- */
 

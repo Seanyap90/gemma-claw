@@ -7,7 +7,6 @@ import {
   Download,
   FileText,
   History,
-  Layers,
   Loader2,
   Menu,
   MessageCircle,
@@ -20,8 +19,8 @@ import { useApp } from "../lib/app";
 import { useIsDesktop } from "../lib/useMediaQuery";
 import BlockEditor from "../components/BlockEditor";
 import Assistant from "../components/Assistant";
-import FlashcardsView from "../components/FlashcardsView";
 import NoteCapabilities from "../components/NoteCapabilities";
+import { noteView, noteViews, registerNoteView } from "../lib/noteViewRegistry";
 import {
   downloadMarkdownWithProvenance,
   downloadText,
@@ -40,16 +39,29 @@ function isDegraded(note: Note): boolean {
   return note.sourceId != null && (status === "absent" || status === "unknown");
 }
 
-const railViews = [
-  { view: "editor", icon: FileText, label: "Editor" },
-  { view: "chat", icon: MessageCircle, label: "Chat" },
-  { view: "flashcards", icon: Layers, label: "Flashcards" },
-];
+/* Editor is the substrate default and stays inline because its render
+   signature is unique (needs onNote to persist edits back into the note-
+   loader state above). Every other view comes from the registry, so a
+   vertical adding a view is one register() call and no NoteView edit. */
+const EDITOR_RAIL = { view: "editor", icon: FileText, label: "Editor" } as const;
+function useRailViews() {
+  return [EDITOR_RAIL, ...noteViews().map((v) => ({ view: v.view, icon: v.icon, label: v.label }))];
+}
+
+/* Substrate registers the chat view (`Assistant`); the learning vertical
+   registers the flashcards view via lib/learning/index.ts's bootstrap. */
+registerNoteView({
+  view: "chat",
+  icon: MessageCircle,
+  label: "Chat",
+  render: ({ note }) => <Assistant note={note} variant="hero" />,
+});
 
 export default function NoteView() {
   const { id, view = "editor" } = useParams();
   const navigate = useNavigate();
   const { repo } = useApp();
+  const rail = useRailViews();
   const [note, setNote] = useState<Note | null>(null);
   const [missing, setMissing] = useState(false);
   /* §7.4 (NITRO-CKO-BACKLOG.md): a media-worker outage must read as a stated
@@ -105,7 +117,7 @@ export default function NoteView() {
           <Menu className="size-5" />
         </button>
         <nav className="mt-6 flex flex-col gap-2">
-          {railViews.map(({ view: v, icon: Icon, label }) => (
+          {rail.map(({ view: v, icon: Icon, label }) => (
             <NavLink
               key={v}
               to={`/notes/${id}/${v}`}
@@ -179,15 +191,16 @@ export default function NoteView() {
           )
         ) : view === "editor" ? (
           <EditorView note={note} onNote={setNote} />
-        ) : view === "chat" ? (
-          <Assistant note={note} variant="hero" />
-        ) : view === "flashcards" ? (
-          <FlashcardsView note={note} />
-        ) : null}
+        ) : (() => {
+          const registered = noteView(view);
+          if (!registered) return null;
+          const Render = registered.render;
+          return <Render note={note} />;
+        })()}
       </main>
 
       <nav className="pb-safe flex shrink-0 border-t border-edge bg-panel lg:hidden">
-        {railViews.map(({ view: v, icon: Icon, label }) => (
+        {rail.map(({ view: v, icon: Icon, label }) => (
           <NavLink
             key={v}
             to={`/notes/${id}/${v}`}

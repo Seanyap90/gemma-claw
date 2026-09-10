@@ -644,7 +644,38 @@ def try_captions(url: str, workdir: str) -> str | None:
     return text or None
 
 
-def whisper_transcribe(url: str, workdir: str) -> str:
+# Ordered domain -> whisper.cpp `--prompt` glossary registry. First-match
+# precedence, substring-checked (lowercased) against yt-dlp's title +
+# description. An unrelated source matches nothing and gets no prompt --
+# byte-identical to the pre-registry behavior. Prompts stay under ~224
+# tokens; whisper.cpp weights the tail more strongly, so highest-value rare
+# tokens go last. Add new entries as new content classes appear in the
+# corpus (Python, JS, AWS, etc); keep keywords specific enough that a
+# generic tech video doesn't trip a domain by accident.
+WHISPER_DOMAIN_GLOSSARIES = (
+    {"name": "kubernetes",
+     "keywords": ("kubernetes", "kubectl", "kubelet", "k8s", "kube-",
+                  "openshift", "helm chart"),
+     "prompt": ("Kubernetes video: kubectl kube-apiserver kube-proxy "
+                "calico etcd nodes namespaces conflist kubeconfig ABAC "
+                "PVC ReadWriteOnce ReadWriteMany systemctl RBAC tigera "
+                "journalctl kubelet")},
+)
+
+
+def derive_whisper_prompt(metadata) -> str:
+    """First-match on title+description; empty string when no domain fires."""
+    if not metadata:
+        return ""
+    hay = " ".join([(metadata.get("title") or ""),
+                    (metadata.get("description") or "")]).lower()
+    for entry in WHISPER_DOMAIN_GLOSSARIES:
+        if any(kw in hay for kw in entry["keywords"]):
+            return entry["prompt"]
+    return ""
+
+
+def whisper_transcribe(url: str, workdir: str, prompt: str = "") -> str:
     audio_tpl = os.path.join(workdir, "audio.%(ext)s")
     r = subprocess.run(
         ["yt-dlp", "-x", "--audio-format", "wav", "--no-playlist",
@@ -657,11 +688,15 @@ def whisper_transcribe(url: str, workdir: str) -> str:
         raise RuntimeError(f"audio extraction failed: {r.stderr[-400:]}")
     ensure_model()
     out_base = os.path.join(workdir, "out")
-    subprocess.run(
-        [WHISPER_BIN, "-m", model_path(), "-f", wavs[0],
-         "-l", "en", "-ovtt", "-of", out_base],
-        check=True, capture_output=True, text=True, timeout=7200,
-    )
+    # Precedence: caller-supplied prompt > env override > empty (no --prompt).
+    # Empty = byte-identical to the pre-primer behavior.
+    if not prompt:
+        prompt = os.environ.get("WHISPER_INITIAL_PROMPT", "").strip()
+    cmd = [WHISPER_BIN, "-m", model_path(), "-f", wavs[0],
+           "-l", "en", "-ovtt", "-of", out_base]
+    if prompt:
+        cmd += ["--prompt", prompt]
+    subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=7200)
     return vtt_to_text(out_base + ".vtt")
 
 
@@ -767,6 +802,71 @@ VISUAL_PROMPT = (
     "exactly: NO_CONTENT")
 NO_CONTENT_RE = re.compile(r"^[\s\W]*no[_\s]?content[\s\W]*$", re.I)
 
+# CH-D1: 0/off by default (VA-I4 inertness discipline) -- ±15s activates.
+VISUAL_CTX_WINDOW_SEC = int(os.environ.get("VISUAL_CTX_WINDOW_SEC", "0"))
+
+# CH-D3: hard cap on the injected slice. Truncation keeps words nearest the
+# frame timestamp first (trims from the window edges inward), bounding the
+# worst case for a high-WPM speaker without an uncapped hit to the per-slot
+# context budget (_safe_parallel's margin is not free -- SPEC CH-D3).
+VISUAL_CTX_MAX_WORDS = 120
+VISUAL_CTX_MAX_CHARS = 700
+
+
+def _transcript_slice(transcript, frame_ts_sec, window_sec):
+    """Pure function (SPEC CH interfaces §3): slice `transcript` (flat
+    '[mm:ss] text' lines, vtt_to_text's format) to the lines whose timestamp
+    falls within `frame_ts_sec +/- window_sec`, nearest-first, capped at
+    VISUAL_CTX_MAX_WORDS/CHARS. Returns "" (never a placeholder -- CH-D4) when
+    window_sec<=0, transcript is empty, frame_ts_sec is unparseable, or no
+    line falls in the window."""
+    if window_sec <= 0 or not transcript or frame_ts_sec is None:
+        return ""
+    lines = []
+    for line in transcript.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        m = TS_RETRIEVAL_RE.match(line)
+        if not m:
+            continue
+        sec = int(m.group(1)) * 60 + int(m.group(2))
+        text = line[m.end():].strip()
+        if not text:
+            continue
+        lines.append((abs(sec - frame_ts_sec), sec, text))
+    if not lines:
+        return ""
+    lines.sort(key=lambda t: (t[0], t[1]))
+    in_window = [(delta, sec, text) for delta, sec, text in lines if delta <= window_sec]
+    if not in_window:
+        return ""
+    words, out_words, out_chars = [], [], 0
+    for _, _, text in in_window:
+        for w in text.split():
+            if len(words) >= VISUAL_CTX_MAX_WORDS or out_chars + len(w) + 1 > VISUAL_CTX_MAX_CHARS:
+                break
+            words.append(w)
+            out_chars += len(w) + 1
+        if len(words) >= VISUAL_CTX_MAX_WORDS or out_chars >= VISUAL_CTX_MAX_CHARS:
+            break
+    return " ".join(words)
+
+
+VISUAL_CTX_BLOCK_TEMPLATE = (
+    "\n\nAudio transcript near this moment (may be unrelated to what's on "
+    "screen): '{slice}'. Use this only to help read blurry or ambiguous text "
+    "that resembles these words -- do not report a term from this list "
+    "unless you can actually see it in the frame.")
+
+
+def _build_visual_prompt(ctx_slice=""):
+    """CH-D2/CH-I1: byte-identical to the bare VISUAL_PROMPT when ctx_slice
+    is empty; appends the fallible-context block otherwise."""
+    if not ctx_slice:
+        return VISUAL_PROMPT
+    return VISUAL_PROMPT + VISUAL_CTX_BLOCK_TEMPLATE.format(slice=ctx_slice)
+
 # VR-A1: NO_CONTENT_RE only catches a frame whose *entire* output is the
 # sentinel. The model sometimes appends the marker after otherwise-valid
 # content (measured: 11 NO_CONTENT + 1 NO_CODE_SHOWN leaked into stored
@@ -805,14 +905,14 @@ def smolvlm_sampling():
     return sampling
 
 
-def _describe_frame(port, fp, ts):
+def _describe_frame(port, fp, ts, ctx_slice=""):
     with open(fp, "rb") as fh:
         b64 = base64.b64encode(fh.read()).decode()
     payload = {"model": "smolvlm2", "max_tokens": 256, **smolvlm_sampling(),
         "messages": [{"role": "user", "content": [
             {"type": "image_url",
              "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-            {"type": "text", "text": VISUAL_PROMPT}]}]}
+            {"type": "text", "text": _build_visual_prompt(ctx_slice)}]}]}
     r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions",
                       json=payload, timeout=120)
     r.raise_for_status()
@@ -996,7 +1096,30 @@ STRUCTURED_VISUAL_SCHEMA = {
 STRUCTURED_VISUAL_EMPTY = {"on_screen_text": "", "commands": [], "entities": []}
 
 
-def _describe_frame_structured(port, fp):
+# CH-A6 / SPEC §7 Q2, resolved: the shared CH-D2 block alone could read as
+# license to expand on_screen_text beyond what's visible, which directly
+# conflicts with this prompt's existing "verbatim" instruction. One line
+# pins the block's effect to legibility-assistance only, never content
+# addition, for this prompt specifically.
+STRUCTURED_VISUAL_CTX_SUFFIX = (
+    " This applies to every field above; on_screen_text must still be "
+    "transcribed verbatim from what you actually see -- the audio context "
+    "may help you read illegible glyphs, never add words absent from the "
+    "frame.")
+
+
+def _build_structured_visual_prompt(ctx_slice=""):
+    """CH-D2/CH-I1: byte-identical to the bare STRUCTURED_VISUAL_PROMPT when
+    ctx_slice is empty; appends the shared context block plus this prompt's
+    Q2 clarifying suffix otherwise."""
+    if not ctx_slice:
+        return STRUCTURED_VISUAL_PROMPT
+    return (STRUCTURED_VISUAL_PROMPT
+            + VISUAL_CTX_BLOCK_TEMPLATE.format(slice=ctx_slice)
+            + STRUCTURED_VISUAL_CTX_SUFFIX)
+
+
+def _describe_frame_structured(port, fp, ctx_slice=""):
     """A SEPARATE model call from _describe_frame, same frame, same model,
     asking for schema-constrained structured fields instead of prose. Never
     routed through Gemma (I-CKO6). Degrades to STRUCTURED_VISUAL_EMPTY on any
@@ -1017,7 +1140,7 @@ def _describe_frame_structured(port, fp):
             "messages": [{"role": "user", "content": [
                 {"type": "image_url",
                  "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                {"type": "text", "text": STRUCTURED_VISUAL_PROMPT}]}]}
+                {"type": "text", "text": _build_structured_visual_prompt(ctx_slice)}]}]}
         r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions",
                           json=payload, timeout=120)
         r.raise_for_status()
@@ -1185,7 +1308,7 @@ def smolvlm_server(port=SMOLVLM_PORT, parallel=None):
         except subprocess.TimeoutExpired: proc.kill()
 
 
-def run_visual_pass(video, workdir, source_id=None):
+def run_visual_pass(video, workdir, source_id=None, transcript=None):
     max_frames = int(os.environ.get("SMOLVLM_MAX_FRAMES", "50"))
     frame_width = int(os.environ.get("SMOLVLM_FRAME_WIDTH", "448"))
     frame_height = int(os.environ.get("SMOLVLM_FRAME_HEIGHT", "448"))
@@ -1200,9 +1323,15 @@ def run_visual_pass(video, workdir, source_id=None):
         frames = _extract_frames(video, workdir, max_frames,
                                   width=frame_width, height=frame_height, pad=frame_pad)
         descs, content_bearing_frames, no_c, err = [], [], 0, 0
+        # CH-A4: per-frame slice computed ahead of dispatch -- cheap (no I/O),
+        # and _transcript_slice short-circuits to "" when VISUAL_CTX_WINDOW_SEC
+        # is 0 (CH-I1 default), so this is a no-op on the byte-identical path.
+        ctx_slices = [_transcript_slice(transcript, parse_ts_seconds(ts), VISUAL_CTX_WINDOW_SEC)
+                      for _, ts in frames]
         # Bounded parallel dispatch: submit up to `parallel` concurrent requests
         with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as executor:
-            futures = [executor.submit(_describe_frame, port, fp, ts) for fp, ts in frames]
+            futures = [executor.submit(_describe_frame, port, fp, ts, ctx)
+                       for (fp, ts), ctx in zip(frames, ctx_slices)]
         # Reduce in original index order to preserve timestamp ordering and seq monotonicity (VP-I2)
         for i, (fp, ts) in enumerate(frames):
             try:
@@ -1224,8 +1353,11 @@ def run_visual_pass(video, workdir, source_id=None):
         structured_records = {}
         if CKO_LEVEL1A and content_bearing_frames:
             with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as executor:
-                struct_futures = {fp: executor.submit(_describe_frame_structured, port, fp)
-                                   for fp, _, _ in content_bearing_frames}
+                struct_futures = {
+                    fp: executor.submit(
+                        _describe_frame_structured, port, fp,
+                        _transcript_slice(transcript, parse_ts_seconds(ts), VISUAL_CTX_WINDOW_SEC))
+                    for fp, ts, _ in content_bearing_frames}
             for fp, _, _ in content_bearing_frames:
                 try:
                     structured_records[fp] = struct_futures[fp].result()
@@ -1890,32 +2022,29 @@ def _prov_for(source_id, texts, chunks):
     return {"source_id": source_id, "verbatim": False}
 
 
-def _fn_provenance_for_cards(context, source_id):
-    """P5-5's deterministic stage, replacing frontend/src/lib/cko/
-    provenance.ts's provenanceForCards() -- same batch entry point (back
-    checked before front, P2-4's own ordering rationale: an answer is more
-    often a directly quotable phrase than the question), reading the digest
-    stage's raw chunks and the cards stage's generated cards from the run
-    context instead of a live ckoDigest() fetch, since the executor already
-    resolved both earlier in this same run."""
-    digest = context.get("digest") or {}
-    chunks = digest.get("chunks") or []
-    cards_out = context.get("cards") or {}
-    cards = cards_out.get("cards") or []
-    annotated = []
-    for c in cards:
-        prov = _prov_for(source_id, [c.get("back", ""), c.get("front", "")], chunks)
-        annotated.append({**c, **prov})
-    return {"cards": annotated}
+# Populated at import time by substrate + vertical modules via
+# `register_deterministic_fn` below. I-NC31 forbids a manifest supplying
+# code, so `fn` can only ever name a function that this dict already holds,
+# never one a manifest defines — the registration surface is code, not data.
+# ADR-28's boundary: substrate ships an empty dict + the registration API;
+# each vertical registers its own entries in its bootstrap module (see
+# capabilities/learning/deterministic.py for `provenance_for_cards`).
+DETERMINISTIC_FNS = {}
 
 
-# Populated by real capabilities as they're added. A fixed, reviewed
-# registry -- I-NC31 forbids a manifest supplying code, so `fn` can only
-# ever name a function that already exists here, never one a manifest
-# defines.
-DETERMINISTIC_FNS = {
-    "provenance_for_cards": _fn_provenance_for_cards,
-}
+def register_deterministic_fn(name, fn):
+    """Register a deterministic-stage function. Idempotent under identical
+    (name, fn); a second registration with a different fn under the same
+    name is rejected loudly rather than silently overwritten — a manifest
+    referencing `fn` must resolve to exactly one implementation. ADR-27's
+    Track A invariant.
+    """
+    existing = DETERMINISTIC_FNS.get(name)
+    if existing is not None and existing is not fn:
+        raise RuntimeError(
+            f"deterministic fn {name!r} already registered with a different implementation"
+        )
+    DETERMINISTIC_FNS[name] = fn
 
 
 def _format_passages_block(passages):
@@ -2628,14 +2757,20 @@ def write_and_index_from_payload(payload, db, mem_dir=None):
     return source_id, source_type, n
 
 
-def _acquire_transcript_and_visual(url, workdir, want_visual, source_id):
+def _acquire_transcript_and_visual(url, workdir, want_visual, source_id,
+                                    metadata=None):
     """Shared by both /ingest paths: caption-first transcript with whisper
     fallback, then the visual pass if requested. Raises on failure; callers
-    decide how to report it (sync 502 vs. a failed job record)."""
+    decide how to report it (sync 502 vs. a failed job record).
+
+    `metadata` (yt-dlp dict) is only consulted for the whisper `--prompt`
+    auto-derive; omit or pass None to skip priming (byte-identical to prior
+    behavior, no domain bias)."""
     transcript = try_captions(url, workdir)
     source = "captions"
     if not transcript or len(transcript.strip()) < 20:
-        transcript = whisper_transcribe(url, workdir)
+        transcript = whisper_transcribe(url, workdir,
+                                         prompt=derive_whisper_prompt(metadata))
         source = "whisper"
     if not transcript or not transcript.strip():
         raise RuntimeError("no transcript could be produced")
@@ -2644,7 +2779,7 @@ def _acquire_transcript_and_visual(url, workdir, want_visual, source_id):
         source_max_height = int(os.environ.get("SMOLVLM_SOURCE_MAX_HEIGHT", "480"))
         visual = run_visual_pass(
             download_video(url, workdir, max_height=source_max_height),
-            workdir, source_id=source_id)
+            workdir, source_id=source_id, transcript=transcript)
     return transcript, source, visual
 
 
@@ -2871,7 +3006,8 @@ def _run_ingest_job(job_id, meta, url, want_visual):
 
             _stage_start(job_id, "transcript")
             transcript, source, visual = _acquire_transcript_and_visual(
-                url, workdir, want_visual, meta.get("video_id"))
+                url, workdir, want_visual, meta.get("video_id"),
+                metadata=meta)
             _stage_end(job_id, "transcript")
 
             _stage_start(job_id, "enrichment")
@@ -3308,7 +3444,8 @@ def ingest():
         try:
             meta = fetch_metadata(url)
             transcript, source, visual = _acquire_transcript_and_visual(
-                url, workdir, want_visual, meta.get("video_id"))
+                url, workdir, want_visual, meta.get("video_id"),
+                metadata=meta)
             return jsonify(metadata=meta, transcript=transcript,
                            source=source, visual=visual)
         except subprocess.TimeoutExpired:
@@ -4646,33 +4783,10 @@ def artifacts_delete_folder(folder_id):
     return jsonify(status="ok", **result)
 
 
-@app.get("/artifacts/notes/<note_id>/cards")
-def artifacts_cards_for_note(note_id):
-    return jsonify(cards=artifacts.cards_for_note(note_id))
-
-
-@app.get("/artifacts/cards/<card_id>")
-def artifacts_get_card(card_id):
-    card = artifacts.get_card(card_id)
-    if card is None:
-        return jsonify(error="card not found"), 404
-    return jsonify(card)
-
-
-@app.put("/artifacts/cards/<card_id>")
-def artifacts_put_card(card_id):
-    payload = request.get_json(silent=True)
-    if payload is None:
-        return jsonify(error="expected a JSON card body"), 400
-    if payload.get("id") != card_id:
-        return jsonify(error="body id must match the URL"), 400
-    return jsonify(artifacts.put_card(payload))
-
-
-@app.delete("/artifacts/cards/<card_id>")
-def artifacts_delete_card(card_id):
-    artifacts.delete_card(card_id)
-    return jsonify(status="ok")
+# Card CRUD routes moved to capabilities/learning/routes.py under
+# FLASHCARDS-BACKEND-SEPARATION.md Phase 3-A. The blueprint is registered
+# at the bottom of this file (see the `capabilities.learning` import), so
+# the URL surface is unchanged and no client migration is needed.
 
 
 @app.get("/artifacts/notes/<note_id>/chat")
@@ -4729,12 +4843,55 @@ def artifacts_clear_collection(collection):
 # oracle that judges a prompt template correct). One function, so "is this
 # capability active" has exactly one answer everywhere it's asked.
 
+def _capability_content_hash(name, manifest):
+    """§2 fix (CR-diagnose-error-session-2026-09-08.md): sha256 over the
+    manifest file's own bytes plus every prompt/schema file it references,
+    so a re-authored capability (files rewritten under the same name +
+    version -- exactly what happened to diagnose_error this session) hashes
+    differently from whatever was actually promoted. Reads straight from
+    disk rather than from the already-loaded `manifest` dict so this catches
+    a prompt/schema-only edit too, not just a manifest.json edit -- the real
+    diagnose_error bug (§1.2) was a PROMPT change, not a manifest change.
+    Used only to invalidate a stale capability_promotions row; never gates
+    anything else, and a missing/unreadable referenced file is skipped
+    rather than raised (this is a staleness check, not a second validation
+    pass -- validate_manifest already enforces the refs resolve)."""
+    h = hashlib.sha256()
+    manifest_path = _resolve_registry_ref(os.path.join("manifests", f"{name}.json"))
+    with open(manifest_path, "rb") as fh:
+        h.update(fh.read())
+    refs = [manifest.get("output", {}).get("schema")]
+    for stage in manifest.get("stages", []):
+        refs.append(stage.get("prompt_ref"))
+        refs.append(stage.get("schema_ref"))
+    for ref in refs:
+        if not ref:
+            continue
+        try:
+            path = _resolve_registry_ref(ref)
+            with open(path, "rb") as fh:
+                h.update(fh.read())
+        except (ManifestError, OSError):
+            continue
+    return h.hexdigest()
+
+
 def effective_status(manifest):
     """manifest is a loaded (dict) manifest, not just a name -- callers
-    already have one by the time they need this."""
+    already have one by the time they need this.
+
+    §2 fix: an active promotion only counts if its recorded manifest_hash
+    either matches the capability's CURRENT on-disk content, or is NULL (a
+    promotion written before this check existed -- grandfathered so this fix
+    does not silently demote anything already promoted, e.g. diagnose_error).
+    A hash mismatch means the registry files were rewritten after this
+    promotion was granted (a stale re-author, §2's actual bug) -- falls
+    through to the manifest's own `status` instead of trusting it."""
     promo = artifacts.get_active_promotion(manifest["name"], manifest["version"])
     if promo is not None:
-        return "active"
+        stored_hash = promo.get("manifest_hash")
+        if stored_hash is None or stored_hash == _capability_content_hash(manifest["name"], manifest):
+            return "active"
     return manifest.get("status", "proposed")
 
 
@@ -4903,7 +5060,9 @@ def promote_capability_route(name):
 
     promotion_id = uuid.uuid4().hex
     now = _now_iso()
-    artifacts.promote_capability(promotion_id, manifest["name"], manifest["version"], run_id, now)
+    manifest_hash = _capability_content_hash(manifest["name"], manifest)
+    artifacts.promote_capability(promotion_id, manifest["name"], manifest["version"], run_id, now,
+                                  manifest_hash=manifest_hash)
     return jsonify(status="promoted", id=promotion_id, name=manifest["name"],
                    version=manifest["version"], evidence_run_id=run_id,
                    promoted_at=now), 200
@@ -5157,6 +5316,14 @@ def author_capability_gap(gap_id):
     now = _now_iso()
     artifacts.mark_gap_authored(gap_id, now)
     return jsonify(id=gap_id, name=name, status="proposed", authored_at=now), 201
+
+
+# Learning vertical bootstrap (FLASHCARDS-BACKEND-SEPARATION.md Phase 3-A,
+# ADR-28). The single import site substrate has that names the vertical;
+# nothing else in server.py imports capabilities.learning.* by name.
+# Deleting the package produces an ImportError here and nowhere deeper.
+import capabilities.learning as _learning  # noqa: E402
+app.register_blueprint(_learning.routes.bp)
 
 
 if __name__ == "__main__":

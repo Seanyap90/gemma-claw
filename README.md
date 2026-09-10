@@ -30,8 +30,15 @@ ask a question ─▶ goclaw BM25 retrieves matching chunks ─▶ Gemma answers
 
 - Docker + Compose v2, NVIDIA GPU with `nvidia-container-toolkit`
   (verify: `docker run --rm --gpus all nvidia/cuda:12.6.0-base-ubuntu24.04 nvidia-smi`).
-- A Gemma 4 E4B GGUF on the host. Point `MODEL_DIR` / `LLAMA_MODEL` in `.env` at it.
-  (Default: `/home/seanai/account-mgt-agent/data/models/gemma-4-E4B-it-Q4_K_M.gguf`.)
+- A Gemma 4 E4B GGUF, in this repo's own `./models/` directory (gitignored,
+  provided out-of-band). Fetch it with:
+  ```bash
+  mkdir -p models
+  curl -L https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf \
+    -o models/gemma-4-E4B-it-Q4_K_M.gguf
+  ```
+  `MODEL_DIR` / `LLAMA_MODEL` in `.env` already point at it. Swapping models is a
+  `.env` edit only.
 
 ## Quick start
 
@@ -98,7 +105,7 @@ in `.env` (VA-1) — `init_models.sh`'s `BASE` URL follows HuggingFace's moving
   ≥ 12.8 at runtime (`unsatisfied condition: cuda>=12.8`), which this host's driver
   doesn't provide. We compile llama.cpp against `nvidia/cuda:12.1.1-devel` with
   `-DGGML_CUDA_ARCH=89` (Ada / RTX 4060); the binary then runs on any CUDA 12.x
-  driver via the NVIDIA container runtime. Mirrors `account-mgt-agent`'s approach.
+  driver via the NVIDIA container runtime.
 - **We build goclaw from a pinned commit with a small patch**
   (`goclaw/patches/0001-memory-autoreload.patch`), because upstream at this commit
   only indexes `memory/entries/` **at startup** — a transcript written mid-session

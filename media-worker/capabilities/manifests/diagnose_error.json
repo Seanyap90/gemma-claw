@@ -1,0 +1,42 @@
+{
+  "name": "diagnose_error",
+  "version": 1,
+  "status": "proposed",
+  "input": {
+    "type": "passage_set",
+    "scope": "passage_set"
+  },
+  "output": {
+    "type": "fix_report",
+    "schema": "schemas/diagnose_error.schema.json"
+  },
+  "worker_context": [
+    "gemma"
+  ],
+  "wall_clock_sec": 180,
+  "stages": [
+    {
+      "kind": "render",
+      "op": "format_passages",
+      "source": "input",
+      "output_as": "formatted",
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "fail"
+      }
+    },
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/diagnose_error.md",
+      "schema_ref": "schemas/diagnose_error.schema.json",
+      "output_as": "result",
+      "max_tokens": 2000,
+      "temperature": 0.3,
+      "timeout_sec": 90,
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      }
+    }
+  ]
+}

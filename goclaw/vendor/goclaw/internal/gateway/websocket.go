@@ -490,6 +490,117 @@ func (h *WebSocketHandler) handleChatAbort(conn *websocket.Conn, req JSONRPCRequ
 type chatConfirmParams struct {
 	ProposalID string `json:"proposalId"`
 	Confirm    bool   `json:"confirm"`
+	// SourceIds (Task 3, CR-diagnose-error-session-2026-09-08.md §4.5
+	// follow-on): the CLIENT's already-known scope for a folder/scope chat
+	// confirmation -- e.g. LibraryChat.tsx's resolveFolderScope() result.
+	// Optional; empty for note chat and corpus chat, where there is either
+	// exactly one source or deliberately no scope. When present, it wins
+	// over any source_id the model's propose_capability arguments carried
+	// -- R1's whole thesis is "don't trust the small model to enumerate or
+	// preserve a scope it was handed," so a passage_set retrieval scoped by
+	// a folder chat MUST be scoped by what the client already resolved, not
+	// by whatever the model chose to echo back into its proposal.
+	SourceIds []string `json:"sourceIds"`
+}
+
+// capabilityScopeListing is the subset of GET /capabilities' response this
+// file needs -- just enough to learn a capability's input.scope before
+// deciding how to build the run body. Kept separate from
+// internal/tools/capability_proposal.go's own listing struct: different
+// package, and this one only needs the scope field, not runnable/status.
+type capabilityScopeListing struct {
+	Capabilities []struct {
+		Name  string `json:"name"`
+		Input struct {
+			Scope string `json:"scope"`
+		} `json:"input"`
+	} `json:"capabilities"`
+}
+
+// lookupCapabilityScope fetches the live registry and returns the named
+// capability's input.scope ("source", "passage_set", or "answer"). Returns
+// "" with no error if the capability isn't found or the registry is
+// unreachable -- callers fall back to the original raw-forward behavior in
+// that case, since the run route enforces its own body-shape requirements
+// regardless of what this lookup returns.
+func (h *WebSocketHandler) lookupCapabilityScope(ctx context.Context, baseURL, apiKey, name string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/capabilities", nil)
+	if err != nil {
+		return "", err
+	}
+	if apiKey != "" {
+		req.Header.Set("X-API-Key", apiKey)
+	}
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("capability registry returned %d", resp.StatusCode)
+	}
+	var listing capabilityScopeListing
+	if err := json.Unmarshal(body, &listing); err != nil {
+		return "", err
+	}
+	for _, c := range listing.Capabilities {
+		if c.Name == name {
+			return c.Input.Scope, nil
+		}
+	}
+	return "", nil
+}
+
+// retrievePassages calls media-worker's own /retrieve route -- the same
+// call Capabilities.tsx's operator UI makes client-side before running a
+// passage_set capability (ckoRetrieve(question, {sourceId, n:8})). Doing it
+// here, server-side, is what closes CR-chat-invocation-findings-2026-09-06
+// .md §2.2: propose_capability's arguments can carry a question (and
+// optionally a source_id) but never retrieved passage content -- the model
+// has no chunk objects to copy into a tool call. This is the one place
+// that turns a question into passages before forwarding to the run route.
+//
+// sourceIDs (Task 3, plural): 0 elements = corpus-wide (today's note-scope
+// "no source_id" and corpus-scope behavior, unchanged); 1 element = the
+// note-scope case (a single model-emitted source_id, wrapped); >1 = a
+// folder scope's resolved source-id set, which media-worker's /retrieve
+// treats identically to a single id via the same `source_ids` array field
+// (server.py's /retrieve route, P11-3/ADR-21) -- there is no separate
+// server-side code path to keep in sync for the multi-id case.
+func (h *WebSocketHandler) retrievePassages(ctx context.Context, baseURL, apiKey, question string, sourceIDs []string) ([]json.RawMessage, error) {
+	payload := map[string]any{"q": question, "n": 8}
+	if len(sourceIDs) > 0 {
+		payload["source_ids"] = sourceIDs
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/retrieve", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("X-API-Key", apiKey)
+	}
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("retrieve returned %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return nil, err
+	}
+	return parsed.Results, nil
 }
 
 // handleChatConfirm (P7-2, NITRO-CKO-BACKLOG.md; ADR-11) is the ONLY code
@@ -556,11 +667,96 @@ func (h *WebSocketHandler) handleChatConfirm(conn *websocket.Conn, req JSONRPCRe
 	baseURL, apiKey := h.capabilitiesURL, h.capabilitiesAPIKey
 	h.mu.RUnlock()
 
-	body := proposal.Arguments
-	if len(body) == 0 {
-		body = json.RawMessage(`{}`)
+	ctx := context.Background()
+	scope, scopeErr := h.lookupCapabilityScope(ctx, baseURL, apiKey, proposal.Name)
+	if scopeErr != nil {
+		scope = "" // registry unreachable -- fall through to raw-forward below
 	}
-	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+
+	var args map[string]any
+	_ = json.Unmarshal(proposal.Arguments, &args)
+
+	var body json.RawMessage
+	switch scope {
+	case "answer":
+		// No established path retrieves "the passages a specific answer was
+		// grounded on" from a bare proposal -- claim_verify is the only
+		// thing that reaches this scope today, and it reuses passages
+		// already in memory from the same chat turn (noteChat.ts's
+		// maybeVerifyClaims), which propose_capability has no access to.
+		// Even the operator UI (Capabilities.tsx) refuses to trial-run this
+		// scope. Fail clearly instead of forwarding a body the run route
+		// will 400 on (CR-chat-invocation-findings-2026-09-06.md §2.2/§2.4).
+		sess.Append(session.UserMessageEntry(fmt.Sprintf(
+			"[Confirmed capability %q (proposal %s), but 'answer'-scoped capabilities cannot "+
+				"be run from chat confirmation yet -- this needs dedicated support that does "+
+				"not exist. Nothing was run.]", proposal.Name, params.ProposalID)))
+		writeJSON(conn, JSONRPCResponse{
+			JSONRPC: "2.0",
+			Result: map[string]any{"ok": true, "executed": false,
+				"error": "answer-scoped capabilities are not runnable via chat confirmation"},
+			ID: req.ID,
+		})
+		return
+	case "passage_set":
+		question, _ := args["question"].(string)
+		if question == "" {
+			sess.Append(session.UserMessageEntry(fmt.Sprintf(
+				"[Confirmed capability %q (proposal %s), but no question was supplied to "+
+					"retrieve passages against. Nothing was run.]", proposal.Name, params.ProposalID)))
+			writeJSON(conn, JSONRPCResponse{
+				JSONRPC: "2.0",
+				Result:  map[string]any{"ok": true, "executed": false, "error": "missing_question"},
+				ID:      req.ID,
+			})
+			return
+		}
+		// Task 3 (scope-fidelity fix): the client-supplied scope always
+		// wins when present -- a folder chat confirmation carries the
+		// resolved source-id SET, and trusting it instead of the model's
+		// own arguments is what prevents retrieval falling through to
+		// corpus-wide and leaking outside the folder (the R1 scope
+		// contract). Falls back to the model-emitted scalar source_id
+		// (note chat's existing, unchanged shape) only when the client
+		// didn't supply a scope at all.
+		sourceIDs := params.SourceIds
+		if len(sourceIDs) == 0 {
+			if sourceID, _ := args["source_id"].(string); sourceID != "" {
+				sourceIDs = []string{sourceID}
+			}
+		}
+		passages, err := h.retrievePassages(ctx, baseURL, apiKey, question, sourceIDs)
+		if err != nil {
+			sess.Append(session.UserMessageEntry(fmt.Sprintf(
+				"[Confirmed capability %q (proposal %s), but retrieving passages failed: %v.]",
+				proposal.Name, params.ProposalID, err)))
+			writeJSON(conn, JSONRPCResponse{
+				JSONRPC: "2.0",
+				Result:  map[string]any{"ok": true, "executed": false, "error": err.Error()},
+				ID:      req.ID,
+			})
+			return
+		}
+		if len(passages) == 0 {
+			sess.Append(session.UserMessageEntry(fmt.Sprintf(
+				"[Confirmed capability %q (proposal %s), but retrieval found no passages for "+
+					"%q. Nothing was run.]", proposal.Name, params.ProposalID, question)))
+			writeJSON(conn, JSONRPCResponse{
+				JSONRPC: "2.0",
+				Result:  map[string]any{"ok": true, "executed": false, "error": "missing_passages"},
+				ID:      req.ID,
+			})
+			return
+		}
+		body, _ = json.Marshal(map[string]any{"passages": passages, "question": question})
+	default: // "source", unknown, or lookup failed -- original raw-forward behavior
+		body = proposal.Arguments
+		if len(body) == 0 {
+			body = json.RawMessage(`{}`)
+		}
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		baseURL+"/capabilities/"+proposal.Name+"/run", bytes.NewReader(body))
 	if err != nil {
 		writeJSON(conn, JSONRPCResponse{
@@ -594,10 +790,17 @@ func (h *WebSocketHandler) handleChatConfirm(conn *websocket.Conn, req JSONRPCRe
 		"[The user confirmed the proposed capability %q (proposal %s). media-worker responded %d: %s]",
 		proposal.Name, params.ProposalID, resp.StatusCode, string(respBody))))
 
+	// §2.4: `executed` used to be hardcoded true for any response that made
+	// it back over HTTP, so a 400 (e.g. missing_passages) looked identical
+	// to a 202 to the frontend -- the chat UI showed "Confirmed — running."
+	// on a run that had already failed. The run route's only success code
+	// is 202; anything else means nothing was actually queued.
+	executed := resp.StatusCode == http.StatusAccepted
+
 	writeJSON(conn, JSONRPCResponse{
 		JSONRPC: "2.0",
 		Result: map[string]any{
-			"ok": true, "executed": true,
+			"ok": true, "executed": executed,
 			"status": resp.StatusCode, "result": json.RawMessage(respBody),
 		},
 		ID: req.ID,

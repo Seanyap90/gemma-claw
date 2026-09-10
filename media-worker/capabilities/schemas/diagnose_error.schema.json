@@ -1,0 +1,47 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "error_summary",
+    "fix_steps",
+    "corrected_example",
+    "verify_command",
+    "corpus_citation"
+  ],
+  "properties": {
+    "error_summary": {
+      "type": "string"
+    },
+    "fix_steps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "corrected_example": {
+      "type": "string"
+    },
+    "verify_command": {
+      "type": "string"
+    },
+    "corpus_citation": {
+      "type": "object",
+      "required": [
+        "source_id",
+        "chunk_index",
+        "timestamp"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string"
+        },
+        "chunk_index": {
+          "type": "integer"
+        },
+        "timestamp": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

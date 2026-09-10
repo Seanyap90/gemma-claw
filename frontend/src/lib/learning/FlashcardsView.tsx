@@ -10,16 +10,15 @@ import {
   RefreshCw,
   Sparkles,
 } from "lucide-react";
-import { useApp } from "../lib/app";
-import { contentFor } from "../lib/generation";
-import { generateFlashcardsJob } from "../lib/generation/pipeline";
-import { ckoRunCapability, ckoPollCapabilityRun } from "../lib/cko/client";
-import { stampGeneratedCards } from "../lib/generation/identity";
-import { uuid } from "../lib/ids";
-import { newCardState } from "../lib/study/fsrs";
-import { bucketOf, reviewCard, studyOrder, type Rating } from "../lib/study/fsrs";
-import { JobProgress } from "./JobProgress";
-import type { Flashcard, Job, Note } from "../lib/types";
+import { useApp } from "../app";
+import { contentFor } from "../generation";
+import { generateFlashcardsJob } from "./generation";
+import { ckoRunCapability, ckoPollCapabilityRun } from "../cko/client";
+import { stampGeneratedCards } from "../generation/identity";
+import { uuid } from "../ids";
+import { newCardState, bucketOf, reviewCard, studyOrder, type Rating } from "./fsrs";
+import { JobProgress } from "../../components/JobProgress";
+import type { Flashcard, Job, Note } from "../types";
 
 const RATINGS: { rating: Rating; label: string; className: string }[] = [
   {

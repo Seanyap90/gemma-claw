@@ -10,6 +10,11 @@ import "./styles/theme.css";
 import App from "./App";
 import { AppProvider } from "./lib/app";
 import { applyTheme, getTheme } from "./lib/theme";
+// Wires the learning vertical's registrations into substrate registries
+// (ADR-28, FLASHCARDS-BACKEND-SEPARATION.md Phase 2). Imported for side
+// effects only; deleting src/lib/learning/ breaks compilation here and
+// nowhere deeper (the extraction-readiness test in spec §5).
+import "./lib/learning";
 
 applyTheme(getTheme());
 

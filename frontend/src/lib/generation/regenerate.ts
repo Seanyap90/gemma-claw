@@ -11,8 +11,8 @@
    (genHash/stableKey at generation time); this is the "revisit" its own
    comment on `blockStableKeyFor` points to. */
 
-import type { Block, Flashcard } from "../types";
-import { blockStableKeyFor, cardStableKeys, duplicateStableKeys, genHashFor, stampGeneratedCards } from "./identity";
+import type { Block } from "../types";
+import { blockStableKeyFor, duplicateStableKeys, genHashFor } from "./identity";
 
 /* ---- Blocks --------------------------------------------------------------- */
 
@@ -78,46 +78,5 @@ export function mergeBlocks(oldBlocks: Block[], newBlocks: Block[]): Block[] {
   return [...merged, ...orphanedProtected];
 }
 
-/* ---- Cards ------------------------------------------------------------------ */
-
-/** I-NC9: merges freshly generated cards with a note's existing ones, matched
- *  by `cardStableKeys` (the provenance triple + ordinal). A matched card
- *  keeps every scheduling field (and `id`) from the OLD card -- so its FSRS
- *  history survives (AC-10) -- and takes content fields from the NEW card. A
- *  new card with no match is a genuinely new card. An old card with no match,
- *  including one whose triple never resolved (`stableKey` absent -- I-NC9:
- *  "an absent key never auto-matches"), is retired rather than deleted, by
- *  setting `retiredAt` if not already set. */
-export function mergeCards(oldCards: Flashcard[], newCards: Flashcard[]): Flashcard[] {
-  const oldKeys = cardStableKeys(oldCards);
-  const oldByKey = new Map<string, Flashcard>();
-  oldKeys.forEach((k, i) => {
-    if (k != null) oldByKey.set(k, oldCards[i]);
-  });
-
-  const stampedNew = stampGeneratedCards(newCards);
-  const matchedOldKeys = new Set<string>();
-  const merged = stampedNew.map((nc) => {
-    const old = nc.stableKey != null ? oldByKey.get(nc.stableKey) : undefined;
-    if (!old) return nc;
-    matchedOldKeys.add(nc.stableKey!);
-    return {
-      ...nc,
-      id: old.id,
-      due: old.due,
-      stability: old.stability,
-      difficulty: old.difficulty,
-      reps: old.reps,
-      lapses: old.lapses,
-      lastReview: old.lastReview,
-      state: old.state,
-      retiredAt: undefined, // a card matched again is back in use
-    };
-  });
-
-  const retired = oldCards
-    .filter((c, i) => (oldKeys[i] == null || !matchedOldKeys.has(oldKeys[i]!)) && c.retiredAt == null)
-    .map((c) => ({ ...c, retiredAt: Date.now() }));
-
-  return [...merged, ...retired];
-}
+/* mergeCards moved to lib/learning/generation.ts under
+   FLASHCARDS-BACKEND-SEPARATION.md Phase 1-3. */

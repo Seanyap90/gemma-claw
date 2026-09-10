@@ -152,7 +152,14 @@ export default function LibraryChat() {
   async function resolveProposal(turnId: string, proposal: CapabilityProposal, confirm: boolean) {
     try {
       const client = await getGoclawClient();
-      await client.chatConfirm(proposal.proposalId, confirm);
+      // Task 3: folder scope's resolved source-id set, so handleChatConfirm
+      // scopes passage_set retrieval to it instead of trusting whatever the
+      // model's proposal arguments carried -- undefined for whole-library
+      // chat, where there is deliberately no scope to enforce.
+      const sourceIds = scopeFolderId
+        ? resolveFolderScope(folders, notes, scopeFolderId).sourceIds
+        : undefined;
+      await client.chatConfirm(proposal.proposalId, confirm, sourceIds);
       setTurns((t) =>
         t.map((x) =>
           x.id === turnId ? { ...x, proposalResolution: confirm ? "confirmed" : "denied" } : x,

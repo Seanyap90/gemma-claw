@@ -13,10 +13,18 @@ gochat_frame_current_situation.png
 *.md
 !README.md
 !goclaw/workspace-default/IDENTITY.md
+!goclaw/workspace-operator/IDENTITY.md
 !NITRO-CKO-SPEC.md
 !NITRO-CKO-BACKLOG.md
 !DE2E-SPEC.md
 !DE2E-BACKLOG.md
+# Capability prompts are data, not working notes (I-NC31) -- the blanket
+# *.md rule above was silently excluding every one of them, so none of the
+# seven pre-existing capability prompts (claim_verify.md, coverage_report.md,
+# etc.) were ever actually tracked. Found 2026-09-07 while committing
+# diagnose_error.md.
+!media-worker/capabilities/prompts/*.md
+
 # Vendored/transferred source trees are faithful copies of someone else's
 # project, not this project's working notes -- their markdown (docs, test
 # fixtures) is source, and the blanket rule above must not eat it silently.
@@ -50,3 +58,6 @@ media-worker/tests_e2e/fixtures/entries/
 media-worker/tests_e2e/fixtures/frames/
 media-worker/tests_e2e/fixtures/artifacts_snapshot.json
 media-worker/tests_e2e/fixtures/__pycache__/
+.env-snapshots/
+# Project-owned model weights (GGUF), provided out-of-band -- never committed.
+models/

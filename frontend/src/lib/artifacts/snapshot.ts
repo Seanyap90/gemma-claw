@@ -25,7 +25,7 @@
    job left running across a restart. */
 
 import type { Repo } from "../db";
-import type { ChatTurn, Flashcard, Folder, Note } from "../types";
+import type { ChatTurn, Folder, Note } from "../types";
 
 /* Mirrors the `kind` + `version` guard the two existing bundle formats use
    (lib/import.ts, lib/cko/importBundle.ts), and the constants artifacts.py
@@ -34,36 +34,99 @@ import type { ChatTurn, Flashcard, Folder, Note } from "../types";
 export const ARTIFACTS_SNAPSHOT_KIND = "knowledgeos-artifacts-snapshot";
 export const ARTIFACTS_SNAPSHOT_VERSION = 1;
 
+/* On-disk snapshot shape. The three substrate fields (notes/folders/chat)
+   are typed explicitly; anything else lives under its registered field
+   name via `SnapshotContributor` — the learning vertical contributes
+   `cards`, and any future vertical adds its own. That extension point is
+   FLASHCARDS-BACKEND-SEPARATION.md Phase 2-3 (ADR-28). */
 export interface ArtifactsSnapshot {
   kind: string;
   version: number;
   createdAt?: number;
   notes: Note[];
   folders: Folder[];
-  cards: Flashcard[];
   chat: ChatTurn[];
+  /* Additional contributor arrays land here, keyed by contributor `field`. */
+  [k: string]: unknown;
 }
+
+/* A vertical-contributed snapshot section. `field` is the top-level snapshot
+   key (e.g. "cards"); `order` decides restore ordering (lower first) so a
+   contributor whose rows conceptually depend on notes can register after
+   the notes contributor. `count` supplies the entry for `SnapshotCounts`. */
+export interface SnapshotContributor<T = unknown> {
+  field: string;
+  order: number;
+  read: (repo: Repo) => Promise<T[]>;
+  write: (repo: Repo, items: T[]) => Promise<void>;
+  count?: (items: T[]) => number;
+}
+
+const CONTRIBUTORS: SnapshotContributor[] = [];
+
+export function registerSnapshotContributor<T>(c: SnapshotContributor<T>): void {
+  if (CONTRIBUTORS.some((existing) => existing.field === c.field)) return;
+  CONTRIBUTORS.push(c as SnapshotContributor);
+}
+
+/* Substrate contributors: notes, folders, chat. Ordering below is deliberate
+   — folders first so notes' folderId references resolve, notes before any
+   note-scoped rows, chat last (independent). Vertical contributors register
+   after (higher `order`) so their rows land after notes. */
+registerSnapshotContributor<Folder>({
+  field: "folders",
+  order: 10,
+  read: (repo) => repo.listFolders(),
+  write: async (repo, items) => {
+    for (const f of items) await repo.putFolder(f);
+  },
+});
+registerSnapshotContributor<Note>({
+  field: "notes",
+  order: 20,
+  read: (repo) => repo.listNotes(),
+  write: async (repo, items) => {
+    for (const n of items) await repo.putNote(n);
+  },
+});
+registerSnapshotContributor<ChatTurn>({
+  field: "chat",
+  order: 40,
+  read: (repo) => repo.allChat(),
+  write: async (repo, items) => {
+    for (const t of items) await repo.putChat(t);
+  },
+});
 
 export interface SnapshotCounts {
   notes: number;
   blocks: number;
-  cards: number;
   chat: number;
   folders: number;
+  /* Vertical-contributed counts (e.g. cards) land here under the
+     contributor's `field` name. */
+  [k: string]: number;
 }
 
 export function countsOf(snapshot: ArtifactsSnapshot): SnapshotCounts {
-  return {
+  const counts: SnapshotCounts = {
     notes: snapshot.notes.length,
     blocks: snapshot.notes.reduce((n, note) => n + note.blocks.length, 0),
-    cards: snapshot.cards.length,
     chat: snapshot.chat.length,
     folders: snapshot.folders.length,
   };
+  for (const c of CONTRIBUTORS) {
+    if (c.field === "notes" || c.field === "folders" || c.field === "chat") continue;
+    const items = (snapshot[c.field] as unknown[]) ?? [];
+    counts[c.field] = c.count ? c.count(items as never[]) : items.length;
+  }
+  return counts;
 }
 
 /** Runtime guard so an unrelated JSON file fails cleanly rather than
- *  overwriting a library with nonsense. */
+ *  overwriting a library with nonsense. Vertical fields are optional (an old
+ *  snapshot written before the vertical existed still loads), so only the
+ *  substrate fields are structurally required. */
 export function isArtifactsSnapshot(x: unknown): x is ArtifactsSnapshot {
   if (!x || typeof x !== "object") return false;
   const s = x as Record<string, unknown>;
@@ -72,7 +135,6 @@ export function isArtifactsSnapshot(x: unknown): x is ArtifactsSnapshot {
     s.version === ARTIFACTS_SNAPSHOT_VERSION &&
     Array.isArray(s.notes) &&
     Array.isArray(s.folders) &&
-    Array.isArray(s.cards) &&
     Array.isArray(s.chat)
   );
 }
@@ -82,21 +144,19 @@ export function isArtifactsSnapshot(x: unknown): x is ArtifactsSnapshot {
  *  the dual-read window ("retained read-only, not deleted"), so the migration
  *  direction only ever reads. */
 export async function buildSnapshot(repo: Repo): Promise<ArtifactsSnapshot> {
-  const [notes, folders, cards, chat] = await Promise.all([
-    repo.listNotes(),
-    repo.listFolders(),
-    repo.allCards(),
-    repo.allChat(),
-  ]);
-  return {
+  const parts = await Promise.all(
+    CONTRIBUTORS.map(async (c) => [c.field, await c.read(repo)] as const),
+  );
+  const snapshot: ArtifactsSnapshot = {
     kind: ARTIFACTS_SNAPSHOT_KIND,
     version: ARTIFACTS_SNAPSHOT_VERSION,
     createdAt: Date.now(),
-    notes,
-    folders,
-    cards,
-    chat,
+    notes: [],
+    folders: [],
+    chat: [],
   };
+  for (const [field, items] of parts) snapshot[field] = items;
+  return snapshot;
 }
 
 /** Write a snapshot back into IndexedDB, replacing what's there.
@@ -115,9 +175,10 @@ export async function restoreSnapshot(
     throw new Error("Not a valid KnowledgeOS library snapshot.");
   }
   await repo.clearLibrary();
-  for (const f of snapshot.folders) await repo.putFolder(f);
-  for (const n of snapshot.notes) await repo.putNote(n);
-  await repo.putCards(snapshot.cards);
-  for (const t of snapshot.chat) await repo.putChat(t);
+  const ordered = [...CONTRIBUTORS].sort((a, b) => a.order - b.order);
+  for (const c of ordered) {
+    const items = (snapshot[c.field] as unknown[]) ?? [];
+    await c.write(repo, items as never[]);
+  }
   return countsOf(snapshot);
 }

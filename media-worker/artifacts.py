@@ -183,13 +183,22 @@ CREATE INDEX IF NOT EXISTS capability_runs_manifest
 -- follows the retiredAt convention P3-5's cards already use elsewhere in
 -- this codebase: append a revocation, never delete the promotion, so the
 -- evidence of what was promoted and when survives being turned off.
+-- manifest_hash (§2 fix, CR-diagnose-error-session-2026-09-08.md): a sha256
+-- over the manifest file's own bytes plus every prompt/schema file it
+-- references, taken at promotion time. NULL on rows written before this
+-- column existed (deliberately left NULL by the migration below, never
+-- backfilled) -- effective_status() treats NULL as a legacy promotion it
+-- still trusts, so this closes the bypass for capabilities promoted AFTER
+-- the fix ships without silently changing any already-promoted capability's
+-- current active/runnable state.
 CREATE TABLE IF NOT EXISTS capability_promotions (
   id TEXT PRIMARY KEY,
   manifest_name TEXT NOT NULL,
   manifest_version INTEGER NOT NULL,
   evidence_run_id TEXT NOT NULL,
   promoted_at INTEGER NOT NULL,
-  revoked_at INTEGER
+  revoked_at INTEGER,
+  manifest_hash TEXT
 );
 
 CREATE INDEX IF NOT EXISTS capability_promotions_lookup
@@ -313,6 +322,7 @@ ADDED_COLUMNS = (
     ("capability_gaps", "draft_prompt", "TEXT"),
     ("capability_gaps", "draft_schema", "TEXT"),
     ("capability_gaps", "authored_at", "INTEGER"),
+    ("capability_promotions", "manifest_hash", "TEXT"),
 )
 
 
@@ -1232,6 +1242,7 @@ def _row_to_promotion(r):
         "evidence_run_id": r["evidence_run_id"],
         "promoted_at": r["promoted_at"],
         "revoked_at": r["revoked_at"],
+        "manifest_hash": r["manifest_hash"],
     }
 
 
@@ -1253,21 +1264,28 @@ def get_active_promotion(manifest_name, manifest_version):
         conn.close()
 
 
-def promote_capability(promotion_id, manifest_name, manifest_version, evidence_run_id, now):
+def promote_capability(promotion_id, manifest_name, manifest_version, evidence_run_id, now,
+                        manifest_hash=None):
     """Idempotent: a second promote of an already-(un-revoked)-promoted
     (name, version) is the caller's job to detect first (server.py checks
     get_active_promotion before calling this), matching /correct/promote's
     own "no auto-promotion, only trusts a caller-declared input" posture --
-    this function only ever appends."""
+    this function only ever appends.
+
+    manifest_hash (§2 fix): the content hash of what's being promoted RIGHT
+    NOW, so a later re-authored manifest under the same (name, version) can
+    be told apart from what this promotion actually vouched for. Optional
+    (defaults NULL) only so old call sites don't break; server.py's route
+    always supplies it."""
     conn = connect()
     try:
         with conn:
             conn.execute(
                 """INSERT INTO capability_promotions
                    (id, manifest_name, manifest_version, evidence_run_id,
-                    promoted_at, revoked_at)
-                   VALUES (?,?,?,?,?,NULL)""",
-                (promotion_id, manifest_name, manifest_version, evidence_run_id, now),
+                    promoted_at, revoked_at, manifest_hash)
+                   VALUES (?,?,?,?,?,NULL,?)""",
+                (promotion_id, manifest_name, manifest_version, evidence_run_id, now, manifest_hash),
             )
     finally:
         conn.close()

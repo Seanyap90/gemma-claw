@@ -96,6 +96,10 @@ services:
       - SMOLVLM_FRAME_HEIGHT=${SMOLVLM_FRAME_HEIGHT:-448}
       - SMOLVLM_FRAME_PAD=${SMOLVLM_FRAME_PAD:-1}
       - SMOLVLM_SOURCE_MAX_HEIGHT=${SMOLVLM_SOURCE_MAX_HEIGHT:-480}
+      # CH-D1: 0/off by default (inert -- SPEC CH-I1). ±15s (or the gate's
+      # winning window) activates transcript-context injection into the
+      # visual prompt.
+      - VISUAL_CTX_WINDOW_SEC=${VISUAL_CTX_WINDOW_SEC:-0}
       # VA-7: ctx-size is now configurable (was hardcoded 4096); default unchanged.
       - SMOLVLM_CTX_SIZE=${SMOLVLM_CTX_SIZE:-4096}
       # QV: model swap plumbing (all inert until set — SPEC I-QV1). Compose's
@@ -230,6 +234,10 @@ services:
     volumes:
       - ./goclaw/goclaw.json5:/home/goclaw/.goclaw/goclaw.json5:ro
       - ./goclaw/workspace-default:/home/goclaw/.goclaw/workspace-default:ro
+      # Operator-agent workspace (ADR-29, OPERATOR-CHAT-SPEC.md Phase 1):
+      # same mount pattern as the default workspace, so the container sees
+      # the operator's IDENTITY.md at the path goclaw.json5 references.
+      - ./goclaw/workspace-operator:/home/goclaw/.goclaw/workspace-operator:ro
       - goclaw-memory:/home/goclaw/.goclaw/memory
       - goclaw-sessions:/home/goclaw/.goclaw/sessions
     restart: unless-stopped
