@@ -202,9 +202,19 @@ export class GoclawClient {
    *  comment -- goclaw/vendor/goclaw/internal/gateway/websocket.go);
    *  confirm=false records the decline. Either way the proposal is
    *  single-use server-side, so calling this twice for the same
-   *  proposalId rejects the second call. */
-  chatConfirm(proposalId: string, confirm: boolean): Promise<ChatConfirmResult> {
-    return this.call("chat.confirm", { proposalId, confirm });
+   *  proposalId rejects the second call.
+   *
+   *  sourceIds (Task 3, CR-diagnose-error-session-2026-09-08.md §4.5
+   *  follow-on): the caller's already-resolved scope for a folder/scope
+   *  chat confirmation. Optional -- omit for note chat (one implicit
+   *  source) and corpus chat (deliberately unscoped). When present,
+   *  handleChatConfirm scopes passage_set retrieval to this set instead of
+   *  whatever source_id the model's proposal arguments carried, which is
+   *  what keeps a folder-scoped capability run from leaking outside the
+   *  folder (the model is never trusted to enumerate or preserve a scope
+   *  it was handed -- R1's thesis, applied here). */
+  chatConfirm(proposalId: string, confirm: boolean, sourceIds?: string[]): Promise<ChatConfirmResult> {
+    return this.call("chat.confirm", { proposalId, confirm, sourceIds });
   }
 
   sessionList(agentId?: string): Promise<{ sessions: SessionInfo[] }> {

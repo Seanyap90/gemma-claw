@@ -4746,12 +4746,55 @@ def artifacts_clear_collection(collection):
 # oracle that judges a prompt template correct). One function, so "is this
 # capability active" has exactly one answer everywhere it's asked.
 
+def _capability_content_hash(name, manifest):
+    """§2 fix (CR-diagnose-error-session-2026-09-08.md): sha256 over the
+    manifest file's own bytes plus every prompt/schema file it references,
+    so a re-authored capability (files rewritten under the same name +
+    version -- exactly what happened to diagnose_error this session) hashes
+    differently from whatever was actually promoted. Reads straight from
+    disk rather than from the already-loaded `manifest` dict so this catches
+    a prompt/schema-only edit too, not just a manifest.json edit -- the real
+    diagnose_error bug (§1.2) was a PROMPT change, not a manifest change.
+    Used only to invalidate a stale capability_promotions row; never gates
+    anything else, and a missing/unreadable referenced file is skipped
+    rather than raised (this is a staleness check, not a second validation
+    pass -- validate_manifest already enforces the refs resolve)."""
+    h = hashlib.sha256()
+    manifest_path = _resolve_registry_ref(os.path.join("manifests", f"{name}.json"))
+    with open(manifest_path, "rb") as fh:
+        h.update(fh.read())
+    refs = [manifest.get("output", {}).get("schema")]
+    for stage in manifest.get("stages", []):
+        refs.append(stage.get("prompt_ref"))
+        refs.append(stage.get("schema_ref"))
+    for ref in refs:
+        if not ref:
+            continue
+        try:
+            path = _resolve_registry_ref(ref)
+            with open(path, "rb") as fh:
+                h.update(fh.read())
+        except (ManifestError, OSError):
+            continue
+    return h.hexdigest()
+
+
 def effective_status(manifest):
     """manifest is a loaded (dict) manifest, not just a name -- callers
-    already have one by the time they need this."""
+    already have one by the time they need this.
+
+    §2 fix: an active promotion only counts if its recorded manifest_hash
+    either matches the capability's CURRENT on-disk content, or is NULL (a
+    promotion written before this check existed -- grandfathered so this fix
+    does not silently demote anything already promoted, e.g. diagnose_error).
+    A hash mismatch means the registry files were rewritten after this
+    promotion was granted (a stale re-author, §2's actual bug) -- falls
+    through to the manifest's own `status` instead of trusting it."""
     promo = artifacts.get_active_promotion(manifest["name"], manifest["version"])
     if promo is not None:
-        return "active"
+        stored_hash = promo.get("manifest_hash")
+        if stored_hash is None or stored_hash == _capability_content_hash(manifest["name"], manifest):
+            return "active"
     return manifest.get("status", "proposed")
 
 
@@ -4920,7 +4963,9 @@ def promote_capability_route(name):
 
     promotion_id = uuid.uuid4().hex
     now = _now_iso()
-    artifacts.promote_capability(promotion_id, manifest["name"], manifest["version"], run_id, now)
+    manifest_hash = _capability_content_hash(manifest["name"], manifest)
+    artifacts.promote_capability(promotion_id, manifest["name"], manifest["version"], run_id, now,
+                                  manifest_hash=manifest_hash)
     return jsonify(status="promoted", id=promotion_id, name=manifest["name"],
                    version=manifest["version"], evidence_run_id=run_id,
                    promoted_at=now), 200

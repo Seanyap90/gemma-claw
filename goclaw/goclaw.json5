@@ -57,7 +57,18 @@
         "name": "OperatorAgent",
         "model": "llama/local-model",
         "workspace": "/home/goclaw/.goclaw/workspace-operator",
-        "maxTurns": 6,
+        // 6 (copied from the library agent when this profile was added,
+        // ADR-29) is too tight for this agent's actual job: the capability
+        // lifecycle is a list_capabilities -> request_capability ->
+        // draft_capability -> author_capability chain, each call plus its
+        // result plus reasoning consumes a turn, and a single "agent
+        // exceeded maximum turns" run has already been observed hitting
+        // this ceiling mid-lifecycle. Raised, not removed (0 would fall
+        // through to the framework default of 25 -- fine, but an explicit
+        // number here documents the reasoning instead of relying on a
+        // silent default). The library agent's simpler single-shot
+        // retrieve-and-answer loop is untouched at 6.
+        "maxTurns": 20,
         "tools": {
           "allow": ["bash", "propose_capability", "request_capability"]
         }

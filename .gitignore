@@ -18,6 +18,13 @@ gochat_frame_current_situation.png
 !NITRO-CKO-BACKLOG.md
 !DE2E-SPEC.md
 !DE2E-BACKLOG.md
+# Capability prompts are data, not working notes (I-NC31) -- the blanket
+# *.md rule above was silently excluding every one of them, so none of the
+# seven pre-existing capability prompts (claim_verify.md, coverage_report.md,
+# etc.) were ever actually tracked. Found 2026-09-07 while committing
+# diagnose_error.md.
+!media-worker/capabilities/prompts/*.md
+
 # Vendored/transferred source trees are faithful copies of someone else's
 # project, not this project's working notes -- their markdown (docs, test
 # fixtures) is source, and the blanket rule above must not eat it silently.
