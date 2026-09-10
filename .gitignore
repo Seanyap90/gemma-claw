@@ -51,3 +51,6 @@ media-worker/tests_e2e/fixtures/entries/
 media-worker/tests_e2e/fixtures/frames/
 media-worker/tests_e2e/fixtures/artifacts_snapshot.json
 media-worker/tests_e2e/fixtures/__pycache__/
+.env-snapshots/
+# Project-owned model weights (GGUF), provided out-of-band -- never committed.
+models/
