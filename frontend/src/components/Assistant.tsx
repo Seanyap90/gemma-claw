@@ -4,8 +4,8 @@ import { chatAnswer } from "../lib/generation";
 import { GoclawClient } from "../lib/chat/goclawClient";
 import { askAboutSource, type CapabilityProposal, type CapabilityGap, type RecentTurn } from "../lib/chat/noteChat";
 import { uuid, now } from "../lib/ids";
-import type { AnnotatedAnswer, ChatTurn, Note } from "../lib/types";
-import { Bubble, ChatInput, CapabilityProposalCard, CapabilityGapCard, ClaimVerificationCard, type Attachment } from "./chat/ChatWidgets";
+import type { AnnotatedAnswer, ChatTurn, GeneralReference, Note, SynthesizedAnswer } from "../lib/types";
+import { Bubble, ChatInput, CapabilityProposalCard, CapabilityGapCard, ClaimVerificationCard, GeneralReferenceCard, SynthesizedAnswerCard, type Attachment } from "./chat/ChatWidgets";
 
 /* Shared chat surface. `hero` = the full-page chat view; `panel` = the editor's
    collapsible side assistant. Streams tokens live and persists both turns. */
@@ -60,6 +60,13 @@ export default function Assistant({
   /* C-4: same transient, turn-id-keyed, session-only posture as `proposals`
      above -- claim_verify's output has nowhere to live in ChatTurn either. */
   const [claimVerifications, setClaimVerifications] = useState<Record<string, AnnotatedAnswer>>({});
+  /* ADR-CR9: same transient, turn-id-keyed, session-only posture as
+     claimVerifications -- general_reference's fallback answer has nowhere to
+     live in ChatTurn either. */
+  const [generalReferences, setGeneralReferences] = useState<Record<string, GeneralReference>>({});
+  /* ADR-CR9: same transient, turn-id-keyed, session-only posture -- the
+     synthesized blend has nowhere to live in ChatTurn either. */
+  const [synthesized, setSynthesized] = useState<Record<string, SynthesizedAnswer>>({});
   const [capabilityGaps, setCapabilityGaps] = useState<Record<string, CapabilityGap>>({});
 
   useEffect(() => {
@@ -130,6 +137,14 @@ export default function Assistant({
         if (result.claimVerification) {
           const cv = result.claimVerification;
           setClaimVerifications((p) => ({ ...p, [pendingAssistantId]: cv }));
+        }
+        if (result.generalReference) {
+          const gr = result.generalReference;
+          setGeneralReferences((p) => ({ ...p, [pendingAssistantId]: gr }));
+        }
+        if (result.synthesized) {
+          const sy = result.synthesized;
+          setSynthesized((p) => ({ ...p, [pendingAssistantId]: sy }));
         }
         if (result.capabilityGap) {
           const gap = result.capabilityGap;
@@ -243,6 +258,8 @@ export default function Assistant({
                   )}
                   {capabilityGaps[t.id] && <CapabilityGapCard gap={capabilityGaps[t.id]} />}
                   {claimVerifications[t.id] && <ClaimVerificationCard result={claimVerifications[t.id]} />}
+                  {generalReferences[t.id] && <GeneralReferenceCard result={generalReferences[t.id]} />}
+                  {synthesized[t.id] && <SynthesizedAnswerCard result={synthesized[t.id]} />}
                 </div>
               ))}
               {streaming !== null && (

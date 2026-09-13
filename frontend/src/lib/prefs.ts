@@ -19,6 +19,7 @@ const defaults: EnginePrefs = {
   localBaseUrl: "",
   language: "English",
   claimVerifyEnabled: true,
+  generalReferenceFallbackEnabled: true,
 };
 
 export function getEnginePrefs(): EnginePrefs {

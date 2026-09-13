@@ -263,6 +263,35 @@ export interface DecomposedAnswer {
   merged: string;
 }
 
+/* ADR-CR9: general_reference's output. An ungrounded, parametric-knowledge
+   answer offered ONLY when the corpus returned zero passages for a question.
+   Never claim_verify'd and never rendered with the grounded-answer chrome --
+   `recollection` is the GenRead verbalization the model committed to before
+   answering, surfaced so a wrong answer is catchable rather than silent. */
+export interface GeneralReference {
+  recollection: string;
+  answer: string;
+  confidence: "high" | "medium" | "low";
+}
+
+/* ADR-CR9: synthesize_with_knowledge's output. The intelligent-librarian
+   blend for troubleshooting/how-to questions that DID retrieve passages:
+   from_notes (grounded in the corpus, each point cited) is kept strictly
+   separate from from_general_knowledge (gemma's parametric contribution),
+   and recommendation fuses them. Rendered with the grounded half visually
+   distinct from the fenced general half -- claim_verify's trust boundary,
+   preserved by structure rather than by a post-hoc check. */
+export interface SynthesizedNote {
+  point: string;
+  source: string;
+}
+export interface SynthesizedAnswer {
+  from_notes: SynthesizedNote[];
+  from_general_knowledge: string;
+  recommendation: string;
+  confidence: "high" | "medium" | "low";
+}
+
 /* ---- Job pipeline ------------------------------------------------------- */
 
 export type JobStage =
@@ -315,4 +344,9 @@ export interface EnginePrefs {
      Gates whether askAboutSource/askAboutCorpus/askAboutScope chain
      claim_verify after every R1-grounded answer. */
   claimVerifyEnabled: boolean;
+  /* ADR-CR9: on-by-default kill switch for the general_reference fallback.
+     When on, a chat turn whose corpus pre-fetch returned zero passages also
+     runs general_reference and attaches an ungrounded, clearly-fenced answer.
+     Flip off for an instant runtime disable without a deploy or git revert. */
+  generalReferenceFallbackEnabled: boolean;
 }

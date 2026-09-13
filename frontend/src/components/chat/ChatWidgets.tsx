@@ -8,7 +8,7 @@ import { ArrowUp, ChevronDown, ChevronRight, Lightbulb, Paperclip, ShieldCheck, 
 import { renderMarkdown } from "../../lib/markdown";
 import { ingest } from "../../lib/ingest";
 import type { CapabilityProposal, CapabilityGap } from "../../lib/chat/noteChat";
-import type { AnnotatedAnswer } from "../../lib/types";
+import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../../lib/types";
 
 export interface Attachment {
   name: string;
@@ -147,6 +147,97 @@ export function ClaimVerificationCard({ result }: { result: AnnotatedAnswer }) {
             ),
           )}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/* ADR-CR9: general_reference's ungrounded fallback answer, rendered ONLY when
+ *  the corpus returned nothing for the question. Deliberately distinct chrome
+ *  from a grounded answer -- an amber-fenced card that can never be mistaken
+ *  for the "Claims verified" grounded-answer UI. The recollection (the GenRead
+ *  verbalization) is shown collapsed so a wrong answer is auditable, and a
+ *  low-confidence run is called out explicitly rather than read as fact. */
+export function GeneralReferenceCard({ result }: { result: GeneralReference }) {
+  const [showRecall, setShowRecall] = useState(false);
+  const lowConfidence = result.confidence === "low";
+  return (
+    <div className="max-w-[85%] rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-sm">
+      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+        <Lightbulb className="size-3.5 shrink-0" />
+        General knowledge — not from your notes
+      </div>
+      <div
+        className="prose-nitro mt-1.5 max-w-none text-sm leading-relaxed text-ink"
+        dangerouslySetInnerHTML={{ __html: renderMarkdown(result.answer ?? "") }}
+      />
+      {lowConfidence && (
+        <p className="mt-1.5 text-xs font-medium text-amber-700">
+          Low confidence — verify this independently before relying on it.
+        </p>
+      )}
+      <button
+        onClick={() => setShowRecall((s) => !s)}
+        className="mt-1.5 flex items-center gap-1 text-xs text-ink-faint hover:text-ink-dim"
+      >
+        {showRecall ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+        What this is based on
+      </button>
+      {showRecall && (
+        <p className="mt-1 break-words text-xs text-ink-dim">{result.recollection}</p>
+      )}
+      <p className="mt-1.5 text-[11px] text-ink-faint">
+        This may be outdated or wrong. It is not grounded in your ingested sources.
+      </p>
+    </div>
+  );
+}
+
+/* ADR-CR9: synthesize_with_knowledge's blended answer for a troubleshooting/
+ *  how-to turn. The grounded half (from_notes, cited) and the fenced general
+ *  half (from_general_knowledge) are rendered as visually distinct regions so
+ *  the trust boundary is obvious at a glance -- structure carries what the
+ *  "Claims verified" badge carries for a plain grounded answer. */
+export function SynthesizedAnswerCard({ result }: { result: SynthesizedAnswer }) {
+  const lowConfidence = result.confidence === "low";
+  const notes = result.from_notes ?? [];
+  return (
+    <div className="max-w-[85%] space-y-2.5 rounded-xl border border-edge bg-card/40 px-3 py-2.5 text-sm">
+      {notes.length > 0 && (
+        <div>
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600">
+            <ShieldCheck className="size-3.5 shrink-0" />
+            From your notes
+          </div>
+          <ul className="mt-1 space-y-1 text-ink-dim">
+            {notes.map((n, i) => (
+              <li key={i} className="break-words">
+                • {n.point} {n.source && <span className="text-ink-faint">({n.source})</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {result.from_general_knowledge && (
+        <div>
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+            <Lightbulb className="size-3.5 shrink-0" />
+            General knowledge — not from your notes
+          </div>
+          <p className="mt-1 break-words text-ink-dim">{result.from_general_knowledge}</p>
+        </div>
+      )}
+      <div>
+        <div className="text-xs font-semibold text-ink">Recommendation</div>
+        <div
+          className="prose-nitro mt-1 max-w-none leading-relaxed text-ink"
+          dangerouslySetInnerHTML={{ __html: renderMarkdown(result.recommendation ?? "") }}
+        />
+      </div>
+      {lowConfidence && (
+        <p className="text-xs font-medium text-amber-700">
+          Low confidence — verify the general-knowledge parts independently.
+        </p>
       )}
     </div>
   );

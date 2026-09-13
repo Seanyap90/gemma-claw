@@ -393,13 +393,18 @@ export async function ckoRunReasoningCapability(
   name: string,
   body:
     | { scope: "passage_set"; passages: CkoRetrieveResult[]; question: string }
-    | { scope: "answer"; passages: CkoRetrieveResult[]; answerText: string },
+    | { scope: "answer"; passages: CkoRetrieveResult[]; answerText: string }
+    // ADR-CR9: knowledge scope carries no passages -- a bare question the
+    // model answers from its own parametric knowledge.
+    | { scope: "knowledge"; question: string },
   opts: { trial?: boolean } = {},
 ): Promise<{ run_id: string }> {
   const payload =
     body.scope === "passage_set"
       ? { passages: body.passages, question: body.question, trial: opts.trial ?? false }
-      : { passages: body.passages, answer_text: body.answerText, trial: opts.trial ?? false };
+      : body.scope === "knowledge"
+        ? { question: body.question, trial: opts.trial ?? false }
+        : { passages: body.passages, answer_text: body.answerText, trial: opts.trial ?? false };
   const res = await ckoFetch(`/capabilities/${encodeURIComponent(name)}/run`, {
     method: "POST",
     body: JSON.stringify(payload),

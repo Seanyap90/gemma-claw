@@ -26,7 +26,7 @@ import { sha256Hex } from "../generation/sha256";
 import { ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
 import type { CkoRetrieveResult } from "../cko/client";
 import { getEnginePrefs } from "../prefs";
-import type { AnnotatedAnswer } from "../types";
+import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../types";
 
 /** E-2 (I-CR10): a turn from the recent conversation, passed by the caller
  *  so the model retains short-term context without goclaw session replay. */
@@ -129,6 +129,21 @@ export interface NoteChatResult {
    *  capability-shaped request with no matching capability. The caller
    *  renders a "preview — not a saved capability" marker. */
   capabilityGap?: CapabilityGap;
+  /** ADR-CR9: general_reference's ungrounded fallback answer, attached ONLY
+   *  when the corpus pre-fetch returned zero passages (the corpus genuinely
+   *  doesn't cover the question) and the toggle is on. Undefined otherwise --
+   *  including on any turn that DID retrieve passages, on a degrade (an
+   *  outage must never be masked by a guess), and when general_reference
+   *  itself degrades/fails (silent no-op, same posture as claimVerification).
+   *  The caller MUST render it with distinct "general knowledge, not from
+   *  your notes" chrome and never the grounded-answer/"Claims verified" UI. */
+  generalReference?: GeneralReference;
+  /** ADR-CR9: synthesize_with_knowledge's blended answer, attached on a
+   *  troubleshooting/how-to turn that DID retrieve passages. Carries
+   *  from_notes (grounded, cited), from_general_knowledge (fenced), and a
+   *  combined recommendation. Undefined on non-troubleshooting turns, zero-
+   *  passage turns (general_reference handles those), degrades, and failures. */
+  synthesized?: SynthesizedAnswer;
 }
 
 /** Sends one already-grounded question over a given session and resolves
@@ -359,6 +374,80 @@ async function maybeVerifyClaims(
   }
 }
 
+/* ADR-CR9: does the user's QUESTION ask for troubleshooting / how-to help
+ *  (vs. a plain factual lookup)? This is what decides whether a turn that DID
+ *  retrieve passages also runs synthesize_with_knowledge (corpus + gemma).
+ *
+ *  This is a keyword match, but note the deliberate shift from the earlier
+ *  (removed) refusal detector: this reads the USER'S INPUT, not the model's
+ *  OUTPUT. Input phrasing for "help me fix/do X" is a small, bounded, stable
+ *  set a user picks from; model refusal phrasing was unbounded (the model can
+ *  invent new ways to say "no"), which is why matching it was a treadmill.
+ *  Matching intent on input is robust in a way matching refusal on output was
+ *  not. A miss just falls back to today's plain grounded answer -- no harm. */
+const TROUBLESHOOTING_PATTERNS: RegExp[] = [
+  // error / failure register (mostly syntactic, very stable)
+  /\b(error|exception|traceback|stack ?trace|validationerror|failed|failing|crash(?:loop)?|backoff|oomkilled|refused|forbidden|denied|timed? ?out|not ?found|no endpoints|notready|pending)\b/i,
+  // help / how-to register
+  /\b(how (?:do|can|to|would)|why (?:is|are|does|won'?t|can'?t)|what'?s wrong|troubleshoot|debug|diagnose|resolve|fix|stuck|not working|doesn'?t work|won'?t|can'?t|unable to|help me)\b/i,
+];
+
+export function wantsTroubleshooting(question: string): boolean {
+  return TROUBLESHOOTING_PATTERNS.some((re) => re.test(question));
+}
+
+/* ADR-CR9: the general_reference fallback. Fired when a turn's corpus
+ *  pre-fetch returned zero passages -- the deterministic "the corpus doesn't
+ *  cover this at all" signal (the client decides, never the model, same
+ *  posture as maybeVerifyClaims). When passages DID come back, the richer
+ *  synthesize_with_knowledge path handles blending instead (see below). Never
+ *  throws and never blocks the visible grounded turn: any failure (toggle off,
+ *  network, timeout, its own degrade) resolves to undefined, a silent no-op. */
+async function maybeGeneralReference(question: string): Promise<GeneralReference | undefined> {
+  if (!getEnginePrefs().generalReferenceFallbackEnabled) return undefined;
+  try {
+    const { run_id } = await ckoRunReasoningCapability("general_reference", {
+      scope: "knowledge",
+      question,
+    });
+    const run = await ckoPollCapabilityRun(run_id);
+    if (run.state !== "succeeded" && run.state !== "degraded") return undefined;
+    const output = run.output as GeneralReference | null;
+    if (!output || !output.answer) return undefined;
+    return output;
+  } catch {
+    return undefined;
+  }
+}
+
+/* ADR-CR9: the intelligent-librarian synthesis. Fired on a turn that DID
+ *  retrieve passages AND whose question asks for troubleshooting/how-to help
+ *  (wantsTroubleshooting) -- blends what the notes support (from_notes, each
+ *  cited) with gemma's own knowledge (from_general_knowledge, fenced) into one
+ *  actionable recommendation. Same no-op-on-any-failure posture as
+ *  maybeGeneralReference; gated by the same toggle so one flip disables the
+ *  whole beyond-retrieval layer. */
+async function maybeSynthesize(
+  question: string,
+  passages: CkoRetrieveResult[],
+): Promise<SynthesizedAnswer | undefined> {
+  if (!getEnginePrefs().generalReferenceFallbackEnabled || passages.length === 0) return undefined;
+  try {
+    const { run_id } = await ckoRunReasoningCapability("synthesize_with_knowledge", {
+      scope: "passage_set",
+      passages,
+      question,
+    });
+    const run = await ckoPollCapabilityRun(run_id);
+    if (run.state !== "succeeded" && run.state !== "degraded") return undefined;
+    const output = run.output as SynthesizedAnswer | null;
+    if (!output || !output.recommendation) return undefined;
+    return output;
+  } catch {
+    return undefined;
+  }
+}
+
 function preFetchDegradeResult(e: unknown): NoteChatResult {
   const detail = e instanceof CkoError ? ` (${e.message})` : "";
   return {
@@ -400,8 +489,20 @@ export async function askAboutSource(
   // F-1: a capability-request turn is a meta-response, not a grounded answer
   // -- there is nothing to verify, and claim_verify would flag the honest
   // "not available yet" message as unsupported (misleading noise).
-  if (!result.degraded && !result.capabilityGap)
-    result.claimVerification = await maybeVerifyClaims(result.text, results);
+  if (!result.degraded && !result.capabilityGap) {
+    if (results.length === 0) {
+      // No corpus coverage at all -> pure general_reference (ADR-CR9).
+      result.generalReference = await maybeGeneralReference(question);
+    } else {
+      // Passages came back: verify the grounded answer, and for a
+      // troubleshooting/how-to question also blend in gemma's knowledge
+      // (synthesize_with_knowledge). A plain factual lookup gets neither
+      // extra -- just the grounded answer + claim_verify, as before.
+      result.claimVerification = await maybeVerifyClaims(result.text, results);
+      if (wantsTroubleshooting(question))
+        result.synthesized = await maybeSynthesize(question, results);
+    }
+  }
   return result;
 }
 
@@ -429,8 +530,20 @@ export async function askAboutCorpus(
     onToken,
     results.length > 0,
   );
-  if (!result.degraded && !result.capabilityGap)
-    result.claimVerification = await maybeVerifyClaims(result.text, results);
+  if (!result.degraded && !result.capabilityGap) {
+    if (results.length === 0) {
+      // No corpus coverage at all -> pure general_reference (ADR-CR9).
+      result.generalReference = await maybeGeneralReference(question);
+    } else {
+      // Passages came back: verify the grounded answer, and for a
+      // troubleshooting/how-to question also blend in gemma's knowledge
+      // (synthesize_with_knowledge). A plain factual lookup gets neither
+      // extra -- just the grounded answer + claim_verify, as before.
+      result.claimVerification = await maybeVerifyClaims(result.text, results);
+      if (wantsTroubleshooting(question))
+        result.synthesized = await maybeSynthesize(question, results);
+    }
+  }
   return result;
 }
 
@@ -490,7 +603,19 @@ export async function askAboutScope(
     onToken,
     results.length > 0,
   );
-  if (!result.degraded && !result.capabilityGap)
-    result.claimVerification = await maybeVerifyClaims(result.text, results);
+  if (!result.degraded && !result.capabilityGap) {
+    if (results.length === 0) {
+      // No corpus coverage at all -> pure general_reference (ADR-CR9).
+      result.generalReference = await maybeGeneralReference(question);
+    } else {
+      // Passages came back: verify the grounded answer, and for a
+      // troubleshooting/how-to question also blend in gemma's knowledge
+      // (synthesize_with_knowledge). A plain factual lookup gets neither
+      // extra -- just the grounded answer + claim_verify, as before.
+      result.claimVerification = await maybeVerifyClaims(result.text, results);
+      if (wantsTroubleshooting(question))
+        result.synthesized = await maybeSynthesize(question, results);
+    }
+  }
   return result;
 }

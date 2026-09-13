@@ -17,13 +17,15 @@ import { GoclawClient } from "../lib/chat/goclawClient";
 import { askAboutCorpus, askAboutScope, type CapabilityProposal, type CapabilityGap, type RecentTurn } from "../lib/chat/noteChat";
 import { resolveFolderScope } from "../lib/chat/scope";
 import { uuid, now } from "../lib/ids";
-import type { AnnotatedAnswer, Folder, Note } from "../lib/types";
+import type { AnnotatedAnswer, Folder, GeneralReference, Note, SynthesizedAnswer } from "../lib/types";
 import {
   Bubble,
   ChatInput,
   CapabilityProposalCard,
   CapabilityGapCard,
   ClaimVerificationCard,
+  GeneralReferenceCard,
+  SynthesizedAnswerCard,
   type Attachment,
 } from "../components/chat/ChatWidgets";
 
@@ -37,6 +39,11 @@ interface LocalTurn {
   proposalResolution?: "confirmed" | "denied" | "failed";
   // C-4: set only on the assistant turn claim_verify ran against.
   claimVerification?: AnnotatedAnswer;
+  // ADR-CR9: set only when the corpus returned no passages and the ungrounded
+  // general_reference fallback answered instead.
+  generalReference?: GeneralReference;
+  // ADR-CR9: set on a troubleshooting/how-to turn that retrieved passages.
+  synthesized?: SynthesizedAnswer;
   // F-1: set when the model detected a capability-shaped request with no match.
   capabilityGap?: CapabilityGap;
 }
@@ -135,6 +142,8 @@ export default function LibraryChat() {
         at: now(),
         proposal: result.proposal,
         claimVerification: result.claimVerification,
+        generalReference: result.generalReference,
+        synthesized: result.synthesized,
         capabilityGap: result.capabilityGap,
       };
       setTurns((t) => [...t, asst]);
@@ -245,6 +254,8 @@ export default function LibraryChat() {
                   )}
                   {t.capabilityGap && <CapabilityGapCard gap={t.capabilityGap} />}
                   {t.claimVerification && <ClaimVerificationCard result={t.claimVerification} />}
+                  {t.generalReference && <GeneralReferenceCard result={t.generalReference} />}
+                  {t.synthesized && <SynthesizedAnswerCard result={t.synthesized} />}
                 </div>
               ))}
               {streaming !== null && (

@@ -4,6 +4,7 @@ import {
   askAboutCorpus,
   askAboutScope,
   askAboutSource,
+  wantsTroubleshooting,
   sessionKeyForNote,
   sessionKeyForScope,
 } from "./noteChat";
@@ -38,6 +39,44 @@ class FakeClient {
 
 beforeEach(() => {
   mockCkoRetrieve.mockResolvedValue([]);
+});
+
+describe("wantsTroubleshooting (ADR-CR9 — synthesize_with_knowledge trigger)", () => {
+  it("detects error/failure-shaped questions", () => {
+    for (const t of [
+      'error: error validating "pod.yaml": ValidationError(Pod.spec): unknown field "container"',
+      "My pod is stuck in ImagePullBackOff / ErrImagePull. Not found.",
+      "My container was OOMKilled, what do I do?",
+      "kubectl: The connection to the server localhost:8080 was refused",
+      "User cannot list pods: forbidden",
+      "My Service returns no endpoints",
+    ]) {
+      expect(wantsTroubleshooting(t), t).toBe(true);
+    }
+  });
+
+  it("detects how-to / help-shaped questions (the live Go-PATH and kubectl cases)", () => {
+    for (const t of [
+      "how do you set path of go after downloading Kind?",
+      "how do i create a deployment named nginx with 3 replicas?",
+      "why won't my deployment scale?",
+      "how can I troubleshoot a crashing pod?",
+      "my ingress isn't working, help me fix it",
+    ]) {
+      expect(wantsTroubleshooting(t), t).toBe(true);
+    }
+  });
+
+  it("does NOT fire on a plain factual lookup (keeps grounded answers clean)", () => {
+    for (const t of [
+      "what is a ReplicationController?",
+      "explain the difference between a ReplicaSet and a Deployment",
+      "summarize the video about Kubernetes controllers",
+      "who is this course by?",
+    ]) {
+      expect(wantsTroubleshooting(t), t).toBe(false);
+    }
+  });
 });
 
 describe("sessionKeyForNote", () => {
