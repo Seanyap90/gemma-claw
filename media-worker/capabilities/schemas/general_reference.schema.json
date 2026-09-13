@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "recollection": {
+      "type": "string",
+      "description": "One or two sentences on what the model recalls about the topic, before committing to an answer."
+    },
+    "answer": {
+      "type": "string",
+      "description": "The direct general-knowledge answer, conditioned on the recollection."
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["high", "medium", "low"]
+    }
+  },
+  "required": ["recollection", "answer", "confidence"],
+  "additionalProperties": false
+}

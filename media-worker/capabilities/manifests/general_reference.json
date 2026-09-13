@@ -1,0 +1,32 @@
+{
+  "name": "general_reference",
+  "version": 1,
+  "status": "proposed",
+  "input": {
+    "type": "knowledge",
+    "scope": "knowledge"
+  },
+  "output": {
+    "type": "general_reference",
+    "schema": "schemas/general_reference.schema.json"
+  },
+  "worker_context": [
+    "gemma"
+  ],
+  "wall_clock_sec": 120,
+  "stages": [
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/general_reference.md",
+      "schema_ref": "schemas/general_reference.schema.json",
+      "output_as": "result",
+      "max_tokens": 1200,
+      "temperature": 0.2,
+      "timeout_sec": 90,
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      }
+    }
+  ]
+}

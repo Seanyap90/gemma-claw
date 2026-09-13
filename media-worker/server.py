@@ -1532,7 +1532,14 @@ STAGE_KINDS = ("retrieve", "llm", "deterministic", "render")
 # deliberately excluded from this allowlist even though it's a scope value
 # that exists conceptually -- it stays permanently prohibited, not merely
 # unimplemented.
-ALLOWED_SCOPES = {"source", "passage_set", "answer"}
+#
+# "knowledge" (CR-SPEC ADR-CR9, general_reference): the one scope with NO
+# grounding input -- input is a bare `question`, passages absent by design.
+# It exists so a capability can answer from the model's own parametric
+# knowledge (deliberately fenced, never claim_verify'd, never wearing the
+# grounded-answer chrome). Adding it here is the SPEC change ADR-CR4 requires;
+# it is not manifest-supplied.
+ALLOWED_SCOPES = {"source", "passage_set", "answer", "knowledge"}
 
 # P5-6/C-3: render ops. A fixed vocabulary for the same reason STAGE_KINDS
 # is one -- a manifest supplies data, never code (I-NC31), so `op` names a
@@ -4979,6 +4986,15 @@ def run_capability(name):
         if not question:
             return jsonify(error="missing_question"), 400
         input_data = {"passages": passages, "question": question}
+    elif scope == "knowledge":
+        # ADR-CR9: no grounding input -- a bare question the model answers from
+        # its own parametric knowledge. Deliberately takes NO passages (that is
+        # the whole point of this scope); the executor's llm stage reads only
+        # {{input.question}}, and no render/format_passages stage is involved.
+        question = (body.get("question") or "").strip()
+        if not question:
+            return jsonify(error="missing_question"), 400
+        input_data = {"question": question}
     else:  # scope == "answer"
         answer_text = body.get("answer_text")
         passages = body.get("passages")
