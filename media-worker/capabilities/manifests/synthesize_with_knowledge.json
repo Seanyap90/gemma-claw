@@ -1,0 +1,42 @@
+{
+  "name": "synthesize_with_knowledge",
+  "version": 1,
+  "status": "proposed",
+  "input": {
+    "type": "passage_set",
+    "scope": "passage_set"
+  },
+  "output": {
+    "type": "synthesized_answer",
+    "schema": "schemas/synthesize_with_knowledge.schema.json"
+  },
+  "worker_context": [
+    "gemma"
+  ],
+  "wall_clock_sec": 180,
+  "stages": [
+    {
+      "kind": "render",
+      "op": "format_passages",
+      "source": "input",
+      "output_as": "formatted",
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "fail"
+      }
+    },
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/synthesize_with_knowledge.md",
+      "schema_ref": "schemas/synthesize_with_knowledge.schema.json",
+      "output_as": "result",
+      "max_tokens": 2000,
+      "temperature": 0.2,
+      "timeout_sec": 120,
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      }
+    }
+  ]
+}

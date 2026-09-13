@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "from_notes": {
+      "type": "array",
+      "description": "Points supported by the retrieved passages, each with its source. Empty if the passages do not address the question.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "point": { "type": "string" },
+          "source": { "type": "string" }
+        },
+        "required": ["point", "source"],
+        "additionalProperties": false
+      }
+    },
+    "from_general_knowledge": {
+      "type": "string",
+      "description": "Relevant facts from the model's own knowledge that are not in the passages."
+    },
+    "recommendation": {
+      "type": "string",
+      "description": "The combined, actionable answer; flags where it relies on general knowledge."
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["high", "medium", "low"]
+    }
+  },
+  "required": ["from_notes", "from_general_knowledge", "recommendation", "confidence"],
+  "additionalProperties": false
+}
