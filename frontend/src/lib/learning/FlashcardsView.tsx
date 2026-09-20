@@ -233,7 +233,12 @@ export default function FlashcardsView({ note }: { note: Note }) {
         <p className="mt-2 text-ink-faint">Study your notes with spaced repetition.</p>
       </div>
 
-      {isEmpty ? (
+      {isEmpty && loaded && cards.length === 0 ? (
+        /* Empty body AND no cards to review: nothing to generate from and
+           nothing to study. A bodyless note that DOES have cards (e.g. a blank
+           note you captured chat answers into) falls through to the study
+           session below -- isEmpty only blocks generating from the body, never
+           reviewing cards that already exist. */
         <div className="mx-auto mt-10 max-w-4xl rounded-card bg-callout-bg p-6">
           <div className="flex items-center gap-3">
             <AlertCircle className="size-5 text-callout-ink" />
@@ -306,18 +311,23 @@ export default function FlashcardsView({ note }: { note: Note }) {
               <Pill label="Learning" count={counts.learning} className="text-callout-ink" testId="flashcards-count-learning" />
               <Pill label="Mastered" count={counts.mastered} className="text-green-600" testId="flashcards-count-mastered" />
             </div>
-            <button
-              data-testid="flashcards-regenerate"
-              onClick={generating ? handleCancel : handleGenerate}
-              className="flex items-center gap-1.5 rounded-lg border border-edge px-3 py-1.5 text-xs font-semibold text-ink-dim shadow-soft hover:bg-card-hover hover:text-ink"
-            >
-              {generating ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="size-3.5" />
-              )}
-              {generating ? "Cancel" : "Regenerate"}
-            </button>
+            {/* Regenerate reads the note body; a bodyless note (e.g. a blank
+                note holding only captured chat cards) has nothing to regenerate
+                from, so hide it there rather than let it append junk cards. */}
+            {!isEmpty && (
+              <button
+                data-testid="flashcards-regenerate"
+                onClick={generating ? handleCancel : handleGenerate}
+                className="flex items-center gap-1.5 rounded-lg border border-edge px-3 py-1.5 text-xs font-semibold text-ink-dim shadow-soft hover:bg-card-hover hover:text-ink"
+              >
+                {generating ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3.5" />
+                )}
+                {generating ? "Cancel" : "Regenerate"}
+              </button>
+            )}
           </div>
 
           {(error || (job?.status === "error" && job.error)) && (

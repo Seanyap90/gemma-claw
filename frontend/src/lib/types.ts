@@ -195,6 +195,12 @@ export interface Flashcard {
      separate field the row keeps `due`/`stability`/`reps`/`lapses` intact, so
      un-retiring restores a card whole. */
   retiredAt?: number;
+  /* #1 capture loop: origin of a card that was NOT generated from a note's
+     body. "chat" marks a card captured from a chat answer -- it has no
+     provenance triple (so no stableKey) and must never be retired by
+     regenerateNote's mergeCards, which would otherwise sweep it as an
+     unmatched old card. Absent for ordinary body/CKO-generated cards. */
+  origin?: "chat";
 }
 
 /* ---- Chat --------------------------------------------------------------- */
@@ -349,4 +355,10 @@ export interface EnginePrefs {
      runs general_reference and attaches an ungrounded, clearly-fenced answer.
      Flip off for an instant runtime disable without a deploy or git revert. */
   generalReferenceFallbackEnabled: boolean;
+  /* #1 capture loop: on-by-default toggle for the "Save to review" action
+     under each answered chat turn. When on, the learning vertical mounts a
+     capture button (via chatActionRegistry) that turns a Q&A into
+     spaced-repetition cards. Flip off to hide the affordance without a deploy;
+     the substrate render site stays unaware of it either way. */
+  chatCaptureEnabled: boolean;
 }

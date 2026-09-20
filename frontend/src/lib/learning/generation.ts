@@ -36,12 +36,24 @@ function cardsStudyContent(note: Note): string {
 
 /* ---- Generation: two-phase (topics, then cards) ------------------------- */
 
-export async function generateFlashcards(
+/* The two-phase (topics -> cards) generator over an arbitrary text blob,
+   filed under `noteId`. Both the note path (generateFlashcards below) and the
+   chat-capture path (CaptureToReviewButton, which tags its cards origin:"chat")
+   go through here -- one mechanism at two call sites, not two copies of the
+   round-trip pair.
+
+   CR-SPEC A-6: this client-side path is non-CKO. CKO-backed flashcards flow
+   through POST /capabilities/generate_flashcards/run, whose deterministic
+   provenance_for_cards stage handles server-side provenance. A blob with no
+   source_id and no CKO chunks to match against leaves I-NC6's provenance triple
+   absent (a valid absent state, I-NC6). */
+export async function generateFlashcardsFromText(
   engine: Engine,
-  note: Note,
+  text: string,
+  noteId: string,
   signal?: AbortSignal,
 ): Promise<Flashcard[]> {
-  const content = cardsStudyContent(note);
+  const content = capTokens(text, STUDY_TOKENS);
   const { topics } = await engine.structured<{ topics: string[] }>({
     system: topicsSystem,
     messages: [{ role: "user", content }],
@@ -60,19 +72,22 @@ export async function generateFlashcards(
     tier: "strong",
     signal,
   });
-  // CR-SPEC A-6: this function is non-CKO-only after the migration. CKO-backed
-  // flashcards flow through POST /capabilities/generate_flashcards/run, whose
-  // deterministic provenance_for_cards stage handles server-side provenance.
-  // Non-CKO notes have no source_id and no CKO chunks to match against, so
-  // I-NC6's provenance triple stays absent (a valid absent state, I-NC6).
   return stampGeneratedCards(cards.map((c) => ({
     id: uuid(),
-    noteId: note.id,
+    noteId,
     front: c.front,
     back: c.back,
     topic: c.topic || "General",
     ...newCardState(),
   })));
+}
+
+export async function generateFlashcards(
+  engine: Engine,
+  note: Note,
+  signal?: AbortSignal,
+): Promise<Flashcard[]> {
+  return generateFlashcardsFromText(engine, cardsStudyContent(note), note.id, signal);
 }
 
 /* ---- Job orchestration for flashcard generation ------------------------- */
@@ -157,7 +172,12 @@ export async function generateFlashcardsJob(
  *  new card with no match is a genuinely new card. An old card with no match,
  *  including one whose triple never resolved (`stableKey` absent -- I-NC9:
  *  "an absent key never auto-matches"), is retired rather than deleted, by
- *  setting `retiredAt` if not already set. */
+ *  setting `retiredAt` if not already set.
+ *
+ *  #1 capture loop exception: a chat-captured card (`origin: "chat"`) is
+ *  regeneration-invisible -- it was never generated from this note's body, so
+ *  a body rerun must neither match nor retire it. It is passed through
+ *  untouched, keeping its FSRS history and staying in the returned set. */
 export function mergeCards(oldCards: Flashcard[], newCards: Flashcard[]): Flashcard[] {
   const oldKeys = cardStableKeys(oldCards);
   const oldByKey = new Map<string, Flashcard>();
@@ -185,9 +205,18 @@ export function mergeCards(oldCards: Flashcard[], newCards: Flashcard[]): Flashc
     };
   });
 
+  // Chat-captured cards are excluded from matching AND retirement: passed
+  // through untouched so a body regeneration leaves them exactly as they were.
+  const preserved = oldCards.filter((c) => c.origin === "chat");
+
   const retired = oldCards
-    .filter((c, i) => (oldKeys[i] == null || !matchedOldKeys.has(oldKeys[i]!)) && c.retiredAt == null)
+    .filter(
+      (c, i) =>
+        c.origin !== "chat" &&
+        (oldKeys[i] == null || !matchedOldKeys.has(oldKeys[i]!)) &&
+        c.retiredAt == null,
+    )
     .map((c) => ({ ...c, retiredAt: Date.now() }));
 
-  return [...merged, ...retired];
+  return [...merged, ...retired, ...preserved];
 }

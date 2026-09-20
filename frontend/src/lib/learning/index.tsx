@@ -17,6 +17,7 @@ import type { Flashcard, Note } from "../types";
 import { registerOutputRenderer } from "../cko/outputRenderers";
 import { registerSnapshotContributor } from "../artifacts/snapshot";
 import { registerNoteView } from "../noteViewRegistry";
+import { registerChatTurnAction, type ChatTurnActionProps } from "../chatActionRegistry";
 import { FlashcardSetOutput } from "./FlashcardSetOutput";
 
 /* Lazy-loaded so `import "./index"` at test setup / bootstrap doesn't drag
@@ -30,6 +31,19 @@ function FlashcardsViewMount({ note }: { note: Note }) {
   return (
     <Suspense fallback={null}>
       <FlashcardsViewLazy note={note} />
+    </Suspense>
+  );
+}
+
+/* Same lazy posture as FlashcardsView: the capture button pulls repo/engine
+   from useApp(), whose transitive graph reads localStorage on init -- defer it
+   past a Node vitest import of this bootstrap. */
+const CaptureToReviewButtonLazy = lazy(() => import("./CaptureToReviewButton"));
+
+function CaptureToReviewMount(props: ChatTurnActionProps) {
+  return (
+    <Suspense fallback={null}>
+      <CaptureToReviewButtonLazy {...props} />
     </Suspense>
   );
 }
@@ -59,4 +73,10 @@ registerNoteView({
   icon: Layers,
   label: "Flashcards",
   render: FlashcardsViewMount,
+});
+
+/* #1 capture loop: "Save to review" action under each answered chat turn. */
+registerChatTurnAction({
+  name: "capture-to-review",
+  Component: CaptureToReviewMount,
 });

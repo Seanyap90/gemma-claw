@@ -20,6 +20,7 @@ const defaults: EnginePrefs = {
   language: "English",
   claimVerifyEnabled: true,
   generalReferenceFallbackEnabled: true,
+  chatCaptureEnabled: true,
 };
 
 export function getEnginePrefs(): EnginePrefs {

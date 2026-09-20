@@ -15,7 +15,12 @@ import type { Flashcard, Note } from "../types";
 import { uuid, now } from "../ids";
 import { stampGeneratedCards } from "../generation/identity";
 import { ckoDigest } from "../cko/client";
-import { generateFlashcards, generateFlashcardsJob, mergeCards } from "./generation";
+import {
+  generateFlashcards,
+  generateFlashcardsFromText,
+  generateFlashcardsJob,
+  mergeCards,
+} from "./generation";
 
 vi.mock("../cko/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cko/client")>()),
@@ -104,6 +109,17 @@ describe("generateFlashcards", () => {
     const cards = await generateFlashcards(engine, makeNote());
     expect(mockCkoDigest).not.toHaveBeenCalled();
     expect(cards.every((c) => c.verbatim === undefined && c.sourceId === undefined)).toBe(true);
+  });
+});
+
+describe("generateFlashcardsFromText (#1 capture loop)", () => {
+  it("runs the two-phase generator over a text blob and files cards under the given noteId", async () => {
+    const engine = new FakeEngine();
+    const cards = await generateFlashcardsFromText(engine, "Q: what?\n\nA: light.", "note-x");
+    expect(engine.calls).toEqual(["topics", "flashcards"]);
+    expect(cards).toHaveLength(2);
+    expect(cards.every((c) => c.noteId === "note-x")).toBe(true);
+    expect(cards[0].state).toBe("new");
   });
 });
 
@@ -268,6 +284,18 @@ describe("mergeCards", () => {
     const merged = mergeCards([], [card({ id: "brand-new", ...triple })]);
     expect(merged).toHaveLength(1);
     expect(merged[0].retiredAt).toBeUndefined();
+  });
+
+  it("#1 capture loop: a chat-captured card survives regeneration untouched (not retired)", () => {
+    // origin:"chat" cards carry no provenance key, so a body rerun must not
+    // retire them the way it retires any other unmatched keyless old card.
+    const captured = card({ id: "cap", origin: "chat", reps: 3, state: "review" });
+    const merged = mergeCards([captured], [card({ id: "new", ...triple })]);
+
+    const survivor = merged.find((c) => c.id === "cap");
+    expect(survivor).toBeDefined();
+    expect(survivor!.retiredAt).toBeUndefined();
+    expect(survivor!).toMatchObject({ reps: 3, state: "review", origin: "chat" });
   });
 
   it("re-matching un-retires a previously retired card", () => {

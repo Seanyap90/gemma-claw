@@ -6,6 +6,7 @@ import { askAboutSource, type CapabilityProposal, type CapabilityGap, type Recen
 import { uuid, now } from "../lib/ids";
 import type { AnnotatedAnswer, ChatTurn, GeneralReference, Note, SynthesizedAnswer } from "../lib/types";
 import { Bubble, ChatInput, CapabilityProposalCard, CapabilityGapCard, ClaimVerificationCard, GeneralReferenceCard, SynthesizedAnswerCard, type Attachment } from "./chat/ChatWidgets";
+import { chatTurnActions } from "../lib/chatActionRegistry";
 
 /* Shared chat surface. `hero` = the full-page chat view; `panel` = the editor's
    collapsible side assistant. Streams tokens live and persists both turns. */
@@ -244,7 +245,7 @@ export default function Assistant({
             }`}
           >
             <div className={variant === "hero" ? "mx-auto max-w-2xl space-y-4" : "space-y-4"}>
-              {turns.map((t) => (
+              {turns.map((t, i) => (
                 <div key={t.id} className="space-y-2">
                   <Bubble turn={t} />
                   {proposals[t.id] && (
@@ -260,6 +261,17 @@ export default function Assistant({
                   {claimVerifications[t.id] && <ClaimVerificationCard result={claimVerifications[t.id]} />}
                   {generalReferences[t.id] && <GeneralReferenceCard result={generalReferences[t.id]} />}
                   {synthesized[t.id] && <SynthesizedAnswerCard result={synthesized[t.id]} />}
+                  {/* #1 capture loop: verticals register per-turn actions
+                      (e.g. "Save to review"); the substrate names none of them. */}
+                  {t.role === "assistant" &&
+                    chatTurnActions().map((a) => (
+                      <a.Component
+                        key={a.name}
+                        noteId={note.id}
+                        question={i > 0 && turns[i - 1].role === "user" ? turns[i - 1].content : ""}
+                        answer={t.content}
+                      />
+                    ))}
                 </div>
               ))}
               {streaming !== null && (
