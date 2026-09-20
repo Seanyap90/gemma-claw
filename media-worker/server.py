@@ -26,11 +26,23 @@ import shutil
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import urllib.parse
 import uuid
+
+# Run as `python server.py`, this module is `__main__`. The learning vertical's
+# bootstrap (`import capabilities.learning`, far below) registers its
+# deterministic fn via `import server; server.register_deterministic_fn(...)`.
+# Under `__main__` execution that `import server` would bind a SECOND copy of
+# this module and register into ITS dict -- leaving the running app's
+# DETERMINISTIC_FNS empty and every deterministic stage failing with
+# "unregistered deterministic fn". Aliasing `server` to the running module
+# makes the vertical register into the one dict the executor actually reads.
+if __name__ == "__main__":
+    sys.modules["server"] = sys.modules["__main__"]
 
 import requests
 import sentence_transformers
