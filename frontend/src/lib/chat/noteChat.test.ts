@@ -4,10 +4,12 @@ import {
   askAboutCorpus,
   askAboutScope,
   askAboutSource,
+  dominantSourceId,
   wantsTroubleshooting,
   sessionKeyForNote,
   sessionKeyForScope,
 } from "./noteChat";
+import type { CkoRetrieveResult } from "../cko/client";
 import { ckoRetrieve, CkoError } from "../cko/client";
 
 /* Mock ckoRetrieve so tests don't make real HTTP calls. CkoError is kept real
@@ -76,6 +78,34 @@ describe("wantsTroubleshooting (ADR-CR9 — synthesize_with_knowledge trigger)",
     ]) {
       expect(wantsTroubleshooting(t), t).toBe(false);
     }
+  });
+});
+
+describe("dominantSourceId (#1 capture loop — library-chat card home)", () => {
+  const p = (source_id: string): CkoRetrieveResult => ({
+    source_id,
+    timestamp: null,
+    content_type: "transcript",
+    text: "",
+    frame_path: null,
+    chunk_index: 0,
+  });
+
+  it("returns undefined for no passages", () => {
+    expect(dominantSourceId([])).toBeUndefined();
+  });
+
+  it("single-source answer -> that source", () => {
+    expect(dominantSourceId([p("A"), p("A"), p("A")])).toBe("A");
+  });
+
+  it("multi-source answer -> the most-cited source", () => {
+    // B (3) beats A (2) and C (1) even though A ranked first.
+    expect(dominantSourceId([p("A"), p("A"), p("B"), p("B"), p("B"), p("C")])).toBe("B");
+  });
+
+  it("flat 1-1-1 spread -> the top-ranked passage's source (tie break)", () => {
+    expect(dominantSourceId([p("A"), p("B"), p("C")])).toBe("A");
   });
 });
 

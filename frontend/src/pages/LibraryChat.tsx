@@ -16,6 +16,7 @@ import { useApp } from "../lib/app";
 import { GoclawClient } from "../lib/chat/goclawClient";
 import { askAboutCorpus, askAboutScope, type CapabilityProposal, type CapabilityGap, type RecentTurn } from "../lib/chat/noteChat";
 import { resolveFolderScope } from "../lib/chat/scope";
+import { chatTurnActions } from "../lib/chatActionRegistry";
 import { uuid, now } from "../lib/ids";
 import type { AnnotatedAnswer, Folder, GeneralReference, Note, SynthesizedAnswer } from "../lib/types";
 import {
@@ -46,6 +47,10 @@ interface LocalTurn {
   synthesized?: SynthesizedAnswer;
   // F-1: set when the model detected a capability-shaped request with no match.
   capabilityGap?: CapabilityGap;
+  // #1 capture loop: source_id of the top passage that grounded this answer,
+  // resolved to a note so captured cards get a topical home (a note-less
+  // library conversation has none of its own). Absent on ungrounded turns.
+  groundingSourceId?: string;
 }
 
 export default function LibraryChat() {
@@ -145,6 +150,7 @@ export default function LibraryChat() {
         generalReference: result.generalReference,
         synthesized: result.synthesized,
         capabilityGap: result.capabilityGap,
+        groundingSourceId: result.groundingSourceId,
       };
       setTurns((t) => [...t, asst]);
     } catch (e) {
@@ -240,7 +246,7 @@ export default function LibraryChat() {
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 lg:px-8 lg:py-6">
             <div className="mx-auto max-w-2xl space-y-4">
-              {turns.map((t) => (
+              {turns.map((t, i) => (
                 <div key={t.id} className="space-y-2">
                   <Bubble turn={t} />
                   {t.proposal && (
@@ -256,6 +262,27 @@ export default function LibraryChat() {
                   {t.claimVerification && <ClaimVerificationCard result={t.claimVerification} />}
                   {t.generalReference && <GeneralReferenceCard result={t.generalReference} />}
                   {t.synthesized && <SynthesizedAnswerCard result={t.synthesized} />}
+                  {/* #1 capture loop: a note-less library turn files captured
+                      cards under the note that grounded it. Only when the
+                      grounding source resolves to a note in the library --
+                      ungrounded turns (no source) show no capture action. */}
+                  {t.role === "assistant" &&
+                    (() => {
+                      const noteId = t.groundingSourceId
+                        ? notes.find((n) => n.sourceId === t.groundingSourceId)?.id
+                        : undefined;
+                      if (!noteId) return null;
+                      const question =
+                        i > 0 && turns[i - 1].role === "user" ? turns[i - 1].content : "";
+                      return chatTurnActions().map((a) => (
+                        <a.Component
+                          key={a.name}
+                          noteId={noteId}
+                          question={question}
+                          answer={t.content}
+                        />
+                      ));
+                    })()}
                 </div>
               ))}
               {streaming !== null && (

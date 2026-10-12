@@ -144,6 +144,15 @@ export interface NoteChatResult {
    *  combined recommendation. Undefined on non-troubleshooting turns, zero-
    *  passage turns (general_reference handles those), degrades, and failures. */
   synthesized?: SynthesizedAnswer;
+  /** #1 capture loop: the source_id that contributed the most passages to this
+   *  answer (the DOMINANT source, ties broken toward the top-ranked passage),
+   *  set only by the note-less corpus/scope paths (askAboutCorpus/askAboutScope)
+   *  when passages came back. A synthesized answer may span several sources; its
+   *  captured cards are one topical unit filed under the note that grounded it
+   *  most. The caller resolves it to a note and files the cards there. Undefined
+   *  on note-scoped turns (caller already has the note), zero-passage/ungrounded
+   *  turns, and degrades. */
+  groundingSourceId?: string;
 }
 
 /** Sends one already-grounded question over a given session and resolves
@@ -238,6 +247,31 @@ function runGroundedChat(
 }
 
 /* R1 helpers ---------------------------------------------------------------- */
+
+/* #1 capture loop: the source that contributed the MOST retrieved passages --
+ *  the best single topical home for cards generated from a synthesized answer
+ *  that may span several sources (a focused question is single-source; a
+ *  cross-cutting one spreads across many). `results` is relevance-ordered, and
+ *  the strict `>` keeps the FIRST source to reach the max, so a flat 1-1-1
+ *  spread falls back to the top-ranked passage's source. Undefined when no
+ *  passage carried a source_id. */
+export function dominantSourceId(results: CkoRetrieveResult[]): string | undefined {
+  const counts = new Map<string, number>();
+  for (const r of results) {
+    if (r.source_id) counts.set(r.source_id, (counts.get(r.source_id) ?? 0) + 1);
+  }
+  let best: string | undefined;
+  let bestN = 0;
+  for (const r of results) {
+    if (!r.source_id) continue;
+    const n = counts.get(r.source_id)!;
+    if (n > bestN) {
+      bestN = n;
+      best = r.source_id;
+    }
+  }
+  return best;
+}
 
 function formatPassages(results: CkoRetrieveResult[]): string {
   return results
@@ -542,6 +576,9 @@ export async function askAboutCorpus(
       result.claimVerification = await maybeVerifyClaims(result.text, results);
       if (wantsTroubleshooting(question))
         result.synthesized = await maybeSynthesize(question, results);
+      // #1 capture loop: the dominant (most-cited) source is this answer's
+      // topical home for captured cards (the caller resolves it to a note).
+      result.groundingSourceId = dominantSourceId(results);
     }
   }
   return result;
@@ -615,6 +652,8 @@ export async function askAboutScope(
       result.claimVerification = await maybeVerifyClaims(result.text, results);
       if (wantsTroubleshooting(question))
         result.synthesized = await maybeSynthesize(question, results);
+      // #1 capture loop: same dominant-source topical home as the corpus path.
+      result.groundingSourceId = dominantSourceId(results);
     }
   }
   return result;
