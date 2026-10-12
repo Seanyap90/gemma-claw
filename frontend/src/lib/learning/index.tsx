@@ -11,12 +11,13 @@
    produces a compile error at this file's import site and nowhere deeper. */
 
 import { lazy, Suspense } from "react";
-import { Layers } from "lucide-react";
+import { GraduationCap, Layers } from "lucide-react";
 import type { Repo } from "../db";
 import type { Flashcard, Note } from "../types";
 import { registerOutputRenderer } from "../cko/outputRenderers";
 import { registerSnapshotContributor } from "../artifacts/snapshot";
 import { registerNoteView } from "../noteViewRegistry";
+import { registerNavRoute } from "../navRegistry";
 import { registerChatTurnAction, type ChatTurnActionProps } from "../chatActionRegistry";
 import { FlashcardSetOutput } from "./FlashcardSetOutput";
 
@@ -44,6 +45,17 @@ function CaptureToReviewMount(props: ChatTurnActionProps) {
   return (
     <Suspense fallback={null}>
       <CaptureToReviewButtonLazy {...props} />
+    </Suspense>
+  );
+}
+
+/* Same lazy posture: the cross-note Review page pulls repo from useApp(). */
+const ReviewViewLazy = lazy(() => import("./ReviewView"));
+
+function ReviewViewMount() {
+  return (
+    <Suspense fallback={null}>
+      <ReviewViewLazy />
     </Suspense>
   );
 }
@@ -79,4 +91,12 @@ registerNoteView({
 registerChatTurnAction({
   name: "capture-to-review",
   Component: CaptureToReviewMount,
+});
+
+/* Cross-note Review: a top-level page studying every due card across notes. */
+registerNavRoute({
+  path: "/review",
+  label: "Review",
+  icon: GraduationCap,
+  Component: ReviewViewMount,
 });

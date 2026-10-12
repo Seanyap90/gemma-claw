@@ -24,6 +24,7 @@ import { ckoListCapabilities, ckoListCapabilityGaps } from "../lib/cko/client";
 import { capabilityLabel } from "../lib/cko/capabilityLabels";
 import { findGapClosures, type GapClosure } from "../lib/cko/gapClosure";
 import { isDismissed as isGapClosureDismissed, dismiss as dismissGapClosure } from "../lib/db/gapClosureDismissals";
+import { navRoutes } from "../lib/navRegistry";
 
 /* Nav regrouped under ADR-30 (OPERATOR-CHAT-SPEC.md Phase 2): the learner
    items come first; the operator group (Operator Chat + Capabilities) is
@@ -199,7 +200,22 @@ export default function AppShell() {
         </div>
 
         <nav className="flex flex-col gap-1 px-3">
-          {navGroups.map((group, groupIdx) => (
+          {/* Vertical-registered top-level pages (ADR-28) append to the primary
+              learner group -- the substrate lists them without naming any
+              vertical (e.g. learning's cross-note Review view). */}
+          {navGroups
+            .map((group, i) =>
+              i === 0
+                ? {
+                    ...group,
+                    items: [
+                      ...group.items,
+                      ...navRoutes().map((r) => ({ to: r.path, label: r.label, icon: r.icon })),
+                    ],
+                  }
+                : group,
+            )
+            .map((group, groupIdx) => (
             <div key={groupIdx} className={groupIdx > 0 ? "mt-3" : ""}>
               {group.label && !railCollapsed && (
                 <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-ink-faint">

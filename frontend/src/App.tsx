@@ -8,6 +8,7 @@ import LibraryChat from "./pages/LibraryChat";
 import NoteView from "./pages/NoteView";
 import Capabilities from "./pages/Capabilities";
 import OperatorChat from "./pages/OperatorChat";
+import { navRoutes } from "./lib/navRegistry";
 import { useApp } from "./lib/app";
 
 /* No onboarding gate: prefs default to local mode (llama-server, ADR-12)
@@ -33,6 +34,12 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/chat" element={<LibraryChat />} />
         <Route path="/stale" element={<StaleQueue />} />
+        {/* Vertical-registered top-level pages (ADR-28): the substrate mounts
+            them by path without importing the vertical — e.g. learning's
+            cross-note Review view. */}
+        {navRoutes().map((r) => (
+          <Route key={r.path} path={r.path} element={<r.Component />} />
+        ))}
         {/* Operator section (ADR-30 / OPERATOR-CHAT-SPEC.md Phase 2):
             URL prefix that groups the registry + operator chat off the
             learner path. IA only — no auth boundary. The legacy

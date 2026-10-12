@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Flashcard } from "../types";
-import { bucketOf, dueCards, newCardState, reviewCard, studyOrder } from "./fsrs";
+import { bucketOf, dueCards, dueQueue, newCardState, reviewCard, studyOrder } from "./fsrs";
 
 const NOW = 1_700_000_000_000; // fixed epoch ms for determinism
 const DAY = 86_400_000;
@@ -135,5 +135,15 @@ describe("dueCards / studyOrder", () => {
       "due-review",
       "not-due",
     ]);
+  });
+
+  it("dueQueue is studyOrder restricted to due cards (drops not-due)", () => {
+    const dueNew = makeCard({ id: "due-new", state: "new", due: NOW - 1 });
+    const dueReview = makeCard({ id: "due-review", state: "review", due: NOW - 10, stability: 30, reps: 5 });
+    const notDue = makeCard({ id: "not-due", state: "new", due: NOW + DAY });
+
+    const q = dueQueue([dueReview, dueNew, notDue], NOW);
+    // ordered like studyOrder (new before review) and not-due excluded entirely
+    expect(q.map((c) => c.id)).toEqual(["due-new", "due-review"]);
   });
 });

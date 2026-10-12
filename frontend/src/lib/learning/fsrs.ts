@@ -200,3 +200,13 @@ export function studyOrder(
     .sort((a, b) => a.due - b.due);
   return [...due, ...notDue];
 }
+
+/** The cards a study session should present right now: due cards only, in
+ *  study order (new -> learning/relearning -> review, soonest due first).
+ *  Shared by the per-note Flashcards tab and the cross-note Review view. */
+export function dueQueue(
+  cards: Flashcard[],
+  nowMs: number = Date.now(),
+): Flashcard[] {
+  return studyOrder(cards, nowMs).filter((c) => c.due <= nowMs);
+}
