@@ -168,7 +168,8 @@ CREATE TABLE IF NOT EXISTS capability_runs (
   output_json TEXT,
   error TEXT,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  model_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS capability_runs_manifest
@@ -198,7 +199,8 @@ CREATE TABLE IF NOT EXISTS capability_promotions (
   evidence_run_id TEXT NOT NULL,
   promoted_at INTEGER NOT NULL,
   revoked_at INTEGER,
-  manifest_hash TEXT
+  manifest_hash TEXT,
+  model_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS capability_promotions_lookup
@@ -231,6 +233,59 @@ CREATE TABLE IF NOT EXISTS capability_gaps (
 
 CREATE INDEX IF NOT EXISTS capability_gaps_created
   ON capability_gaps(created_at);
+
+-- DD-1-5 (DD-BACKLOG.md, DD-SPEC I-DD1): one row per `decide` question,
+-- including failures and abstentions. Append-only, kept indefinitely (Q-3):
+-- the log is the raw material for future labels and recalibration. Hashes,
+-- not text, identify what was asked over what, so the log never duplicates
+-- learner content. Outside the snapshot family (Q-4), like capability_runs.
+CREATE TABLE IF NOT EXISTS decision_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  question_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  state_hash TEXT NOT NULL,
+  question_hash TEXT NOT NULL,
+  backend TEXT NOT NULL,
+  model_id TEXT,
+  answer_json TEXT,
+  probabilities_json TEXT,
+  calibrated INTEGER NOT NULL,
+  abstained INTEGER NOT NULL,
+  reason TEXT,
+  latency_ms INTEGER NOT NULL,
+  caller TEXT
+);
+
+CREATE INDEX IF NOT EXISTS decision_log_question
+  ON decision_log(question_id, at);
+
+-- DD-1-4: fitted temperatures per (question_type, backend, model_id). Same
+-- DDL as decide.CALIBRATION_DDL (test_decide_units.py asserts they agree).
+CREATE TABLE IF NOT EXISTS decision_calibrations (
+    question_type TEXT NOT NULL,
+    backend       TEXT NOT NULL,
+    model_id      TEXT NOT NULL,
+    temperature   REAL NOT NULL,
+    ece           REAL,
+    n             INTEGER,
+    fitted_at     TEXT NOT NULL,
+    PRIMARY KEY (question_type, backend, model_id)
+);
+
+-- DD-3-3 (DD-BACKLOG.md): diagnosis episodes -- what the learner pasted and
+-- observed across one conversation, keyed by the frontend's stable
+-- conversation key (goclaw's session keys are per turn). Written only by the
+-- diagnosis vertical (capabilities/diagnosis/episodes.py, same DDL -- a unit
+-- test asserts they agree). Outside the snapshot family (Q-4).
+CREATE TABLE IF NOT EXISTS diagnosis_episodes (
+  id TEXT PRIMARY KEY,
+  conversation_key TEXT NOT NULL UNIQUE,
+  note_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  raw_json TEXT NOT NULL
+);
 """
 
 TABLES = ("folders", "notes", "blocks", "cards", "chat_turns")
@@ -323,6 +378,10 @@ ADDED_COLUMNS = (
     ("capability_gaps", "draft_schema", "TEXT"),
     ("capability_gaps", "authored_at", "INTEGER"),
     ("capability_promotions", "manifest_hash", "TEXT"),
+    # DD-1-5 (ADR-DD6): model identity as recorded data. Nullable, never
+    # backfilled -- NULL means "recorded before model identity existed".
+    ("capability_runs", "model_id", "TEXT"),
+    ("capability_promotions", "model_id", "TEXT"),
 )
 
 
@@ -1144,17 +1203,19 @@ def clear_collection(collection):
 # these are its whole interface to the store, so it never touches sqlite3
 # directly and every run record goes through the same shape.
 
-def create_run(run_id, manifest_name, manifest_version, source_id, now):
+def create_run(run_id, manifest_name, manifest_version, source_id, now, model_id=None):
+    """`model_id` (DD-1-5, ADR-DD6): the model llama-server had loaded when
+    the run was created; None when unknown."""
     conn = connect()
     try:
         with conn:
             conn.execute(
                 """INSERT INTO capability_runs
                    (id, manifest_name, manifest_version, source_id, state,
-                    stages, output_json, error, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    stages, output_json, error, created_at, updated_at, model_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (run_id, manifest_name, manifest_version, source_id, "queued",
-                 json.dumps([]), None, None, now, now),
+                 json.dumps([]), None, None, now, now, model_id),
             )
     finally:
         conn.close()
@@ -1196,6 +1257,7 @@ def _row_to_run(r):
         "error": r["error"],
         "created_at": r["created_at"],
         "updated_at": r["updated_at"],
+        "model_id": r["model_id"],
     }
 
 
@@ -1243,6 +1305,7 @@ def _row_to_promotion(r):
         "promoted_at": r["promoted_at"],
         "revoked_at": r["revoked_at"],
         "manifest_hash": r["manifest_hash"],
+        "model_id": r["model_id"],
     }
 
 
@@ -1265,7 +1328,7 @@ def get_active_promotion(manifest_name, manifest_version):
 
 
 def promote_capability(promotion_id, manifest_name, manifest_version, evidence_run_id, now,
-                        manifest_hash=None):
+                        manifest_hash=None, model_id=None):
     """Idempotent: a second promote of an already-(un-revoked)-promoted
     (name, version) is the caller's job to detect first (server.py checks
     get_active_promotion before calling this), matching /correct/promote's
@@ -1276,16 +1339,21 @@ def promote_capability(promotion_id, manifest_name, manifest_version, evidence_r
     NOW, so a later re-authored manifest under the same (name, version) can
     be told apart from what this promotion actually vouched for. Optional
     (defaults NULL) only so old call sites don't break; server.py's route
-    always supplies it."""
+    always supplies it.
+
+    model_id (DD-1-5, ADR-DD6): the evidence run's model -- what the
+    promotion actually vouched for. Recorded only; effective_status() does
+    not read it (warn-only in v1)."""
     conn = connect()
     try:
         with conn:
             conn.execute(
                 """INSERT INTO capability_promotions
                    (id, manifest_name, manifest_version, evidence_run_id,
-                    promoted_at, revoked_at, manifest_hash)
-                   VALUES (?,?,?,?,?,NULL,?)""",
-                (promotion_id, manifest_name, manifest_version, evidence_run_id, now, manifest_hash),
+                    promoted_at, revoked_at, manifest_hash, model_id)
+                   VALUES (?,?,?,?,?,NULL,?,?)""",
+                (promotion_id, manifest_name, manifest_version, evidence_run_id, now, manifest_hash,
+                 model_id),
             )
     finally:
         conn.close()
@@ -1457,5 +1525,31 @@ def list_gaps(limit=50):
             "SELECT * FROM capability_gaps ORDER BY created_at DESC LIMIT ?",
             (limit,)).fetchall()
         return [_row_to_gap(r) for r in rows]
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# decision_log (DD-1-5, I-DD1). Like capability_runs: outside the snapshot
+# family, append-only, one writer (the /v1/systemone route via decide.py's
+# `log` hook).
+
+def append_decision_log(row, now, caller=None):
+    """Write one decide() log row (decide.py's `log` hook shape)."""
+    conn = connect()
+    try:
+        with conn:
+            conn.execute(
+                """INSERT INTO decision_log
+                   (at, question_id, kind, state_hash, question_hash, backend, model_id,
+                    answer_json, probabilities_json, calibrated, abstained, reason,
+                    latency_ms, caller)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (now, row["question_id"], row["kind"], row["state_hash"], row["question_hash"],
+                 row["backend"], row.get("model_id"), json.dumps(row.get("answer")),
+                 json.dumps(row["probabilities"]) if row.get("probabilities") is not None else None,
+                 int(bool(row.get("calibrated"))), int(bool(row.get("abstained"))),
+                 row.get("reason"), int(row.get("latency_ms") or 0), caller),
+            )
     finally:
         conn.close()

@@ -7,6 +7,7 @@ regression is caught by CI rather than review
 
 Scope of "substrate" for this guard:
 - `locator.py` (whole file: a genuine substrate module, no vertical work).
+- `decide.py` (whole file: the DD-1 `decide` core, DD-SPEC I-DD6).
 - `server.py :: index_source` (indexing / retrieval bootstrap).
 - `server.py :: ingest` (the `POST /ingest` handler).
 - `server.py :: retrieve_endpoint` (the `POST /retrieve` handler).
@@ -16,6 +17,8 @@ Scope of "substrate" for this guard:
    post-Phase-3-A it no longer names the vertical).
 - `server.py :: register_deterministic_fn` (substrate registration API for
    deterministic stages).
+- `server.py :: systemone_endpoint`, `_current_model_id` (DD-1-6's
+   `POST /v1/systemone` and its model-identity helper).
 
 The card CRUD routes formerly at `server.py:4649-4675` moved to
 `capabilities/learning/routes.py` in Phase 3-A; a separate check below
@@ -47,6 +50,8 @@ SUBSTRATE_FUNCTIONS_IN_SERVER_PY = frozenset({
     "_execute_capability",
     "_run_stage_deterministic",
     "register_deterministic_fn",
+    "systemone_endpoint",
+    "_current_model_id",
 })
 
 # Card CRUD routes moved to capabilities/learning/routes.py in Phase 3-A;
@@ -77,6 +82,24 @@ class SubstrateBoundaryTests(unittest.TestCase):
             if FORBIDDEN.search(line)
         ]
         self.assertFalse(hits, f"locator.py names the learning vertical: {hits!r}")
+
+    def test_substrate_does_not_name_the_diagnosis_vertical(self):
+        # DD-3 (I-DD6): the substrate (decide core + substrate fns) never names
+        # the diagnosis vertical; only the bootstrap import at the bottom of
+        # server.py does, exactly like capabilities.learning.
+        bodies = _substrate_function_bodies(REPO / "server.py", SUBSTRATE_FUNCTIONS_IN_SERVER_PY)
+        vertical = r"capabilities[./]diagnosis|/diagnosis/interpret|diagnosis_episodes"
+        hits = {n: b for n, b in bodies.items() if re.search(vertical, b)}
+        self.assertFalse(hits, f"substrate functions name the diagnosis vertical: {sorted(hits)}")
+        self.assertNotRegex((REPO / "decide.py").read_text(), vertical)
+
+    def test_decide_has_no_vertical_reference(self):
+        hits = [
+            line
+            for line in (REPO / "decide.py").read_text().splitlines()
+            if FORBIDDEN.search(line)
+        ]
+        self.assertFalse(hits, f"decide.py names the learning vertical: {hits!r}")
 
     def test_substrate_functions_in_server_have_no_vertical_reference(self):
         bodies = _substrate_function_bodies(

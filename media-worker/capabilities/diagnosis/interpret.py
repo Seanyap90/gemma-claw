@@ -1,0 +1,119 @@
+"""DD-3-5 (DD-BACKLOG.md): the attempt interpreter behind POST
+/diagnosis/interpret -- goclaw's H1 context provider for the learner agent.
+
+  interpret(grounding, user_text, store=None) -> {evidence_block, findings, parsed}
+
+Input is what goclaw's decide stage sends: the structured `grounding`
+(question = this turn's raw learner message; passages = the retrieved course
+passages) and the raw user text, whose "Recent conversation:" prefix carries
+the earlier turns. Only LEARNER text is parsed -- never the passages, which
+contain the course's own example configs.
+
+Returns an empty evidence block (goclaw then injects nothing, I-DD5) unless
+the learner pasted something checkable. Pure CPU, no model, milliseconds.
+"""
+import time
+
+from . import checks
+from .parse import parse, summary
+
+EVIDENCE_HEADER = (
+    "Verified evidence from the learner's own attempt (computed by deterministic checks from what the "
+    "learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do "
+    "not mention it.")
+ASK_FOR_STATE = (
+    "The learner has not shown any output from their own environment yet. If they say something did "
+    "not work, ask them to paste the output of the commands that show the current configuration and "
+    "status of the things involved, rather than guessing a cause.")
+MAX_BLOCK_CHARS = 6000   # ~1,500 tokens (DD-SPEC: cap the block, budget the prompt)
+MAX_LINE_CHARS = 700
+
+
+def middle_out(text, limit, head=0.6):
+    """Keep the head and tail of an over-long string (60/40), marking the cut."""
+    if len(text) <= limit:
+        return text
+    h = int(limit * head)
+    t = limit - h - 5
+    return text[:h] + " [...] " + text[-t:]
+
+
+def earlier_user_turns(user_text):
+    """The learner's previous messages from the R1 'Recent conversation:'
+    prefix (noteChat.ts formatRecentHistory), oldest first."""
+    if not user_text or not user_text.startswith("Recent conversation:"):
+        return []
+    body = user_text[len("Recent conversation:"):]
+    end = body.find("\n\n---\n\n")
+    if end >= 0:
+        body = body[:end]
+    turns, cur = [], None
+    for line in body.split("\n"):
+        if line.startswith("User: "):
+            cur = [line[len("User: "):]]
+            turns.append(cur)
+        elif line.startswith("Assistant: "):
+            cur = None
+        elif cur is not None:
+            cur.append(line)
+    return ["\n".join(t).strip() for t in turns if "".join(t).strip()]
+
+
+def interpret(grounding, user_text, store=None, now=None):
+    t0 = time.monotonic()
+    grounding = grounding or {}
+    question = grounding.get("question") or ""
+    passages = grounding.get("passages") or []
+    key = grounding.get("conversationKey") or ""
+
+    now_p = parse(question)
+    earlier = [parse(t) for t in earlier_user_turns(user_text)]
+    episode = store.load(key, now=now) if (store is not None and key) else None
+
+    # Merged view: this turn's file wins; otherwise the most recent earlier
+    # file (in the window, else the episode). Observed output accumulates.
+    artifact_kv = now_p.artifact_kv()
+    if not artifact_kv:
+        for p in reversed(earlier):
+            if p.artifact_kv():
+                artifact_kv = p.artifact_kv()
+                break
+    if not artifact_kv and episode:
+        artifact_kv = episode.artifact_kv()
+    observed_kv = list(now_p.observed_kv())
+    observed_text = now_p.observed_text()
+    for p in reversed(earlier):
+        observed_kv += p.observed_kv()
+        observed_text += "\n" + p.observed_text()
+    if episode:
+        observed_kv += episode.observed_kv()
+        observed_text += "\n" + episode.observed_text()
+    has_state = bool(observed_kv) or bool(observed_text.strip())
+
+    findings = checks.run_all(now_p, artifact_kv, observed_kv, observed_text, has_state, passages)
+
+    lines = [f"- {middle_out(f['text'], MAX_LINE_CHARS)}" for f in findings]
+    if now_p.has_artifact and not has_state:
+        lines.append(f"- {ASK_FOR_STATE}")
+    if episode:
+        now_texts = {f["text"] for f in findings}
+        for prior in episode.findings()[-2:]:
+            if prior not in now_texts:
+                lines.append(f"- Earlier in this conversation: {middle_out(prior, MAX_LINE_CHARS)}")
+
+    block = ""
+    if lines:
+        block = EVIDENCE_HEADER + "\n" + "\n".join(lines)
+        if len(block) > MAX_BLOCK_CHARS:
+            block = middle_out(block, MAX_BLOCK_CHARS)
+
+    if store is not None and key and (now_p.has_artifact or now_p.has_state):
+        store.record(key, now_p, findings, now=now)
+
+    return {
+        "evidence_block": block,
+        "findings": findings,
+        "parsed": summary(now_p),
+        "has_state": has_state,
+        "latency_ms": int((time.monotonic() - t0) * 1000),
+    }

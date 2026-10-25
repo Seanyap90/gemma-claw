@@ -47,6 +47,49 @@
           // (The in-prompt capability menu that used to push proposals here
           // was also removed from noteChat.ts the same day.)
           "allow": ["bash"]
+        },
+        // DD-2-7 (DD-BACKLOG.md, DD-SPEC ADR-DD8): the decide stage for the
+        // learner agent. It only runs when a chat.send carries `grounding`,
+        // which the frontend sends only with the `decideStageEnabled` pref on.
+        // The question wording, options and state forms are EXACTLY the DD-0
+        // eval's (eval/diagnosis/questions.py) so the fitted temperatures in
+        // decision_calibrations apply as measured. Both are uncalibrated on
+        // real messages, so the frontend uses them only to ADD triggers
+        // (ADR-DD7). sufficiency is async: it starts at the first answer
+        // token (operator option A, 2026-10-18). Kill switch: "enabled": false.
+        "decide": {
+          "enabled": true,
+          "budget_ms": 1500,
+          "async_grace_ms": 500,
+          // DD-3-6: the diagnosis vertical's context provider. Called in
+          // parallel with the intent question on every grounded turn; returns
+          // an empty block in milliseconds unless the learner pasted a file,
+          // commands or output, and then a fenced, citable evidence block
+          // (Q-2 signed off 2026-10-18). Remove this line to turn DD-3 off.
+          "context_providers": ["http://media-worker:9000/diagnosis/interpret"],
+          "sync_questions": [
+            {
+              "id": "intent", "kind": "choice", "state": "question",
+              "text": "What is the learner doing in their latest message?",
+              "options": [
+                {"key": "concept", "text": "asking what something means, why it matters, or how two things compare (nothing they ran has failed)"},
+                {"key": "diagnose", "text": "reporting that something they tried or ran did not work, and wanting the cause or a fix"},
+                {"key": "check", "text": "asking whether their own answer, understanding, or file is correct"},
+                {"key": "howto", "text": "asking how to do a task or for an example to use (nothing has failed yet)"},
+                {"key": "other", "text": "something else: a greeting, a request for a new feature, or chit-chat"}
+              ]
+            }
+          ],
+          "async_questions": [
+            {
+              "id": "sufficient", "kind": "choice", "state": "passages",
+              "text": "Do the retrieved passages contain the information needed to answer the question?",
+              "options": [
+                {"key": "yes", "text": "yes: the passages directly cover what is needed to answer"},
+                {"key": "no", "text": "no: the passages are about something else or miss what is needed"}
+              ]
+            }
+          ]
         }
       },
       {

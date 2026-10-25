@@ -16,6 +16,7 @@ import (
 	"github.com/sausheong/cortex"
 	"github.com/sausheong/goclaw/internal/agent"
 	"github.com/sausheong/goclaw/internal/config"
+	"github.com/sausheong/goclaw/internal/decide"
 	"github.com/sausheong/goclaw/internal/llm"
 	"github.com/sausheong/goclaw/internal/memory"
 	"github.com/sausheong/goclaw/internal/session"
@@ -255,6 +256,9 @@ type chatSendParams struct {
 	AgentID    string `json:"agentId"`
 	Text       string `json:"text"`
 	SessionKey string `json:"sessionKey,omitempty"`
+	// Grounding (DD-2-4, ADR-DD9): optional structured grounding for the
+	// agent's decide stage. Ignored unless the agent has decide.enabled.
+	Grounding *decide.Grounding `json:"grounding,omitempty"`
 }
 
 func (h *WebSocketHandler) handleChatSend(conn *websocket.Conn, req JSONRPCRequest) {
@@ -333,6 +337,7 @@ func (h *WebSocketHandler) handleChatSend(conn *websocket.Conn, req JSONRPCReque
 	cx := h.cortex
 	sk := h.skills
 	mem := h.memory
+	mediaURL, mediaKey := h.capabilitiesURL, h.capabilitiesAPIKey
 	h.mu.RUnlock()
 
 	rt := &agent.Runtime{
@@ -348,6 +353,10 @@ func (h *WebSocketHandler) handleChatSend(conn *websocket.Conn, req JSONRPCReque
 		Skills:       sk,
 		Memory:       mem,
 		Cortex:       cx,
+		// DD-2-4: nil unless the agent enables decide AND media-worker is
+		// configured; the runtime then also needs the client's grounding.
+		Decide:    decide.NewStage(agentCfg.Decide, mediaURL, mediaKey),
+		Grounding: params.Grounding,
 	}
 
 	runCtx, runCancel := context.WithCancel(context.Background())
@@ -455,8 +464,14 @@ func (h *WebSocketHandler) handleChatSend(conn *websocket.Conn, req JSONRPCReque
 				result = map[string]any{"type": "error", "message": event.Error.Error()}
 			case agent.EventAborted:
 				result = map[string]any{"type": "aborted"}
+			case agent.EventDecision:
+				// DD-2-5: decide-stage results; not terminal.
+				result = map[string]any{"type": "decision", "decisions": event.Decisions}
 			}
-			if connLost {
+			// An event type this handler doesn't render (e.g. a decide-stage
+			// EventDecision before DD-2-5 maps it) is skipped, never sent
+			// as a null result.
+			if result == nil || connLost {
 				continue
 			}
 			if err := conn.WriteJSON(JSONRPCResponse{

@@ -361,4 +361,26 @@ export interface EnginePrefs {
      spaced-repetition cards. Flip off to hide the affordance without a deploy;
      the substrate render site stays unaware of it either way. */
   chatCaptureEnabled: boolean;
+  /* DD-2-4 (DD-BACKLOG.md, ADR-DD9). Operator decision 2026-10-24: the
+     decide stage is ON for every browser; grounded chat turns always attach
+     structured `grounding` to chat.send, and the system decides per turn
+     (intent / sufficiency / pasted material) what, if anything, to change.
+     The global switch is server-side (`decide.enabled` in goclaw.json5, hot-
+     reloaded). This flag is only a per-browser emergency opt-out; it replaces
+     the old opt-in `decideStageEnabled`, whose stored `false` values are
+     deliberately ignored. true = chat.send byte-identical to before DD-2. */
+  decideStageDisabled: boolean;
+  /* DD-2-6 kill switches (I-DD10). Default on; they only matter while the
+     decide stage runs (see decideStageDisabled) and the agent enables decide. Both decisions are
+     uncalibrated, so each can only ADD a trigger to today's rule (ADR-DD7). */
+  troubleshootingDecideEnabled: boolean;
+  sufficiencyDecideEnabled: boolean;
+  /* DD-2-8: skip claim_verify on chit-chat (intent = other) -- verifying a
+     greeting against passages only produces "unsupported" noise. */
+  chitChatSkipClaimVerifyEnabled: boolean;
+  /* Q-7 (DD-SPEC, decided 2026-10-18 = A''): on turns the intent decision
+     calls `diagnose`, claim_verify also checks the answer against the
+     learner's own message (their pasted file/output), so a correct diagnosis
+     of what they pasted is not flagged "unsupported". */
+  verifyAgainstLearnerMessageEnabled: boolean;
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sausheong/cortex"
 	cortexadapter "github.com/sausheong/goclaw/internal/cortex"
+	"github.com/sausheong/goclaw/internal/decide"
 	"github.com/sausheong/goclaw/internal/llm"
 	"github.com/sausheong/goclaw/internal/memory"
 	"github.com/sausheong/goclaw/internal/session"
@@ -39,6 +40,11 @@ const (
 	// capability that does not exist yet. The gateway renders a distinct UI
 	// marker; nothing executes.
 	EventCapabilityGap
+	// EventDecision (DD-2-3, DD-SPEC ADR-DD8) carries decide-stage results:
+	// once before the first model call (sync questions) and at most once
+	// before EventDone (async questions). Only emitted when the turn has
+	// grounding and the agent's decide stage is enabled.
+	EventDecision
 )
 
 // AgentEvent is a single streaming event from the agent.
@@ -48,6 +54,8 @@ type AgentEvent struct {
 	ToolCall *llm.ToolCall
 	Result   *tools.ToolResult
 	Error    error
+	// Decisions is set on EventDecision only.
+	Decisions []decide.Decision
 }
 
 // Runtime is the agent think-act loop.
@@ -64,6 +72,10 @@ type Runtime struct {
 	Skills       *skill.Loader   // optional: skill loader for selective injection
 	Memory       *memory.Manager // optional: memory manager for context retrieval
 	Cortex       *cortex.Cortex  // optional: Cortex knowledge graph for recall/ingest
+	// Decide and Grounding (DD-2-3): the decide stage runs only when both are
+	// set. With either nil the turn is byte-identical to before (I-DD5).
+	Decide    *decide.Stage
+	Grounding *decide.Grounding
 }
 
 // Run executes the agent loop for a user message, returning a channel of events.
@@ -91,6 +103,26 @@ func (r *Runtime) Run(ctx context.Context, userMsg string, images []llm.ImageCon
 		maxTurns := r.MaxTurns
 		if maxTurns == 0 {
 			maxTurns = 25
+		}
+
+		// DD-2-3 hook H1: the decide stage runs once per user message
+		// (I-DD11) -- tool-loop iterations below reuse this result. Sync
+		// questions + context providers run now, within the stage's budget;
+		// the async questions start at the first answer token (operator
+		// decision 2026-10-18, "option A": the long-state prefill then costs
+		// a short mid-stream pause instead of time-to-first-token).
+		decideOn := r.Decide != nil && r.Grounding != nil
+		var decided decide.Result
+		var asyncCh <-chan decide.Result
+		// A dropped (late) async decision is cancelled when the run ends, so
+		// it doesn't keep llama-server busy into the next turn.
+		asyncCtx, asyncCancel := context.WithCancel(ctx)
+		defer asyncCancel()
+		if decideOn {
+			decided = r.Decide.RunSync(ctx, *r.Grounding, userMsg)
+			if len(decided.Decisions) > 0 {
+				events <- AgentEvent{Type: EventDecision, Decisions: decided.Decisions}
+			}
 		}
 
 		for turn := 0; turn < maxTurns; turn++ {
@@ -133,6 +165,18 @@ func (r *Runtime) Run(ctx context.Context, userMsg string, images []llm.ImageCon
 			history := r.Session.History()
 			msgs := assembleMessages(history)
 
+			// DD-3 (ADR-DD3 placement amended 2026-10-19): the evidence block
+			// is appended to the CURRENT USER MESSAGE of this request, not
+			// the system prompt. Measured live: with the R1 envelope in the
+			// user message, E4B used system-prompt evidence 2/3 (asked for
+			// state 0/9) vs 3/3 (9/9) when the block sat in the user turn.
+			// `msgs` is rebuilt from the session every iteration, so the
+			// block is never persisted (I-DD11: same block each iteration).
+			// Empty block -> request byte-identical to before (I-DD5).
+			if decided.EvidenceBlock != "" {
+				appendToCurrentUserMessage(msgs, userMsg, decided.EvidenceBlock)
+			}
+
 			// Prune oversized tool results
 			pruneToolResults(msgs, maxToolResultLen)
 
@@ -160,6 +204,9 @@ func (r *Runtime) Run(ctx context.Context, userMsg string, images []llm.ImageCon
 			for event := range stream {
 				switch event.Type {
 				case llm.EventTextDelta:
+					if decideOn && asyncCh == nil {
+						asyncCh = r.Decide.StartAsync(asyncCtx, *r.Grounding)
+					}
 					textContent.WriteString(event.Text)
 					events <- AgentEvent{Type: EventTextDelta, Text: event.Text}
 
@@ -190,6 +237,13 @@ func (r *Runtime) Run(ctx context.Context, userMsg string, images []llm.ImageCon
 					uMsg := userMsg
 					aMsg := textContent.String()
 					go cortexadapter.IngestConversation(context.Background(), cx, uMsg, aMsg)
+				}
+				// DD-2-3: the async decision, if ready within the grace
+				// window; otherwise dropped (the client keeps today's rule).
+				if asyncCh != nil {
+					if res := decide.Await(asyncCh, r.Decide.AsyncGrace()); len(res.Decisions) > 0 {
+						events <- AgentEvent{Type: EventDecision, Decisions: res.Decisions}
+					}
 				}
 				events <- AgentEvent{Type: EventDone}
 				return
@@ -294,4 +348,26 @@ func (r *Runtime) RunSync(ctx context.Context, userMsg string, images []llm.Imag
 	}
 
 	return response.String(), nil
+}
+
+// appendToCurrentUserMessage adds the decide-stage evidence block to the
+// user message that started this run (the last user-authored message; tool
+// results carry a ToolCallID and are skipped). Mutates msgs in place.
+func appendToCurrentUserMessage(msgs []llm.Message, userMsg, block string) {
+	fallback := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != "user" || msgs[i].ToolCallID != "" {
+			continue
+		}
+		if msgs[i].Content == userMsg {
+			msgs[i].Content += "\n\n" + block
+			return
+		}
+		if fallback < 0 {
+			fallback = i
+		}
+	}
+	if fallback >= 0 {
+		msgs[fallback].Content += "\n\n" + block
+	}
 }

@@ -58,6 +58,9 @@ import artifacts
 # IV2-0-1 (INGESTION-V2-BACKLOG.md): the locator ladder's canonical parser.
 # Pure module, no side effects, no imports from server.py.
 import locator
+# DD-1 (DD-BACKLOG.md): the `decide` substrate core. Stdlib-only, no imports
+# from server.py; served synchronously by POST /v1/systemone below.
+import decide
 # IV2-0-3 (INGESTION-V2-BACKLOG.md): the fetcher registry. server.py
 # registers into it (below); it does not import from server.py (avoids a
 # circular import).
@@ -3638,6 +3641,66 @@ def get_sources():
     return jsonify(sources=rows)
 
 
+# ---------------------------------------------------------------------------
+# DD-1-5/DD-1-6 (DD-BACKLOG.md, DD-SPEC ADR-DD1/DD2/DD6, I-DD1/I-DD2).
+
+def _current_model_id():
+    """llama-server's loaded model (ADR-DD6), or None when it can't be read.
+    Cached for 60 s inside decide.model_id()."""
+    mid = decide.model_id()
+    return None if mid == "unknown" else mid
+
+
+SYSTEMONE_MAX_QUESTIONS = 8
+SYSTEMONE_MAX_STATE_CHARS = 64_000
+# One request at a time on decide's pinned llama slot (ADR-DD2 semaphore;
+# see decide.decide's slot_gate). Waiting counts against the 5 s budget.
+_decide_slot_gate = threading.Semaphore(1)
+
+
+@app.post("/v1/systemone")
+def systemone_endpoint():
+    """Synchronous `decide` (ADR-DD2): runs in the request thread, never
+    through _capability_run_queue, never takes the ingest lock -- an explicit
+    amendment of P5-3's rationale for decisions only (a decision is one prompt
+    evaluation plus one generated token on the pinned DECIDE_SLOT). Hard
+    budget decide.BUDGET_S (I-DD2); on timeout or llama-server down each
+    question comes back abstained ("budget" / "unavailable"), never a 5xx.
+    Every question writes one decision_log row, failures included (I-DD1).
+
+    Body: {state: str|object, questions: [{id, kind, text, options?}],
+           backend?: "logprob_readout"|"constrained_enum", caller?: str}
+    Question ids and option keys are opaque to the substrate (I-DD6)."""
+    body = request.get_json(force=True, silent=True) or {}
+    state, questions = body.get("state"), body.get("questions")
+    if state is None or not isinstance(questions, list) or not questions:
+        return jsonify(error="state and a non-empty questions list are required"), 400
+    if len(questions) > SYSTEMONE_MAX_QUESTIONS:
+        return jsonify(error=f"at most {SYSTEMONE_MAX_QUESTIONS} questions per request"), 400
+    if not all(isinstance(q, dict) for q in questions):
+        return jsonify(error="each question must be an object"), 400
+    if len(decide.render_state(state)) > SYSTEMONE_MAX_STATE_CHARS:
+        return jsonify(error=f"state exceeds {SYSTEMONE_MAX_STATE_CHARS} characters"), 413
+    backend = body.get("backend") or decide.BACKEND_READOUT
+    if backend not in (decide.BACKEND_READOUT, decide.BACKEND_ENUM):
+        return jsonify(error=f"unknown backend {backend!r}"), 400
+    caller = str(body.get("caller") or "")[:64] or None
+
+    def log(row):
+        artifacts.append_decision_log(row, int(time.time() * 1000), caller=caller)
+
+    t0 = time.monotonic()
+    conn = artifacts.connect()
+    try:
+        decisions = decide.decide(state, questions, backend=backend, conn=conn, log=log,
+                                  slot_gate=_decide_slot_gate)
+    finally:
+        conn.close()
+    return jsonify(decisions=[d.to_dict() for d in decisions],
+                   model_id=decisions[0].model_id if decisions else None,
+                   latency_ms=int((time.monotonic() - t0) * 1000))
+
+
 @app.post("/retrieve")
 def retrieve_endpoint():
     body = request.get_json(force=True, silent=True) or {}
@@ -5023,7 +5086,8 @@ def run_capability(name):
     evidence_source_id = evidence_source_ids[0] if evidence_source_ids else None
 
     run_id = uuid.uuid4().hex
-    artifacts.create_run(run_id, manifest["name"], manifest["version"], evidence_source_id, _now_iso())
+    artifacts.create_run(run_id, manifest["name"], manifest["version"], evidence_source_id, _now_iso(),
+                         model_id=_current_model_id())
     try:
         _capability_run_queue.put_nowait((run_id, manifest, input_data))
     except queue.Full:
@@ -5090,7 +5154,7 @@ def promote_capability_route(name):
     now = _now_iso()
     manifest_hash = _capability_content_hash(manifest["name"], manifest)
     artifacts.promote_capability(promotion_id, manifest["name"], manifest["version"], run_id, now,
-                                  manifest_hash=manifest_hash)
+                                  manifest_hash=manifest_hash, model_id=run.get("model_id"))
     return jsonify(status="promoted", id=promotion_id, name=manifest["name"],
                    version=manifest["version"], evidence_run_id=run_id,
                    promoted_at=now), 200
@@ -5352,6 +5416,10 @@ def author_capability_gap(gap_id):
 # Deleting the package produces an ImportError here and nowhere deeper.
 import capabilities.learning as _learning  # noqa: E402
 app.register_blueprint(_learning.routes.bp)
+# DD-3 (DD-BACKLOG.md): the diagnosis vertical -- POST /diagnosis/interpret,
+# goclaw's H1 context provider. Same single-entry-point bootstrap (ADR-28).
+import capabilities.diagnosis as _diagnosis  # noqa: E402
+app.register_blueprint(_diagnosis.routes.bp)
 
 
 if __name__ == "__main__":

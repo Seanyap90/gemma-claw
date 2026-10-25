@@ -1,25 +1,46 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import type { ChatEvent, ChatSendParams } from "./goclawClient";
 import {
   askAboutCorpus,
   askAboutScope,
   askAboutSource,
   dominantSourceId,
+  decidedChitChat,
+  verificationPassages,
+  hasPastedMaterial,
+  decidedDiagnose,
+  decidedInsufficient,
   wantsTroubleshooting,
   sessionKeyForNote,
   sessionKeyForScope,
 } from "./noteChat";
 import type { CkoRetrieveResult } from "../cko/client";
-import { ckoRetrieve, CkoError } from "../cko/client";
+import { ckoRetrieve, CkoError, ckoRunReasoningCapability, ckoPollCapabilityRun } from "../cko/client";
+import { getEnginePrefs } from "../prefs";
 
 /* Mock ckoRetrieve so tests don't make real HTTP calls. CkoError is kept real
    (re-exported from the mock factory) so instanceof checks in noteChat work. */
 vi.mock("../cko/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../cko/client")>();
-  return { ...actual, ckoRetrieve: vi.fn().mockResolvedValue([]) };
+  return {
+    ...actual,
+    ckoRetrieve: vi.fn().mockResolvedValue([]),
+    // DD-2-6 tests observe which capability ran; unmocked these would hit
+    // the network and degrade to undefined -- same as a rejected mock.
+    ckoRunReasoningCapability: vi.fn().mockRejectedValue(new Error("not in this test")),
+    ckoPollCapabilityRun: vi.fn(),
+  };
 });
 
 const mockCkoRetrieve = vi.mocked(ckoRetrieve);
+
+/* getEnginePrefs is spied (real defaults unless a test overrides it) so the
+   DD-2-4 tests can flip decideStageDisabled without a browser localStorage. */
+vi.mock("../prefs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../prefs")>();
+  return { ...actual, getEnginePrefs: vi.fn(actual.getEnginePrefs) };
+});
+const mockPrefs = vi.mocked(getEnginePrefs);
 
 /* A fake with just enough of GoclawClient's surface for chatSend, letting a
    test script the exact event sequence a real run would produce without a
@@ -473,3 +494,234 @@ describe("askAboutScope", () => {
     expect(client.lastParams).toBeNull();
   });
 });
+
+describe("DD-2-4/DD-2-5 decide-stage grounding", () => {
+  const passages = [
+    { source_id: "src-1", chunk_index: 4, text: "A Service selects pods by label.", extra: "dropped" },
+  ] as unknown as CkoRetrieveResult[];
+  const realPrefs = getEnginePrefs();
+  const setPrefs = (p: Record<string, unknown>) =>
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: false, ...p });
+
+  beforeEach(() => {
+    mockCkoRetrieve.mockResolvedValue(passages);
+  });
+  afterEach(() => {
+    mockPrefs.mockReset();
+    mockPrefs.mockImplementation(() => ({ ...realPrefs }));
+  });
+
+  it("opted out (decideStageDisabled): chat.send carries no grounding field at all", async () => {
+    setPrefs({ decideStageDisabled: true });
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "ok" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutSource(client as any, "src-1", "note-1", "what is a service?");
+    expect(client.lastParams && "grounding" in client.lastParams).toBe(false);
+    expect(result.decisions).toBeUndefined();
+  });
+
+  it("default (on for every browser): grounding is sent, even if an old opt-in false is stored", async () => {
+    setPrefs({ decideStageEnabled: false } as never); // the retired opt-in key is ignored
+    const client = new FakeClient();
+    client.script([{ type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutSource(client as any, "src-1", "note-1", "q");
+    expect(client.lastParams?.grounding?.conversationKey).toBe("note-note-1");
+  });
+
+  it("grounding has the un-suffixed conversation key, scope, question and trimmed passages", async () => {
+    setPrefs({});
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "ok" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutSource(client as any, "src-1", "note-1", "what is a service?");
+    expect(client.lastParams?.sessionKey).toMatch(/^note-note-1-\d+$/);
+    expect(client.lastParams?.grounding).toEqual({
+      conversationKey: "note-note-1",
+      scope: "note",
+      question: "what is a service?",
+      passages: [{ source_id: "src-1", chunk_index: 4, text: "A Service selects pods by label." }],
+    });
+  });
+
+  it("corpus and scope chats send their own scope", async () => {
+    setPrefs({});
+    const client = new FakeClient();
+    client.script([{ type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutCorpus(client as any, "q", "corpus-abc");
+    expect(client.lastParams?.grounding?.scope).toBe("corpus");
+    expect(client.lastParams?.grounding?.conversationKey).toBe("corpus-abc");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutScope(client as any, ["src-1"], "q", "scope-xyz");
+    expect(client.lastParams?.grounding?.scope).toBe("scope");
+  });
+
+  it("collects decision events (before the first token and before done) without changing the answer", async () => {
+    setPrefs({});
+    const d = (id: string) => ({
+      id, kind: "choice" as const, answer: "x", probabilities: { x: 1 }, confidence: 1, calibrated: false,
+      abstained: false, reason: null, backend: "logprob_readout", model_id: "m", latency_ms: 3,
+    });
+    const client = new FakeClient();
+    client.script([
+      { type: "decision", decisions: [d("intent")] },
+      { type: "text_delta", text: "answer" },
+      { type: "decision", decisions: [d("sufficient")] },
+      { type: "done" },
+    ]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await askAboutSource(client as any, "src-1", "note-1", "what is a service?");
+    expect(result.text).toBe("answer");
+    expect(result.decisions?.map((x) => x.id)).toEqual(["intent", "sufficient"]);
+  });
+});
+
+describe("DD-2-6 acting on decisions (OR-only widening)", () => {
+  const dec = (id: string, answer: unknown, probabilities: Record<string, number> | null = null, abstained = false) => ({
+    id, kind: "choice" as const, answer: answer as string, probabilities, confidence: 1, calibrated: false,
+    abstained, reason: abstained ? "budget" : null, backend: "logprob_readout", model_id: "m", latency_ms: 1,
+  });
+  const realPrefs = getEnginePrefs();
+  const passages = [{ source_id: "src-1", chunk_index: 0, text: "t" }] as unknown as CkoRetrieveResult[];
+  const mockRun = vi.mocked(ckoRunReasoningCapability);
+  const mockPoll = vi.mocked(ckoPollCapabilityRun);
+
+  beforeEach(() => {
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: false });
+    mockCkoRetrieve.mockResolvedValue(passages);
+    mockRun.mockReset();
+    mockRun.mockImplementation(async (name: string) => ({ run_id: name }) as never);
+    mockPoll.mockReset();
+    mockPoll.mockImplementation(async (runId: string) =>
+      ({ state: "succeeded", output: { answer: `from ${runId}`, recommendation: `from ${runId}` } }) as never);
+  });
+  afterEach(() => {
+    mockPrefs.mockReset();
+    mockPrefs.mockImplementation(() => ({ ...realPrefs }));
+  });
+
+  it("helpers: only a non-abstained matching decision counts", () => {
+    expect(decidedDiagnose(undefined)).toBe(false);
+    expect(decidedDiagnose([dec("intent", "concept")])).toBe(false);
+    expect(decidedDiagnose([dec("intent", "diagnose")])).toBe(true);
+    expect(decidedDiagnose([dec("intent", "diagnose", null, true)])).toBe(false);
+    expect(decidedInsufficient([dec("sufficient", false, { true: 0.2, false: 0.8 })])).toBe(true);
+    expect(decidedInsufficient([dec("sufficient", true, { true: 0.3, false: 0.7 })])).toBe(false);
+    expect(decidedInsufficient([dec("sufficient", false, { true: 0.1 }, true)])).toBe(false);
+    expect(decidedInsufficient([dec("sufficient", false, null)])).toBe(false);
+    expect(decidedInsufficient([dec("sufficient", "no", { yes: 0.1, no: 0.9 })])).toBe(true);
+    expect(decidedInsufficient([dec("sufficient", "yes", { yes: 0.9, no: 0.1 })])).toBe(false);
+  });
+
+  it("intent=other (chit-chat) never triggers the sufficiency fallback", () => {
+    const low = dec("sufficient", "no", { yes: 0.13, no: 0.87 });
+    expect(decidedInsufficient([dec("intent", "other"), low])).toBe(false);
+    expect(decidedInsufficient([dec("intent", "concept"), low])).toBe(true);
+    // an abstained intent does not suppress it (no evidence it is chit-chat)
+    expect(decidedInsufficient([dec("intent", "other", null, true), low])).toBe(true);
+  });
+
+  it("intent trigger is skipped when the passages are clearly sufficient (P(yes) >= 0.9)", () => {
+    const diag = dec("intent", "diagnose");
+    expect(decidedDiagnose([diag, dec("sufficient", "yes", { yes: 0.95, no: 0.05 })])).toBe(false);
+    expect(decidedDiagnose([diag, dec("sufficient", "yes", { yes: 0.59, no: 0.41 })])).toBe(true);
+    expect(decidedDiagnose([diag])).toBe(true); // no sufficiency decision -> keep the trigger
+    expect(decidedDiagnose([diag, dec("sufficient", "yes", { yes: 0.95 }, true)])).toBe(true); // abstained
+  });
+
+  it("chit-chat skips claim_verify; other intents keep it", async () => {
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: true });
+    expect(decidedChitChat([dec("intent", "other")])).toBe(true);
+    expect(decidedChitChat([dec("intent", "concept")])).toBe(false);
+    const client = new FakeClient();
+    client.script([{ type: "decision", decisions: [dec("intent", "other")] }, { type: "text_delta", text: "hello" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutCorpus(client as any, "hi", "corpus-1");
+    expect(mockRun.mock.calls.map((c) => c[0])).not.toContain("claim_verify");
+    client.script([{ type: "decision", decisions: [dec("intent", "concept")] }, { type: "text_delta", text: "a" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutCorpus(client as any, "what is a pod?", "corpus-1");
+    expect(mockRun.mock.calls.map((c) => c[0])).toContain("claim_verify");
+  });
+
+  it("Q-7 A'': claim_verify also sees the learner's message on diagnose turns only", async () => {
+    expect(verificationPassages("q", passages, [dec("intent", "concept")])).toEqual(passages);
+    expect(verificationPassages("q", passages, [dec("intent", "check")])).toEqual(passages);
+    expect(verificationPassages("q", passages, [dec("intent", "diagnose", null, true)])).toEqual(passages);
+    const v = verificationPassages("my output", passages, [dec("intent", "diagnose")]);
+    expect(v).toHaveLength(2);
+    expect(v[1]).toMatchObject({ source_id: "learner-message", text: "my output" });
+
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: true });
+    const client = new FakeClient();
+    client.script([{ type: "decision", decisions: [dec("intent", "diagnose")] }, { type: "text_delta", text: "a" },
+      { type: "decision", decisions: [dec("sufficient", "yes", { yes: 0.95 })] }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutSource(client as any, "src-1", "note-1", "kubectl get pods\nx 0/1 Error");
+    const cv = mockRun.mock.calls.find((c) => c[0] === "claim_verify");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sent = (cv?.[1] as any).passages as CkoRetrieveResult[];
+    expect(sent.map((p) => p.source_id)).toEqual(["src-1", "learner-message"]);
+  });
+
+  it("pasted material counts as evidence whatever the intent; a one-line self-check never does", () => {
+    const yaml = "i applied these:\napiVersion: v1\nkind: Pod\nmetadata:\n  name: myapp-pod";
+    expect(hasPastedMaterial(yaml)).toBe(true);
+    expect(hasPastedMaterial("NAME   READY   STATUS\nweb-0  0/1  Error\nx  1/1  Running")).toBe(true);
+    expect(hasPastedMaterial("quick check: the NodePort range is 30001-31767, right?")).toBe(false);
+    expect(hasPastedMaterial("what is a pod?\nand a service?")).toBe(false);
+    expect(verificationPassages(yaml, passages, [dec("intent", "check")])).toHaveLength(2);
+    expect(verificationPassages("the range is 30001-31767, right?", passages, [dec("intent", "check")])).toEqual(passages);
+  });
+
+  it("kill switches turn each widening off", () => {
+    mockPrefs.mockReturnValue({ ...realPrefs, troubleshootingDecideEnabled: false, sufficiencyDecideEnabled: false,
+      chitChatSkipClaimVerifyEnabled: false });
+    expect(decidedDiagnose([dec("intent", "diagnose")])).toBe(false);
+    expect(decidedChitChat([dec("intent", "other")])).toBe(false);
+    expect(decidedInsufficient([dec("sufficient", false, { true: 0.1 })])).toBe(false);
+  });
+
+  it("intent=diagnose adds the synthesize_with_knowledge blend the regex would miss", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "decision", decisions: [dec("intent", "diagnose")] }, { type: "text_delta", text: "a" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await askAboutCorpus(client as any, "got nothing back from my service", "corpus-1");
+    expect(mockRun.mock.calls.map((c) => c[0])).toEqual(["synthesize_with_knowledge"]);
+    expect(r.synthesized).toBeDefined();
+    expect(r.generalReference).toBeUndefined();
+  });
+
+  it("P(sufficient) < 0.3 attaches general_reference even though passages came back", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "a" }, { type: "decision", decisions: [dec("sufficient", false, { true: 0.1, false: 0.9 })] }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await askAboutSource(client as any, "src-1", "note-1", "what is a pod?");
+    expect(mockRun.mock.calls.map((c) => c[0])).toEqual(["general_reference"]);
+    expect(r.generalReference?.answer).toBe("from general_reference");
+  });
+
+  it("no decisions -> exactly today's behaviour (no extra capability)", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "a" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutScope(client as any, ["src-1"], "what is a pod?", "scope-1");
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it("diagnose + insufficient runs only the blend (it already includes general knowledge)", async () => {
+    const client = new FakeClient();
+    client.script([
+      { type: "decision", decisions: [dec("intent", "diagnose")] },
+      { type: "text_delta", text: "a" },
+      { type: "decision", decisions: [dec("sufficient", false, { true: 0.05 })] },
+      { type: "done" },
+    ]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutSource(client as any, "src-1", "note-1", "it returns nothing");
+    expect(mockRun.mock.calls.map((c) => c[0])).toEqual(["synthesize_with_knowledge"]);
+  });
+});
+
