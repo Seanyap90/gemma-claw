@@ -39,6 +39,18 @@ def middle_out(text, limit, head=0.6):
     return text[:h] + " [...] " + text[-t:]
 
 
+PRECEDENCE_LINE = (
+    "For this turn the verified evidence above outranks the retrieved passages. Start your answer with the "
+    "computed fix as the cause. Use the passages only to explain the concept behind it. Do not offer other "
+    "causes unless the evidence supports them."
+)
+# Same shape as a /v1/systemone decision, deterministic, so goclaw can pass it
+# on without knowing what it means.
+FIX_SIGNAL_DECISION = {"id": "computed_fix", "kind": "noul", "answer": True, "probabilities": None,
+                       "confidence": None, "calibrated": False, "abstained": False, "reason": None,
+                       "backend": "deterministic", "model_id": ""}
+
+
 def earlier_user_turns(user_text):
     """The learner's previous messages from the R1 'Recent conversation:'
     prefix (noteChat.ts formatRecentHistory), oldest first."""
@@ -135,13 +147,22 @@ def interpret(grounding, user_text, store=None, now=None):
         if len(block) > MAX_BLOCK_CHARS:
             block = middle_out(block, MAX_BLOCK_CHARS)
 
+    # A "fresh" fix answers what the learner pasted THIS turn. A fix carried
+    # over from earlier turns must not steer a later, unrelated question.
+    fresh_fix = (now_p.has_artifact or now_p.has_state) and any(f.get("kind") == "computed_fix" for f in findings)
+    if fresh_fix and flags.enabled(flags.EVIDENCE_PRECEDENCE):  # after the clamp: must survive it
+        block += "\n\n" + PRECEDENCE_LINE
+
     if store is not None and key and (now_p.has_artifact or now_p.has_state):
         store.record(key, now_p, findings, now=now, keep_artifact_text=computed)
 
-    return {
+    result = {
         "evidence_block": block,
         "findings": findings,
         "parsed": summary(now_p),
         "has_state": has_state,
         "latency_ms": int((time.monotonic() - t0) * 1000),
     }
+    if fresh_fix and flags.enabled(flags.FIX_SIGNAL):
+        result["decisions"] = [dict(FIX_SIGNAL_DECISION, latency_ms=result["latency_ms"])]
+    return result

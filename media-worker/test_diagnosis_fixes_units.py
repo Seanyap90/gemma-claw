@@ -19,13 +19,14 @@ import sys
 import unittest
 
 from capabilities.diagnosis.episodes import EpisodeStore
-from capabilities.diagnosis.interpret import interpret
+from capabilities.diagnosis.interpret import PRECEDENCE_LINE, interpret
 from test_diagnosis_units import (COMPOSE, DAY9, DESCRIBE, DJANGO_DOCS, LAB_STATE, LAB_T1, LAB_T2, LAB_T3,
                                   PY_TB, SYSTEMCTL, g, history)
 
 GOLDEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "capabilities", "diagnosis", "testdata", "golden_flags_off.json")
-FLAGS = ("DIAGNOSIS_COMPUTED_FIXES", "DIAGNOSIS_STATUS_NEGATIVE")
+FLAGS = ("DIAGNOSIS_COMPUTED_FIXES", "DIAGNOSIS_STATUS_NEGATIVE",
+         "DIAGNOSIS_EVIDENCE_PRECEDENCE", "DIAGNOSIS_FIX_SIGNAL")
 
 # --- fixtures -------------------------------------------------------------------
 
@@ -476,6 +477,38 @@ class TopicAgnosticTests(unittest.TestCase):
             for word in ("kubernetes", "k8s", "kubectl", "configmap", "nodeport", "crashloop", "selector:"):
                 with self.subTest(path=os.path.basename(path), word=word):
                     self.assertNotIn(word, src)
+
+    def test_precedence_line_only_on_a_fresh_fix(self):
+        flags_on = dict(ON, DIAGNOSIS_EVIDENCE_PRECEDENCE="1", DIAGNOSIS_FIX_SIGNAL="1")
+        r = run(PY_KEYERROR, **flags_on)
+        self.assertTrue(r["evidence_block"].endswith(PRECEDENCE_LINE))
+        self.assertEqual([d["id"] for d in r["decisions"]], ["computed_fix"])
+        # A later plain question inherits the fix from history: no paste this
+        # turn, so it is not fresh and must not be steered.
+        later = run("what is the difference between a dict and a list?", PY_KEYERROR, **flags_on)
+        self.assertNotIn(PRECEDENCE_LINE, later["evidence_block"])
+        self.assertNotIn("decisions", later)
+        # Nothing to fix: unchanged.
+        healthy = run(K8S_HEALTHY, **flags_on)
+        self.assertNotIn(PRECEDENCE_LINE, healthy["evidence_block"])
+        self.assertNotIn("decisions", healthy)
+
+    def test_precedence_flags_are_independent_and_off_by_default(self):
+        off = run(PY_KEYERROR, **ON)
+        self.assertNotIn(PRECEDENCE_LINE, off["evidence_block"])
+        self.assertNotIn("decisions", off)
+        line_only = run(PY_KEYERROR, **dict(ON, DIAGNOSIS_EVIDENCE_PRECEDENCE="1"))
+        self.assertIn(PRECEDENCE_LINE, line_only["evidence_block"])
+        self.assertNotIn("decisions", line_only)
+        signal_only = run(PY_KEYERROR, **dict(ON, DIAGNOSIS_FIX_SIGNAL="1"))
+        self.assertNotIn(PRECEDENCE_LINE, signal_only["evidence_block"])
+        self.assertIn("decisions", signal_only)
+
+    def test_precedence_line_survives_the_block_clamp(self):
+        long_paste = PY_KEYERROR + "\n" + "\n".join(f"Traceback line {i}: KeyError: 'db_url'" for i in range(400))
+        r = run(long_paste, **dict(ON, DIAGNOSIS_EVIDENCE_PRECEDENCE="1"))
+        if fixes_of(r):
+            self.assertTrue(r["evidence_block"].endswith(PRECEDENCE_LINE))
 
     def test_flags_are_independent(self):
         r = run(K8S_HEALTHY, **FIX_ONLY)
