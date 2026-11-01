@@ -653,7 +653,7 @@ export async function askAboutSource(
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceId, n: 8 });
+    results = await ckoRetrieve(question, { sourceId, n: 8, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
@@ -706,7 +706,7 @@ export async function askAboutCorpus(
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { n: 8 });
+    results = await ckoRetrieve(question, { n: 8, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
@@ -791,7 +791,7 @@ export async function askAboutScope(
 
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceIds, n: 8 });
+    results = await ckoRetrieve(question, { sourceIds, n: 8, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }

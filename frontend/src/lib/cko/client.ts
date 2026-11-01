@@ -316,7 +316,7 @@ export interface CkoRetrieveResult {
 
 export async function ckoRetrieve(
   q: string,
-  opts: { sourceId?: string; sourceIds?: string[]; n?: number } = {},
+  opts: { sourceId?: string; sourceIds?: string[]; n?: number; frames?: boolean } = {},
 ): Promise<CkoRetrieveResult[]> {
   const res = await ckoFetch("/retrieve", {
     method: "POST",
@@ -324,6 +324,7 @@ export async function ckoRetrieve(
       q,
       ...(opts.sourceIds ? { source_ids: opts.sourceIds } : opts.sourceId ? { source_id: opts.sourceId } : {}),
       n: opts.n ?? 8,
+      ...(opts.frames === false ? { frames: false } : {}),
     }),
   });
   const body = (await res.json()) as { results: CkoRetrieveResult[] };
