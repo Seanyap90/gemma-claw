@@ -11,7 +11,7 @@ comparison (DD-SPEC HA-1):
 - `readout_choice`: the System One logit-readout backend DD-SPEC ADR-DD1
   proposes -- the SAME option text, rendered with thinking off, one token
   generated, probability mass read off the option-label tokens. State first,
-  question last, `cache_prompt` on and a pinned slot (ADR-DD2's prefix
+  question last, `cache_prompt` on and unpinned by default (ADR-DD2's prefix
   discipline).
 
 Both receive identical option descriptions, so any accuracy difference is the
@@ -77,13 +77,19 @@ def _prompt_body(state, question, options):
             "Reply with the single letter only.")
 
 
-def readout_choice(state, question, options, pin_slot=True):
+READOUT_SYSTEM = "Answer the question about the state."
+
+
+def readout_choice(state, question, options, pin_slot=False):
     """One readout in the given option order. Returns
     {probs: {key: p}, mass, latency_s, prompt_n}. `mass` is the share of the
     next-token distribution (top-20) that landed on option labels; DD-1-2
     fails closed below 0.9."""
     labels = LABELS[:len(options)]
-    msgs = [{"role": "user", "content": _prompt_body(state, question, options)}]
+    # RS-14 / I-RS7: every model call sends a system message. Unpinned by
+    # default: a pinned id_slot cuts short a chat generating on that slot (DD-1).
+    msgs = [{"role": "system", "content": READOUT_SYSTEM},
+            {"role": "user", "content": _prompt_body(state, question, options)}]
     prompt = _post(LLAMA_URL, "/apply-template",
                    {"messages": msgs, "chat_template_kwargs": {"enable_thinking": False}})["prompt"]
     body = {"prompt": prompt, "n_predict": 1, "n_probs": 20, "temperature": 0,
