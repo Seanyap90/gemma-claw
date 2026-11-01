@@ -47,6 +47,7 @@ if __name__ == "__main__":
 import requests
 import sentence_transformers
 import sqlite_vec
+import numpy as np
 from flask import Flask, Response, jsonify, request, send_file
 from sentence_transformers import SentenceTransformer
 
@@ -3701,6 +3702,181 @@ def systemone_endpoint():
                    latency_ms=int((time.monotonic() - t0) * 1000))
 
 
+# --- RETRIEVAL-SPEC A/T (RETRIEVAL-BACKLOG.md A-1..A-3, T-1) ----------------
+# Every change below is behind its own flag, default off. With all three env
+# flags off and no `frames` field in the body, /retrieve's response is
+# byte-identical to the pre-RETRIEVAL code (I-RS2; golden test in
+# test_retrieve_units.py). None of them touches chunks / chunks_fts /
+# chunks_vec / facts_fts -- read-only (I-RS1).
+
+# ADR-RS1: BM25 gets a sanitised OR query, never raw user text.
+RETRIEVE_BM25_SANITISE = os.environ.get("RETRIEVE_BM25_SANITISE", "0") not in ("0", "", None)
+# ADR-RS3: scoped dense search is scoped in the query (brute-force cosine).
+RETRIEVE_SCOPED_DENSE = os.environ.get("RETRIEVE_SCOPED_DENSE", "0") not in ("0", "", None)
+# ADR-RS7: a model-typed near-miss source id resolves to the real one.
+RETRIEVE_RESOLVE_SOURCE_IDS = os.environ.get("RETRIEVE_RESOLVE_SOURCE_IDS", "0") not in ("0", "", None)
+
+# Generic English function words (I-RS5: no topic vocabulary). Identical to
+# eval/retrieval/variants.py's STOP so the eval replica and server agree.
+RETRIEVE_STOPWORDS = frozenset("""a an the and or of to in on for with is are was were be been do does did how what where
+why when which who whom i my me we our you your it its this that these those can could should would will
+here there have has had from by as at into using use like about if then so not no yes just also any some
+all get got want need make way thing things please tell explain show between vs""".split())
+_FTS_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+# RS-1: BM25 OperationalErrors used to vanish silently. Counted (and logged)
+# whether or not the sanitiser is on -- counting/logging never changes the
+# response body.
+RETRIEVE_STATS = {"bm25_errors": 0}
+_RETRIEVE_STATS_LOCK = threading.Lock()
+
+
+def fts_or(q):
+    """ADR-RS1: lowercase [a-z0-9]+ tokens, minus stopwords and 1-char tokens,
+    de-duplicated in first-seen order, each double-quoted (so FTS5 operators
+    and column filters in user text are inert), joined with OR. Returns "" when
+    nothing survives -- the caller then skips BM25 entirely."""
+    toks = [t for t in _FTS_TOKEN_RE.findall((q or "").lower())
+            if len(t) > 1 and t not in RETRIEVE_STOPWORDS]
+    return " OR ".join(f'"{t}"' for t in dict.fromkeys(toks))
+
+
+def _note_bm25_error(exc, match):
+    with _RETRIEVE_STATS_LOCK:
+        RETRIEVE_STATS["bm25_errors"] += 1
+        count = RETRIEVE_STATS["bm25_errors"]
+    app.logger.warning("retrieve: BM25 MATCH failed (%s) for %r; total=%d",
+                       exc, match[:120], count)
+
+
+def scoped_dense_rows(db, qv, sids, k=200):
+    """ADR-RS3: exact cosine over every chunk of the scope. Returns
+    [(rowid, 1 - cosine)] best-first, the (rowid, distance) shape rrf_fuse
+    consumes. chunks_vec is read by rowid equality (vec0 v0.1.9 does not
+    support `rowid IN (...)`); a scope is <= a few hundred rows, so this is
+    a few ms. Ties keep chunk-id order (stable sort over an ORDER BY id)."""
+    rowids = [r[0] for r in db.execute(
+        f"SELECT id FROM chunks WHERE source_id IN ({','.join('?' * len(sids))}) ORDER BY id",
+        list(sids))]
+    q = np.asarray(qv, dtype=np.float32)
+    qn = float(np.linalg.norm(q))
+    scored = []
+    for rowid in rowids:
+        row = db.execute("SELECT embedding FROM chunks_vec WHERE rowid = ?", (rowid,)).fetchone()
+        if not row:
+            continue
+        v = np.frombuffer(row[0], dtype=np.float32)
+        denom = qn * float(np.linalg.norm(v))
+        cos = float(np.dot(q, v)) / denom if denom else 0.0
+        scored.append((rowid, 1.0 - cos))
+    scored.sort(key=lambda t: t[1])
+    return scored[:k]
+
+
+def _edit_distance(a, b):
+    """Plain Levenshtein (insert/delete/substitute, each cost 1)."""
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+SOURCE_ID_MAX_EDITS = 2        # RS-11: every observed typo is within 2
+SOURCE_ID_MIN_SEPARATION = 5   # ADR-RS7: resolve only while real ids stay >= 5 apart
+_SEPARATION_CACHE = {}         # frozenset(known ids) -> closest-pair distance
+
+
+def min_source_id_separation(known_ids):
+    """Closest pair of real ids, measured case-insensitively (the same metric
+    the resolver matches with). None for < 2 ids. Cached per id set, so the
+    check re-runs only when the corpus' id set changes (e.g. after ingest)."""
+    key = frozenset(known_ids)
+    if key not in _SEPARATION_CACHE:
+        low = sorted({s.lower() for s in key})
+        if len(low) < len(key):
+            best = 0  # two real ids differing only in case
+        elif len(low) < 2:
+            best = None
+        else:
+            best = min(_edit_distance(a, b) for i, a in enumerate(low) for b in low[i + 1:])
+        _SEPARATION_CACHE[key] = best
+    return _SEPARATION_CACHE[key]
+
+
+def source_id_resolution_safe(known_ids):
+    sep = min_source_id_separation(known_ids)
+    return sep is None or sep >= SOURCE_ID_MIN_SEPARATION
+
+
+def nearest_unique_source_id(typed, known_ids, max_edits=SOURCE_ID_MAX_EDITS):
+    """The single known id within `max_edits` of `typed` (case-insensitive),
+    or None when there is no candidate or more than one."""
+    t = typed.lower()
+    cands = [k for k in known_ids if _edit_distance(t, k.lower()) <= max_edits]
+    return cands[0] if len(cands) == 1 else None
+
+
+def _known_source_ids():
+    db = get_db()
+    try:
+        return [r[0] for r in db.execute("SELECT DISTINCT source_id FROM chunks")]
+    finally:
+        db.close()
+
+
+def resolve_source_ids(sids, known_ids=None):
+    """ADR-RS7 / T-1. Returns (resolved, scope_resolved, unknown):
+    - resolved: the ids to query, order kept, de-duplicated -- each requested
+      id that exists as-is, or its unique near-miss (<= 2 edits,
+      case-insensitive);
+    - scope_resolved: [{"from": typed, "to": real}, ...] for each near-miss;
+    - unknown: typed ids with no unique match (dropped from the scope).
+    Resolution is disabled (every non-exact id is unknown) when the closest
+    pair of real ids is < SOURCE_ID_MIN_SEPARATION edits apart -- then a typo
+    could be equally close to two real sources."""
+    known = list(_known_source_ids() if known_ids is None else known_ids)
+    known_set = set(known)
+    safe = source_id_resolution_safe(known)
+    resolved, scope_resolved, unknown = [], [], []
+    for s in sids:
+        if s in known_set:
+            target = s
+        else:
+            target = nearest_unique_source_id(s, known) if safe else None
+            if target is None:
+                unknown.append(s)
+                continue
+            scope_resolved.append({"from": s, "to": target})
+        if target not in resolved:
+            resolved.append(target)
+    return resolved, scope_resolved, unknown
+
+
+def _boot_check_source_id_resolution():
+    if not RETRIEVE_RESOLVE_SOURCE_IDS:
+        return
+    try:
+        known = _known_source_ids()
+    except sqlite3.Error as exc:
+        app.logger.warning("retrieve: source-id boot check skipped (%s)", exc)
+        return
+    sep = min_source_id_separation(known)
+    if source_id_resolution_safe(known):
+        app.logger.info("retrieve: source-id resolution ON (%d ids, closest pair %s edits)",
+                        len(known), sep)
+    else:
+        app.logger.warning("retrieve: source-id resolution DISABLED -- closest pair of real ids "
+                           "is %s edits apart (< %d)", sep, SOURCE_ID_MIN_SEPARATION)
+
+
+_boot_check_source_id_resolution()
+
+
 @app.post("/retrieve")
 def retrieve_endpoint():
     body = request.get_json(force=True, silent=True) or {}
@@ -3724,35 +3900,59 @@ def retrieve_endpoint():
         sids = [sid]
     else:
         sids = None
+
+    # T-1 / ADR-RS7 (flag RETRIEVE_RESOLVE_SOURCE_IDS): a model-typed id that
+    # is a unique near-miss of a real one is resolved and reported; one with
+    # no unique match is reported as unknown and dropped. If every requested
+    # id is unknown the scope is empty -> results [] (never the corpus).
+    extra = {}
+    if RETRIEVE_RESOLVE_SOURCE_IDS and sids:
+        sids, scope_resolved, unknown = resolve_source_ids(sids)
+        if scope_resolved:
+            extra["scope_resolved"] = scope_resolved
+        if unknown:
+            extra["unknown_source_ids"] = unknown
+        if not sids:
+            return jsonify(query=q, results=[], **extra)
     sids_set = set(sids) if sids else None
 
     n   = int(body.get("n", 5))
+    # A-3 / ADR-RS4: `frames` (default true) -- false disables the scoped
+    # visual quota below (Q&A turns don't want OCR frames crowding passages).
+    want_frames = body.get("frames", True) is not False
     db  = get_db()
     qv  = model.encode(q).tolist()
-    # Scoped to one or more sources, widen both candidate pools enough to
-    # cover their chunk sets — otherwise a corpus-wide top-20 can starve a
-    # specific source down to near-zero surviving matches once the corpus
-    # has many sources. Filtering happens in the WHERE clause (not just the
-    # post-fusion check below), so a 200-row pool applies within the scoped
-    # set, not against the whole corpus — the single-source anchor value is
-    # reused rather than scaled per source count, since scoping the SQL
-    # itself (not the pool size) is what fixes the corpus-wide starvation a
-    # folder-scoped query used to fall into (F5/F6).
+    # Scoped to one or more sources, both candidate pools are widened to 200
+    # so they can cover the scope's chunk sets. Only the BM25 arm is scoped in
+    # SQL (the `AND source_id IN` below). The dense arm, unless
+    # RETRIEVE_SCOPED_DENSE is on, is a corpus-wide top-200 KNN filtered to
+    # the scope only AFTER fusion -- so a source whose chunks don't make the
+    # corpus-wide top-200 can come back short or empty (RETRIEVAL-SPEC RS-2).
+    # With the flag on, the dense arm is exact cosine over the scope's own
+    # rowids (scoped_dense_rows). Corpus-wide queries are unchanged either way.
+    match = fts_or(q) if RETRIEVE_BM25_SANITISE else q
     bm_sql = "SELECT rowid, rank FROM chunks_fts WHERE text MATCH ?"
-    bm_params = [q]
+    bm_params = [match]
     if sids:
         bm_sql += f" AND source_id IN ({','.join('?' * len(sids))})"
         bm_params.extend(sids)
     bm_sql += " ORDER BY rank LIMIT ?"
     bm_params.append(200 if sids else 20)
-    try:
-        bm = db.execute(bm_sql, bm_params).fetchall()
-    except sqlite3.OperationalError:
+    if match:  # empty only when the sanitiser leaves no tokens: skip BM25
+        try:
+            bm = db.execute(bm_sql, bm_params).fetchall()
+        except sqlite3.OperationalError as exc:
+            _note_bm25_error(exc, match)
+            bm = []
+    else:
         bm = []
     vec_k = 200 if sids else 20
-    vec = db.execute("SELECT rowid, distance FROM chunks_vec "
-                     "WHERE embedding MATCH ? AND k = ? ORDER BY distance",
-                     (serialize_vec(qv), vec_k)).fetchall()
+    if sids and RETRIEVE_SCOPED_DENSE:
+        vec = scoped_dense_rows(db, qv, sids, k=vec_k)
+    else:
+        vec = db.execute("SELECT rowid, distance FROM chunks_vec "
+                         "WHERE embedding MATCH ? AND k = ? ORDER BY distance",
+                         (serialize_vec(qv), vec_k)).fetchall()
     ranked = []
     fuse_top_n = 200 if sids else max(n * 4, 20)
     for rowid in rrf_fuse(bm, vec, top_n=fuse_top_n):
@@ -3780,7 +3980,7 @@ def retrieve_endpoint():
             result["md_path"] = row[4]
         ranked.append(result)
 
-    if sids:
+    if sids and want_frames:
         # Scoped query (one or more sources — "tell me about THIS video" or
         # a folder): guarantee its on-screen frames get represented. A
         # generic query like "summary and deep dive" ranks the narration
@@ -3792,7 +3992,8 @@ def retrieve_endpoint():
         # restore RRF order for a coherent read. Corpus-wide queries (no
         # scope) are unchanged. This used to run only for a single `sid`
         # (F5) -- a folder set fell into the corpus branch below and lost
-        # the frame guarantee; now any non-empty scope gets it.
+        # the frame guarantee; now any non-empty scope gets it. A caller
+        # sending `frames: false` (A-3) opts out and gets the plain top-n.
         visual_idx = [i for i, r in enumerate(ranked) if r["frame_path"]]
         quota = min(len(visual_idx), max(1, n // 2))
         keep = set(visual_idx[:quota])
@@ -3861,6 +4062,7 @@ def retrieve_endpoint():
                           "content_type": r[3], "chunk_index": r[4],
                           "frame_path": r[5], "evidence": r[6],
                           "extraction_method": r[7]} for r in frows]
+    resp.update(extra)  # T-1: scope_resolved / unknown_source_ids, only when set
     db.close()
     return jsonify(**resp)
 
