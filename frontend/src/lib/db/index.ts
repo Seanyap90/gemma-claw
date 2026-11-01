@@ -12,6 +12,10 @@ export interface Store {
   /* Shallow equality filter over top-level fields. */
   where<T>(collection: string, match: Partial<T>): Promise<T[]>;
   clear(collection: string): Promise<void>;
+  /* Optional: a backend that can clear one note's chat as a single operation,
+     including any server-side context kept for that conversation. httpStore
+     implements it; idb/memory have nothing but the rows themselves. */
+  clearChatForNote?(noteId: string): Promise<void>;
 }
 
 export const COLLECTIONS = {
@@ -32,6 +36,11 @@ export const COLLECTIONS = {
    use; it never touches the raw Store directly. */
 export class Repo {
   constructor(private store: Store) {}
+
+  /* Bumped per note by clearChat, so a turn that started before the clear can
+     tell not to write its answer into the cleared chat. In memory on purpose:
+     it only has to outlive a turn, not a reload. */
+  private chatEpochs = new Map<string, number>();
 
   // notes
   getNote = (id: string) => this.store.get<Note>(COLLECTIONS.notes, id);
@@ -109,7 +118,10 @@ export class Repo {
       (a, b) => a.at - b.at,
     );
   putChat = (t: ChatTurn) => this.store.put(COLLECTIONS.chat, t);
+  chatEpoch = (noteId: string) => this.chatEpochs.get(noteId) ?? 0;
   clearChat = async (noteId: string) => {
+    this.chatEpochs.set(noteId, this.chatEpoch(noteId) + 1);
+    if (this.store.clearChatForNote) return this.store.clearChatForNote(noteId);
     const rows = await this.store.where<ChatTurn>(COLLECTIONS.chat, { noteId });
     await Promise.all(rows.map((r) => this.store.delete(COLLECTIONS.chat, r.id)));
   };

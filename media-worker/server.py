@@ -5078,6 +5078,14 @@ def artifacts_chat_for_note(note_id):
     return jsonify(chat=artifacts.chat_for_note(note_id))
 
 
+@app.delete("/artifacts/notes/<note_id>/chat")
+def artifacts_clear_chat_for_note(note_id):
+    """One operation for the note chat's "Clear chat" (HttpStore's
+    clearChatForNote): see artifacts.clear_chat_for_note. A failure rolls
+    everything back and surfaces as a 500 the UI reports."""
+    return jsonify(status="ok", **artifacts.clear_chat_for_note(note_id))
+
+
 @app.get("/artifacts/chat/<turn_id>")
 def artifacts_get_chat_turn(turn_id):
     turn = artifacts.get_chat_turn(turn_id)

@@ -29,6 +29,21 @@ MAX_TURNS = 12
 EPISODE_TTL_S = 2 * 3600
 
 
+def note_conversation_key(note_id):
+    """The conversationKey a note's chat sends: noteChat.ts sessionKeyForNote
+    (noteChatContract.test.ts pins the two together)."""
+    return f"note-{note_id}"
+
+
+def delete_note_episode(conn, note_id):
+    """artifacts.register_chat_clear_hook callback: forgets a note's episode so
+    a cleared chat can't feed old files or output into later evidence blocks.
+    Exact key, never a prefix: note ids can extend one another. A database
+    without the table has nothing to forget (see routes._store_if_ready)."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='diagnosis_episodes'").fetchone():
+        conn.execute("DELETE FROM diagnosis_episodes WHERE conversation_key=?", (note_conversation_key(note_id),))
+
+
 class Episode:
     def __init__(self, data):
         self.data = data

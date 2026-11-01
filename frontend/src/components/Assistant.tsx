@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Loader2, Trash2 } from "lucide-react";
 import { useApp } from "../lib/app";
 import { chatAnswer } from "../lib/generation";
 import { GoclawClient } from "../lib/chat/goclawClient";
@@ -7,6 +8,12 @@ import { uuid, now } from "../lib/ids";
 import type { AnnotatedAnswer, ChatTurn, GeneralReference, Note, SynthesizedAnswer } from "../lib/types";
 import { Bubble, ChatInput, CapabilityProposalCard, CapabilityGapCard, ClaimVerificationCard, GeneralReferenceCard, SynthesizedAnswerCard, type Attachment } from "./chat/ChatWidgets";
 import { chatTurnActions } from "../lib/chatActionRegistry";
+
+const CLEAR_CHAT_CONFIRM =
+  "Clear this chat?\n\n" +
+  "This clears the chat and its context, so the next question starts with " +
+  "no memory of this conversation. Your note and anything you've saved for " +
+  "review stay as they are.";
 
 /* Shared chat surface. `hero` = the full-page chat view; `panel` = the editor's
    collapsible side assistant. Streams tokens live and persists both turns. */
@@ -22,6 +29,10 @@ export default function Assistant({
   const [streaming, setStreaming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
+  // True from the click until `busy` takes over, which only happens after the
+  // user turn's write. Clearing in that gap would race the write.
+  const turnStarting = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Lazily connected, one connection reused across sends for this note's
   // lifetime -- only CKO-backed notes (note.sourceId set) ever touch this;
@@ -83,7 +94,7 @@ export default function Assistant({
   }, [turns, streaming]);
 
   async function send(question: string, attachments: Attachment[] = []) {
-    if (!question.trim() || busy) return;
+    if (!question.trim() || busy || clearing) return;
     setErr(null);
     // A CKO-backed note answers over goclaw's runtime (askAboutSource
     // below), which needs no `engine` at all -- only a non-CKO note falls
@@ -111,7 +122,13 @@ export default function Assistant({
     };
     const history = [...turns];
     setTurns([...history, userTurn]);
-    await repo?.putChat(userTurn);
+    const epoch = repo?.chatEpoch(note.id);
+    turnStarting.current = true;
+    try {
+      await repo?.putChat(userTurn);
+    } finally {
+      turnStarting.current = false;
+    }
     setBusy(true);
     setStreaming("");
     const pendingAssistantId = uuid();
@@ -162,6 +179,10 @@ export default function Assistant({
         });
         full = full || acc;
       }
+      // Switching between editor and chat remounts this component, so a turn
+      // can outlive the instance that disabled its Clear button. If the chat
+      // was cleared meanwhile, this answer must not land in the empty chat.
+      if (repo?.chatEpoch(note.id) !== epoch) return;
       const asst: ChatTurn = {
         id: pendingAssistantId,
         noteId: note.id,
@@ -176,6 +197,36 @@ export default function Assistant({
     } finally {
       setStreaming(null);
       setBusy(false);
+    }
+  }
+
+  /* Deletes the persisted turns and the server's conversation context in one
+     operation, then drops what this component holds: `turns` is what the next
+     send's "Recent conversation" is built from, so it has to go too. A turn in
+     progress blocks this rather than being cancelled (chat.abort panics live
+     goclaw). goclaw's own sessions need nothing: every turn gets a fresh key. */
+  async function clearChat() {
+    if (!repo || busy || clearing || turnStarting.current) return;
+    if (!window.confirm(CLEAR_CHAT_CONFIRM)) return;
+    const noteId = note.id;
+    setErr(null);
+    setClearing(true);
+    try {
+      await repo.clearChat(noteId);
+      setTurns((t) => t.filter((turn) => turn.noteId !== noteId));
+      setProposals({});
+      setProposalResolutions({});
+      setClaimVerifications({});
+      setGeneralReferences({});
+      setSynthesized({});
+      setCapabilityGaps({});
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : "Something went wrong.";
+      setErr(`Couldn't clear this chat: ${detail}`);
+      // Show what's really there, however far the failed clear got.
+      await repo.chatFor(noteId).then(setTurns).catch(() => {});
+    } finally {
+      setClearing(false);
     }
   }
 
@@ -214,7 +265,7 @@ export default function Assistant({
             </p>
           )}
           <div className="w-full max-w-2xl">
-            <ChatInput onSend={send} busy={busy} />
+            <ChatInput onSend={send} busy={busy || clearing} />
           </div>
         </div>
       ) : variant === "panel" && !hasConversation ? (
@@ -233,11 +284,34 @@ export default function Assistant({
           </div>
           <div className="p-4">
             {err && <p className="mb-2 text-xs font-semibold text-danger-ink">{err}</p>}
-            <ChatInput onSend={send} busy={busy} />
+            <ChatInput onSend={send} busy={busy || clearing} />
           </div>
         </>
       ) : (
         <>
+          {turns.length > 0 && (
+            <div
+              className={`flex shrink-0 justify-end ${
+                variant === "hero" ? "mx-auto w-full max-w-2xl px-4 pt-3 lg:px-8" : "px-4 pt-2"
+              }`}
+            >
+              <button
+                type="button"
+                data-testid="chat-clear-button"
+                onClick={() => void clearChat()}
+                disabled={busy || clearing}
+                title={busy ? "Wait for the reply to finish" : undefined}
+                className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-ink-dim hover:bg-danger-soft hover:text-danger-ink disabled:opacity-60"
+              >
+                {clearing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                {clearing ? "Clearing…" : "Clear chat"}
+              </button>
+            </div>
+          )}
           <div
             ref={scrollRef}
             className={`min-h-0 flex-1 space-y-4 overflow-y-auto ${
@@ -287,7 +361,7 @@ export default function Assistant({
             }
           >
             {err && <p className="mb-2 text-xs font-semibold text-danger-ink">{err}</p>}
-            <ChatInput onSend={send} busy={busy} />
+            <ChatInput onSend={send} busy={busy || clearing} />
           </div>
         </>
       )}

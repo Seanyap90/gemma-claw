@@ -1101,6 +1101,78 @@ class StoreCutoverCrudTests(unittest.TestCase):
         self.assertEqual([t["id"] for t in artifacts.chat_for_note("note-2")], ["t3"])
         self.assertEqual(artifacts.chat_for_note("note-3"), [])
 
+    # -- clear_chat_for_note --
+
+    def _with_hook(self, fn):
+        artifacts.CHAT_CLEAR_HOOKS.append(fn)
+        self.addCleanup(artifacts.CHAT_CLEAR_HOOKS.remove, fn)
+
+    def test_clear_chat_removes_only_that_notes_turns(self):
+        artifacts.put_chat_turn(self._turn(id="t1", noteId="note-1", at=1000))
+        artifacts.put_chat_turn(self._turn(id="t2", noteId="note-1", at=2000))
+        artifacts.put_chat_turn(self._turn(id="t3", noteId="note-2", at=1500))
+        # A note id that extends another must not match it.
+        artifacts.put_chat_turn(self._turn(id="t4", noteId="note-1-b", at=1500))
+
+        self.assertEqual(artifacts.clear_chat_for_note("note-1"), {"turns_deleted": 2})
+
+        self.assertEqual(artifacts.chat_for_note("note-1"), [])
+        self.assertEqual([t["id"] for t in artifacts.chat_for_note("note-2")], ["t3"])
+        self.assertEqual([t["id"] for t in artifacts.chat_for_note("note-1-b")], ["t4"])
+
+    def test_clear_chat_is_idempotent(self):
+        artifacts.put_chat_turn(self._turn(id="t1", noteId="note-1"))
+        artifacts.clear_chat_for_note("note-1")
+        self.assertEqual(artifacts.clear_chat_for_note("note-1"), {"turns_deleted": 0})
+        self.assertEqual(artifacts.clear_chat_for_note("never-existed"), {"turns_deleted": 0})
+
+    def test_clear_chat_touches_no_other_table(self):
+        """Every table but the two a clear owns keeps its exact row count."""
+        artifacts.put_note(self._note("note-1"))
+        artifacts.put_card(self._card(id="c1", noteId="note-1"))
+        captured = self._card(id="c2", noteId="note-1", origin="chat")
+        artifacts.put_card(captured)
+        artifacts.put_chat_turn(self._turn(id="t1", noteId="note-1"))
+        conn = artifacts.connect()
+        conn.execute("INSERT INTO diagnosis_episodes (id, conversation_key, created_at, updated_at, raw_json) "
+                     "VALUES ('e1', 'scope-x', 1, 1, '{}')")
+        conn.execute("INSERT INTO capability_gaps (id, requested_name, created_at) VALUES ('g1', 'n', 'now')")
+        conn.commit()
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        counts = lambda: {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
+        before = counts()
+
+        artifacts.clear_chat_for_note("note-1")
+
+        after = counts()
+        self.assertEqual(after.pop("chat_turns"), before.pop("chat_turns") - 1)
+        self.assertEqual(after, before)
+        conn.close()
+        self.assertEqual(artifacts.get_card("c2"), captured)
+
+    def test_clear_chat_hook_runs_in_the_same_transaction(self):
+        artifacts.put_chat_turn(self._turn(id="t1", noteId="note-1"))
+        seen = []
+        self._with_hook(lambda conn, note_id: seen.append(
+            (note_id, conn.in_transaction,
+             conn.execute("SELECT COUNT(*) FROM chat_turns").fetchone()[0])))
+
+        artifacts.clear_chat_for_note("note-1")
+
+        self.assertEqual(seen, [("note-1", True, 0)])
+
+    def test_clear_chat_hook_failure_rolls_the_turns_back(self):
+        artifacts.put_chat_turn(self._turn(id="t1", noteId="note-1"))
+        def boom(conn, note_id):
+            raise RuntimeError("hook failed")
+        self._with_hook(boom)
+
+        with self.assertRaises(RuntimeError):
+            artifacts.clear_chat_for_note("note-1")
+
+        self.assertEqual([t["id"] for t in artifacts.chat_for_note("note-1")], ["t1"])
+
     # -- clear_collection --
 
     def test_clear_collection_notes_wipes_notes_and_their_blocks(self):

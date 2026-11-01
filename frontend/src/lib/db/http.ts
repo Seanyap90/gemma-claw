@@ -185,5 +185,14 @@ export async function httpStore(localJobsStore: Store): Promise<Store> {
     await ckoFetch(`/artifacts/${seg}`, { method: "DELETE" });
   }
 
-  return { get, put, delete: del, all, where, clear };
+  /* One server-side transaction over the note's turns and its conversation
+     context (artifacts.clear_chat_for_note), so this can't half-fail the way N
+     per-turn DELETEs could. Deliberately no fallback to those on an error: an
+     older media-worker answers 405 here, and deleting only the turns would
+     report a clear that left the context behind. */
+  async function clearChatForNote(noteId: string): Promise<void> {
+    await ckoFetch(`/artifacts/notes/${encodeURIComponent(noteId)}/chat`, { method: "DELETE" });
+  }
+
+  return { get, put, delete: del, all, where, clear, clearChatForNote };
 }

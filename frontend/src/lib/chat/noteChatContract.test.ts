@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DECISION } from "./noteChat";
+import { DECISION, sessionKeyForNote } from "./noteChat";
 
 const GOCLAW_JSON5 = resolve(__dirname, "..", "..", "..", "..", "goclaw", "goclaw.json5");
 
@@ -47,5 +47,21 @@ describe("DD-2-6 decision contract with goclaw.json5", () => {
 
   it("the decide stage is enabled for the learner agent", () => {
     expect(learnerDecideBlock()).toMatch(/"enabled":\s*true/);
+  });
+});
+
+/* Clear chat deletes a note's diagnosis episode by re-deriving the key the
+   chat sends. If the two drift, every clear silently misses its episode and
+   old evidence keeps feeding a chat that looks empty. */
+describe("the note conversation key", () => {
+  it("matches what media-worker deletes on Clear chat", () => {
+    const episodes = readFileSync(
+      resolve(__dirname, "..", "..", "..", "..", "media-worker", "capabilities", "diagnosis", "episodes.py"),
+      "utf-8",
+    );
+    const body = episodes.slice(episodes.indexOf("def note_conversation_key"));
+    const server = /return f"([^"]*)\{note_id\}([^"]*)"/.exec(body);
+    expect(server, "note_conversation_key's format").not.toBeNull();
+    expect(`${server![1]}abc${server![2]}`).toBe(sessionKeyForNote("abc"));
   });
 });

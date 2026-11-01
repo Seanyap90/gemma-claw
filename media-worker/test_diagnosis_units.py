@@ -7,11 +7,14 @@ Needs Flask (routes), so run it in the image:
     docker exec media-worker python3 /app/test_diagnosis_units.py
 """
 import json
+import os
+import shutil
 import sqlite3
+import tempfile
 import unittest
 
 from capabilities.diagnosis import checks
-from capabilities.diagnosis.episodes import EpisodeStore
+from capabilities.diagnosis.episodes import EpisodeStore, delete_note_episode, note_conversation_key
 from capabilities.diagnosis.interpret import EVIDENCE_HEADER, earlier_user_turns, interpret, middle_out
 from capabilities.diagnosis.parse import parse
 
@@ -321,6 +324,105 @@ class EpisodeTests(unittest.TestCase):
         a.executescript(artifacts.SCHEMA)
         self.assertEqual(a.execute("PRAGMA table_info(diagnosis_episodes)").fetchall(),
                          self.conn.execute("PRAGMA table_info(diagnosis_episodes)").fetchall())
+
+
+# --- Clear chat -----------------------------------------------------------------------
+
+class ClearChatTests(unittest.TestCase):
+    """The note chat's Clear button, through the real seam: the substrate's
+    artifacts.clear_chat_for_note, with the hook the vertical registers on
+    import, on a temp artifacts.db."""
+
+    def setUp(self):
+        import artifacts
+        from capabilities.diagnosis import routes  # noqa: F401 - registers the hook
+        self.artifacts = artifacts
+        self._dir = tempfile.mkdtemp()
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        artifacts.init_db()
+        self.store = EpisodeStore(artifacts.connect)
+
+    def tearDown(self):
+        self.artifacts.ARTIFACTS_DB = self._prev
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def _attempt(self, note_id):
+        key = note_conversation_key(note_id)
+        interpret(g(LAB_T3 + "\n" + LAB_STATE, DAY9, key=key), "", store=self.store, now=1)
+        return key
+
+    def test_the_vertical_registers_itself_with_the_substrate(self):
+        self.assertIn(delete_note_episode, self.artifacts.CHAT_CLEAR_HOOKS)
+
+    def test_clear_removes_the_turns_and_the_episode_together(self):
+        key = self._attempt("n1")
+        self.artifacts.put_chat_turn({"id": "t1", "noteId": "n1", "role": "user", "content": "x", "at": 1})
+
+        self.assertEqual(self.artifacts.clear_chat_for_note("n1"), {"turns_deleted": 1})
+
+        self.assertEqual(self.artifacts.chat_for_note("n1"), [])
+        self.assertIsNone(self.store.load(key, now=1))
+
+    def test_an_uncleared_episode_would_have_leaked_into_the_next_turn(self):
+        """Why the episode is part of a clear at all: a plain follow-up with an
+        empty Recent-conversation window still gets the earlier evidence."""
+        key = self._attempt("n1")
+        leaked = interpret(g("what should I change?", DAY9, key=key), "", store=self.store, now=2)
+        self.assertIn("same_value_other_key", [f["kind"] for f in leaked["findings"]])
+
+        self.artifacts.clear_chat_for_note("n1")
+
+        clean = interpret(g("what should I change?", DAY9, key=key), "", store=self.store, now=3)
+        self.assertEqual(clean["findings"], [])
+        self.assertEqual(clean["evidence_block"], "")
+        self.assertFalse(clean["has_state"])
+
+    def test_clear_never_reaches_another_conversation(self):
+        self._attempt("n1")
+        survivors = [self._attempt("n2"), self._attempt("n1-b"),  # a note id extending n1
+                     "scope-abc", "corpus-abc", "n1"]              # non-note keys, and the bare id
+        for key in survivors[2:]:
+            interpret(g(LAB_T3 + "\n" + LAB_STATE, DAY9, key=key), "", store=self.store, now=1)
+
+        self.artifacts.clear_chat_for_note("n1")
+
+        self.assertIsNone(self.store.load(note_conversation_key("n1"), now=1))
+        for key in survivors:
+            self.assertIsNotNone(self.store.load(key, now=1), key)
+
+    def test_a_stale_episode_is_removed_too(self):
+        key = self._attempt("n1")
+        self.artifacts.clear_chat_for_note("n1")
+        conn = self.artifacts.connect()
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM diagnosis_episodes WHERE conversation_key=?",
+                                      (key,)).fetchone()[0], 0)
+        conn.close()
+
+    def test_a_note_with_no_episode_clears_fine(self):
+        self.assertEqual(self.artifacts.clear_chat_for_note("no-episode"), {"turns_deleted": 0})
+
+    def test_a_database_without_the_table_still_clears_the_turns(self):
+        conn = self.artifacts.connect()
+        conn.execute("DROP TABLE diagnosis_episodes")
+        conn.commit()
+        conn.close()
+        self.artifacts.put_chat_turn({"id": "t1", "noteId": "n1", "role": "user", "content": "x", "at": 1})
+        self.assertEqual(self.artifacts.clear_chat_for_note("n1"), {"turns_deleted": 1})
+
+    def test_a_failed_episode_delete_keeps_the_turns(self):
+        key = self._attempt("n1")
+        self.artifacts.put_chat_turn({"id": "t1", "noteId": "n1", "role": "user", "content": "x", "at": 1})
+        def later_hook_fails(conn, note_id):
+            raise RuntimeError("boom")
+        self.artifacts.CHAT_CLEAR_HOOKS.append(later_hook_fails)
+        self.addCleanup(self.artifacts.CHAT_CLEAR_HOOKS.remove, later_hook_fails)
+
+        with self.assertRaises(RuntimeError):
+            self.artifacts.clear_chat_for_note("n1")
+
+        self.assertEqual(len(self.artifacts.chat_for_note("n1")), 1)
+        self.assertIsNotNone(self.store.load(key, now=1))
 
 
 # --- route --------------------------------------------------------------------------

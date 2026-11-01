@@ -15,12 +15,13 @@ from flask import Blueprint, jsonify, request
 
 import artifacts
 
-from .episodes import EpisodeStore
+from .episodes import EpisodeStore, delete_note_episode
 from .interpret import interpret
 
 bp = Blueprint("diagnosis", __name__)
 log = logging.getLogger(__name__)
 _store = EpisodeStore(artifacts.connect)
+artifacts.register_chat_clear_hook(delete_note_episode)
 
 
 def _store_if_ready():

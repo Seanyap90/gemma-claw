@@ -1153,6 +1153,34 @@ def delete_chat_turn(turn_id):
         conn.close()
 
 
+# What a vertical keeps per note conversation outside chat_turns (registered
+# from its bootstrap, like server.py's register_deterministic_fn, so nothing
+# here names a vertical). `fn(conn, note_id)` runs inside clear_chat_for_note's
+# transaction: it must use `conn` and must not commit.
+CHAT_CLEAR_HOOKS = []
+
+
+def register_chat_clear_hook(fn):
+    CHAT_CLEAR_HOOKS.append(fn)
+
+
+def clear_chat_for_note(note_id):
+    """The note chat's "Clear chat": this note's turns plus whatever the hooks
+    hold, all or nothing, so a failure can't leave a chat that looks empty but
+    still feeds old context into the next turn. Cards are untouched: a card
+    captured from chat carries no turn id, only text and a noteId. Idempotent,
+    so a client may retry a lost response."""
+    conn = connect()
+    try:
+        with conn:
+            cur = conn.execute("DELETE FROM chat_turns WHERE note_id=?", (note_id,))
+            for hook in CHAT_CLEAR_HOOKS:
+                hook(conn, note_id)
+        return {"turns_deleted": cur.rowcount}
+    finally:
+        conn.close()
+
+
 def delete_note(note_id):
     """Store.delete("notes", id). Blocks cascade via ON DELETE CASCADE? --
     [V] no FK cascade is declared in SCHEMA, so blocks are deleted explicitly

@@ -20,6 +20,7 @@ import time
 import unittest
 from unittest import mock
 
+import artifacts
 import extractors.article
 import fetchers.article
 import server
@@ -1843,6 +1844,65 @@ class ApplyCorrectionsOrderingTests(unittest.TestCase):
         self.assertEqual(server._correction_tier({"author": "user:sean"}), 1)
         self.assertEqual(server._correction_tier({"author": "gemini-oracle"}), 0)
         self.assertEqual(server._correction_tier({}), 0)  # no author (goclaw chat path)
+
+
+class ClearChatRouteTests(unittest.TestCase):
+    """DELETE /artifacts/notes/<id>/chat, through the real app (so the
+    diagnosis hook server.py's bootstrap registers is in play) on a temp
+    artifacts.db. The logic itself is tested in test_artifacts_units.py and
+    test_diagnosis_units.py; this covers the route's wiring and shape."""
+
+    def setUp(self):
+        self._headers = {"X-API-Key": server.API_KEY}
+        self._dir = tempfile.mkdtemp(prefix="clear-chat-route-test-")
+        self._prev = artifacts.ARTIFACTS_DB
+        artifacts.ARTIFACTS_DB = os.path.join(self._dir, "artifacts.db")
+        artifacts.init_db()
+        for tid, nid in (("t1", "n1"), ("t2", "n1"), ("t3", "n2")):
+            artifacts.put_chat_turn({"id": tid, "noteId": nid, "role": "user", "content": "x", "at": 1})
+        conn = artifacts.connect()
+        for key in ("note-n1", "note-n2"):
+            conn.execute("INSERT INTO diagnosis_episodes (id, conversation_key, created_at, updated_at, "
+                         "raw_json) VALUES (?, ?, 1, 1, '{}')", (f"ep-{key}", key))
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        artifacts.ARTIFACTS_DB = self._prev
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def _episode_keys(self):
+        conn = artifacts.connect()
+        try:
+            return [r[0] for r in conn.execute("SELECT conversation_key FROM diagnosis_episodes")]
+        finally:
+            conn.close()
+
+    def test_clears_one_notes_turns_and_episode(self):
+        with server.app.test_client() as client:
+            r = client.delete("/artifacts/notes/n1/chat", headers=self._headers)
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_json(), {"status": "ok", "turns_deleted": 2})
+            self.assertEqual(client.get("/artifacts/notes/n1/chat", headers=self._headers).get_json(),
+                             {"chat": []})
+            n2 = client.get("/artifacts/notes/n2/chat", headers=self._headers).get_json()
+        self.assertEqual([t["id"] for t in n2["chat"]], ["t3"])
+        self.assertEqual(self._episode_keys(), ["note-n2"])
+
+    def test_requires_the_api_key(self):
+        if not server.REQUIRE_AUTH:
+            self.skipTest("auth disabled in this environment")
+        with server.app.test_client() as client:
+            self.assertEqual(client.delete("/artifacts/notes/n1/chat",
+                                           headers={"X-API-Key": "wrong"}).status_code, 401)
+        self.assertEqual(len(artifacts.chat_for_note("n1")), 2)
+
+    def test_existing_chat_routes_are_unchanged(self):
+        with server.app.test_client() as client:
+            self.assertEqual(client.delete("/artifacts/chat/t1", headers=self._headers).get_json(),
+                             {"status": "ok"})
+            self.assertEqual([t["id"] for t in client.get("/artifacts/notes/n1/chat",
+                                                          headers=self._headers).get_json()["chat"]], ["t2"])
 
 
 if __name__ == "__main__":
