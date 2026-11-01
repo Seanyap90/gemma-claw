@@ -14,6 +14,7 @@ Fixed schema fields at depth 0-1 (kind, type, name ...) are skipped.
 """
 import re
 
+from . import flags, status
 from .parse import is_identifier, kv_from_output
 
 
@@ -25,12 +26,11 @@ def _candidate(kv, observed_keys):
     return is_identifier(kv.value) and (_depth(kv) >= 2 or kv.key in observed_keys)
 
 
-def same_value_other_key(artifact_kv, observed_kv):
-    """The learner's file pairs value V with key K, but the output they showed
-    pairs V with a different key. Keys and values must both match, so this is
-    the most common copy-and-edit slip (the value was changed, the key wasn't)."""
+def mismatch_pairs(artifact_kv, observed_kv):
+    """(artifact KV, observed KV) pairs where the value matches but the key
+    differs -- shared by same_value_other_key and the DD-6-1 key-mismatch fix."""
     observed_keys = {o.key for o in observed_kv}
-    findings, seen = [], set()
+    pairs, seen = [], set()
     for a in artifact_kv:
         if not _candidate(a, observed_keys):
             continue
@@ -38,8 +38,17 @@ def same_value_other_key(artifact_kv, observed_kv):
         if not others or (a.key, a.value) in seen:
             continue
         seen.add((a.key, a.value))
+        pairs.append((a, others[0]))
+    return pairs
+
+
+def same_value_other_key(artifact_kv, observed_kv):
+    """The learner's file pairs value V with key K, but the output they showed
+    pairs V with a different key. Keys and values must both match, so this is
+    the most common copy-and-edit slip (the value was changed, the key wasn't)."""
+    findings = []
+    for a, other in mismatch_pairs(artifact_kv, observed_kv):
         where = f"{a.path}." if a.path else ""
-        other = others[0]
         findings.append({
             "kind": "same_value_other_key",
             "text": (f"The learner's file has `{where}{a.key}: {a.value}`, but in the output they showed, "
@@ -114,8 +123,12 @@ def status_lines(parsed, limit=10):
     """Quote the status-bearing lines of the learner's output (Status / State
     / Reason / Ready / Active ...), each with its nearest section header, so
     the model reasons from what the tool reported. Key names shared by most
-    status-printing tools; no topic knowledge."""
-    quoted = []
+    status-printing tools; no topic knowledge.
+
+    DD-6-1 (flag DIAGNOSIS_STATUS_NEGATIVE): when every reported item is
+    healthy, one negative finding replaces the list (listing healthy statuses
+    is noise that invites the model to over-read them)."""
+    quoted, entries = [], []
     for c in parsed.outputs:
         stack = []  # (indent, header) of the enclosing section headers
         for line in c.output.splitlines():
@@ -133,13 +146,19 @@ def status_lines(parsed, limit=10):
                 q = (f"{section} > " if section else "") + f"{key}: {val}"
                 if q not in quoted:
                     quoted.append(q)
+                    entries.append((section, key, val))
         for kv in kv_from_output(c.output):
             if kv.path and STATUS_KEYS.match(kv.key):
                 q = f"{kv.path} > {kv.key}: {kv.value}"
                 if q not in quoted:
                     quoted.append(q)
+                    entries.append((kv.path, kv.key, kv.value))
     if not quoted:
         return []
+    if flags.enabled(flags.STATUS_NEGATIVE):
+        negative = status.all_healthy_finding(entries)
+        if negative:
+            return [negative]
     shown = "; ".join(f"`{q}`" for q in quoted[:limit])
     return [{"kind": "status_lines", "text": f"Status reported in the learner's output: {shown}.", "refs": {}}]
 

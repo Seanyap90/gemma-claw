@@ -51,6 +51,14 @@ class Episode:
     def observed_text(self):
         return "\n".join(t.get("observed_text", "") for t in self.data.get("turns", []))
 
+    def artifact_texts(self):
+        """The most recent turn's file texts (recorded only when computed
+        fixes are on): [{kind, lang, text}]."""
+        for t in reversed(self.data.get("turns", [])):
+            if t.get("artifact_texts"):
+                return t["artifact_texts"]
+        return []
+
     def findings(self):
         return [f for t in self.data.get("turns", []) for f in t.get("findings", [])]
 
@@ -89,7 +97,7 @@ class EpisodeStore:
             return None
         return Episode(json.loads(row[0]))
 
-    def record(self, key, parsed, findings, now=None):
+    def record(self, key, parsed, findings, now=None, keep_artifact_text=False):
         ts = int((now if now is not None else time.time()) * 1000)
         turn = {
             "at": ts,
@@ -98,6 +106,9 @@ class EpisodeStore:
             "observed_text": parsed.observed_text()[:4000],
             "findings": [f["text"] for f in findings],
         }
+        if keep_artifact_text and parsed.artifacts:  # DD-6-1: fixes need the file text, not just kv
+            turn["artifact_texts"] = [{"kind": a.kind, "lang": a.lang, "text": a.text[:4000]}
+                                      for a in parsed.artifacts]
         conn = self._connect()
         try:
             row = conn.execute("SELECT raw_json FROM diagnosis_episodes WHERE conversation_key=?",

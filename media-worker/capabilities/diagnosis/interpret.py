@@ -13,8 +13,9 @@ Returns an empty evidence block (goclaw then injects nothing, I-DD5) unless
 the learner pasted something checkable. Pure CPU, no model, milliseconds.
 """
 import time
+from types import SimpleNamespace
 
-from . import checks
+from . import checks, fixes, flags
 from .parse import parse, summary
 
 EVIDENCE_HEADER = (
@@ -59,6 +60,30 @@ def earlier_user_turns(user_text):
     return ["\n".join(t).strip() for t in turns if "".join(t).strip()]
 
 
+def _error_lines(parsed_list):
+    out = []
+    for p in parsed_list:
+        out += p.errors
+        out += [[ln for ln in tb.splitlines() if ln.strip()][-1].strip() for tb in p.tracebacks if tb.strip()]
+    return out
+
+
+def _computed_fixes(now_p, earlier, episode, artifact_kv, observed_kv, observed_text):
+    """DD-6-1 (flag DIAGNOSIS_COMPUTED_FIXES). The learner's files: this turn's,
+    else the most recent earlier turn's, else the episode's recorded text
+    (an older episode without text falls back to its kv pairs)."""
+    artifacts = now_p.artifacts
+    if not artifacts:
+        for p in reversed(earlier):
+            if p.artifacts:
+                artifacts = p.artifacts
+                break
+    if not artifacts and episode:
+        artifacts = [SimpleNamespace(**a) for a in episode.artifact_texts()]
+    return fixes.compute(artifacts, artifact_kv, observed_kv, observed_text,
+                         _error_lines([now_p] + list(reversed(earlier))))
+
+
 def interpret(grounding, user_text, store=None, now=None):
     t0 = time.monotonic()
     grounding = grounding or {}
@@ -91,6 +116,9 @@ def interpret(grounding, user_text, store=None, now=None):
     has_state = bool(observed_kv) or bool(observed_text.strip())
 
     findings = checks.run_all(now_p, artifact_kv, observed_kv, observed_text, has_state, passages)
+    computed = flags.enabled(flags.COMPUTED_FIXES)
+    if computed:
+        findings += _computed_fixes(now_p, earlier, episode, artifact_kv, observed_kv, observed_text)
 
     lines = [f"- {middle_out(f['text'], MAX_LINE_CHARS)}" for f in findings]
     if now_p.has_artifact and not has_state:
@@ -108,7 +136,7 @@ def interpret(grounding, user_text, store=None, now=None):
             block = middle_out(block, MAX_BLOCK_CHARS)
 
     if store is not None and key and (now_p.has_artifact or now_p.has_state):
-        store.record(key, now_p, findings, now=now)
+        store.record(key, now_p, findings, now=now, keep_artifact_text=computed)
 
     return {
         "evidence_block": block,
