@@ -6,6 +6,7 @@ import {
   askAboutSource,
   dominantSourceId,
   decidedChitChat,
+  decidedComputedFix,
   verificationPassages,
   hasPastedMaterial,
   decidedDiagnose,
@@ -629,6 +630,22 @@ describe("DD-2-6 acting on decisions (OR-only widening)", () => {
     expect(decidedDiagnose([diag, dec("sufficient", "yes", { yes: 0.59, no: 0.41 })])).toBe(true);
     expect(decidedDiagnose([diag])).toBe(true); // no sufficiency decision -> keep the trigger
     expect(decidedDiagnose([diag, dec("sufficient", "yes", { yes: 0.95 }, true)])).toBe(true); // abstained
+  });
+
+  it("a fresh computed fix skips the parametric boxes; claim_verify still runs", async () => {
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: true });
+    const fix = dec("computed_fix", true);
+    expect(decidedComputedFix([fix])).toBe(true);
+    expect(decidedComputedFix([dec("computed_fix", true, null, true)])).toBe(false);
+    expect(decidedComputedFix([dec("intent", "diagnose")])).toBe(false);
+    const client = new FakeClient();
+    client.script([{ type: "decision", decisions: [dec("intent", "diagnose"), fix] }, { type: "text_delta", text: "a" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutSource(client as any, "src-1", "note-1", "why is my pod stuck? kubectl get pods\nx 0/1 Error");
+    const ran = mockRun.mock.calls.map((c) => c[0]);
+    expect(ran).toContain("claim_verify");
+    expect(ran).not.toContain("synthesize_with_knowledge");
+    expect(ran).not.toContain("general_reference");
   });
 
   it("chit-chat skips claim_verify; other intents keep it", async () => {

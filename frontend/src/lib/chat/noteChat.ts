@@ -225,6 +225,13 @@ export function decidedDiagnose(decisions: Decision[] | undefined): boolean {
 }
 
 /** DD-2-8: chit-chat / feature requests (intent = other). */
+/** A fresh computed fix from the diagnosis provider: a deterministic check,
+ *  not a model decision, so it may narrow what runs (ADR-DD7 limits only
+ *  uncalibrated model decisions). */
+export function decidedComputedFix(decisions: Decision[] | undefined): boolean {
+  return findDecision(decisions, "computed_fix")?.answer === true;
+}
+
 export function decidedChitChat(decisions: Decision[] | undefined): boolean {
   if (!getEnginePrefs().chitChatSkipClaimVerifyEnabled) return false;
   return findDecision(decisions, DECISION.intent)?.answer === DECISION.other;
@@ -684,7 +691,10 @@ export async function askAboutSource(
           result.text,
           verificationPassages(question, results, result.decisions),
         );
-      if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
+      // A verified computed fix already answers this turn; a parametric box
+      // could only contradict it.
+      if (decidedComputedFix(result.decisions)) result.synthesized = undefined;
+      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
         result.synthesized = await maybeSynthesize(question, results);
       else if (decidedInsufficient(result.decisions))
         // DD-2-6: passages came back but the decide stage judged them
@@ -734,7 +744,10 @@ export async function askAboutCorpus(
           result.text,
           verificationPassages(question, results, result.decisions),
         );
-      if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
+      // A verified computed fix already answers this turn; a parametric box
+      // could only contradict it.
+      if (decidedComputedFix(result.decisions)) result.synthesized = undefined;
+      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
         result.synthesized = await maybeSynthesize(question, results);
       else if (decidedInsufficient(result.decisions))
         // DD-2-6: passages came back but the decide stage judged them
@@ -819,7 +832,10 @@ export async function askAboutScope(
           result.text,
           verificationPassages(question, results, result.decisions),
         );
-      if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
+      // A verified computed fix already answers this turn; a parametric box
+      // could only contradict it.
+      if (decidedComputedFix(result.decisions)) result.synthesized = undefined;
+      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
         result.synthesized = await maybeSynthesize(question, results);
       else if (decidedInsufficient(result.decisions))
         // DD-2-6: passages came back but the decide stage judged them

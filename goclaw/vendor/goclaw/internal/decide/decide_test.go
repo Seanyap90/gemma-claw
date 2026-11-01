@@ -236,3 +236,25 @@ func TestAsyncStopsWhenTurnIsCancelled(t *testing.T) {
 		t.Fatalf("cancel should end the decision promptly; took %v", el)
 	}
 }
+
+func TestProviderDecisionsPassThroughWithSyncQuestions(t *testing.T) {
+	srv, _ := stub(t, func(w http.ResponseWriter, r *http.Request, body sysoneReq) {
+		if r.URL.Path == "/p" {
+			json.NewEncoder(w).Encode(map[string]any{"evidence_block": "b",
+				"decisions": []map[string]any{{"id": "computed_fix", "kind": "noul", "answer": true}}})
+			return
+		}
+		writeDecisions(w, body)
+	})
+	s := stage(srv.URL, config.DecideConfig{BudgetMS: 1000,
+		ContextProviders: []string{srv.URL + "/p"},
+		SyncQuestions:    []config.DecideQuestion{intentQ}})
+	r := s.RunSync(context.Background(), g, "the turn")
+	ids := map[string]bool{}
+	for _, d := range r.Decisions {
+		ids[d.ID] = true
+	}
+	if !ids["computed_fix"] || !ids[intentQ.ID] || len(r.Decisions) != 2 {
+		t.Fatalf("want both the provider's and the question's decisions, got %+v", r.Decisions)
+	}
+}

@@ -131,12 +131,15 @@ func (c *Client) Ask(ctx context.Context, state string, qs []config.DecideQuesti
 }
 
 // Provide calls one context provider (DD-3's /diagnosis/interpret shape).
-func (c *Client) Provide(ctx context.Context, url string, g Grounding, userText string) (string, error) {
+// A provider may also return decisions; like question ids they are opaque here
+// and pass straight through to the client.
+func (c *Client) Provide(ctx context.Context, url string, g Grounding, userText string) (string, []Decision, error) {
 	var out struct {
-		EvidenceBlock string `json:"evidence_block"`
+		EvidenceBlock string     `json:"evidence_block"`
+		Decisions     []Decision `json:"decisions"`
 	}
 	err := c.postJSON(ctx, url, map[string]any{"grounding": g, "user_text": userText}, &out)
-	return out.EvidenceBlock, err
+	return out.EvidenceBlock, out.Decisions, err
 }
 
 // FormatPassages renders passages the way the eval fixtures and the R1
@@ -252,12 +255,15 @@ func (s *Stage) RunSync(ctx context.Context, g Grounding, userText string) Resul
 		wg.Add(1)
 		go func(i int, url string) {
 			defer wg.Done()
-			b, err := s.Client.Provide(ctx, url, g, userText)
+			b, ds, err := s.Client.Provide(ctx, url, g, userText)
 			if err != nil {
 				slog.Debug("decide: context provider dropped", "url", url, "error", err)
 				return
 			}
 			blocks[i] = strings.TrimSpace(b)
+			mu.Lock()
+			res.Decisions = append(res.Decisions, ds...)
+			mu.Unlock()
 		}(i, url)
 	}
 	if len(s.Cfg.SyncQuestions) > 0 {
@@ -266,7 +272,7 @@ func (s *Stage) RunSync(ctx context.Context, g Grounding, userText string) Resul
 			defer wg.Done()
 			ds := s.ask(ctx, g, s.Cfg.SyncQuestions)
 			mu.Lock()
-			res.Decisions = ds
+			res.Decisions = append(res.Decisions, ds...)
 			mu.Unlock()
 		}()
 	}
