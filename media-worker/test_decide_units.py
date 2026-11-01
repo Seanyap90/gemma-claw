@@ -34,7 +34,7 @@ class StubLlama:
         if self.fail:
             raise OSError("connection refused")
         if url.endswith("/apply-template"):
-            return {"prompt": body["messages"][0]["content"]}
+            return {"prompt": body["messages"][-1]["content"]}
         if url.endswith("/completion"):
             opts = re.findall(r"^([A-T])\) (.*)$", body["prompt"], re.M)
             top = []
@@ -131,6 +131,13 @@ class ReadoutTests(unittest.TestCase):
         def get(url, timeout):
             raise AssertionError("must not call " + url)
         self.assertEqual(decide.pick_slot(get=get), -1)
+
+    def test_readout_sends_a_system_message(self):
+        stub = StubLlama({"asking what something means": 1.0})
+        run(stub, [CHOICE])
+        msgs = stub.calls[0][1]["messages"]
+        self.assertEqual([m["role"] for m in msgs], ["system", "user"])
+        self.assertEqual(msgs[0]["content"], decide.READOUT_SYSTEM)
 
     def test_state_comes_before_question(self):
         stub = StubLlama({"asking what something means": 1.0})

@@ -267,8 +267,14 @@ def pick_slot(get=_http_get):
     return DECIDE_SLOT
 
 
+# RS-14 / I-RS7: every model call sends a system message. Same text as
+# eval/diagnosis/common.py READOUT_SYSTEM, so eval measures this prompt.
+READOUT_SYSTEM = "Answer the question about the state."
+
+
 def _readout_once(state_text, q, options, deadline, post, slot=None):
-    msgs = [{"role": "user", "content": prompt_body(state_text, q, options)}]
+    msgs = [{"role": "system", "content": READOUT_SYSTEM},
+            {"role": "user", "content": prompt_body(state_text, q, options)}]
     prompt = post(f"{LLAMA_URL}/apply-template",
                   {"messages": msgs, "chat_template_kwargs": {"enable_thinking": False}},
                   deadline.timeout())["prompt"]
