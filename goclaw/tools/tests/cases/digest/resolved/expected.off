@@ -1,0 +1,17 @@
+=== WHOLE-VIDEO DIGEST — 3 chunks, span [00:00]–[04:05], 2 window(s) of 180s ===
+Write ONE section per window below, in timeline order. Every window must appear in your answer; do not skip or merge the middle windows.
+
+=== WINDOW 1/2 — [00:00]–[03:00] ===
+[00:10] (transcript) Intro to the session.
+---
+[00:40] (visual) # Entry
+
+[00:40] Title slide.
+frame: /frames/aaaaaaaaaaa/f0001.jpg
+---
+
+=== WINDOW 2/2 — [03:00]–[06:00] ===
+[04:05] (transcript) Run the widgetctl command.
+corrected: "widget cuddle" -> "widgetctl" (reason: caption mis-hearing)
+---
+
