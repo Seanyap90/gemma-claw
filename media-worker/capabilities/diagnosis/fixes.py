@@ -90,18 +90,29 @@ class Ref:
     line: str
     depth: int
     excluded: set = field(default_factory=set)   # own key + enclosing keys
+    declares: bool = False                       # `name: x` declares x rather than pointing at it
 
 
 @dataclass
 class Model:
     keys: dict = field(default_factory=dict)      # defined name -> line that defines it
+    names: dict = field(default_factory=dict)     # value of a `name:` field -> its line
+    structural: set = field(default_factory=set)  # a YAML file's top-level keys: its shape, not things to point at
     refs: list = field(default_factory=list)
 
     def define(self, key, line):
         if key and key not in self.keys:
             self.keys[key] = line.strip()
 
+    def declared(self):
+        """What a reference may legitimately point at: keys and declared names."""
+        return {**self.names, **self.declared_keys()}
 
+    def declared_keys(self):
+        return {k: v for k, v in self.keys.items() if k not in self.structural}
+
+
+NAME_FIELD = "name"
 YAML_KEY_RE = re.compile(r"^(\s*)(-\s+)?([\w.\-/\"']+)\s*:(?:\s+(.*))?$")
 YAML_ITEM_RE = re.compile(r"""^(\s*)-\s+(["']?)([^\s:#"'{}\[\],]+)\2\s*(?:#.*)?$""")
 
@@ -121,8 +132,13 @@ def _yaml(model, text):
                     stack.pop()
                 model.define(key, line)
                 path = [k for _, k in stack]
+                if not path:
+                    model.structural.add(key)
                 if val and not val.startswith(("|", ">", "{", "[", "&", "*")):
-                    model.refs.append(Ref(val.strip("\"'"), line.strip(), len(path), set(path) | {key}))
+                    declares = key == NAME_FIELD
+                    if declares:
+                        model.names.setdefault(val.strip("\"'"), line.strip())
+                    model.refs.append(Ref(val.strip("\"'"), line.strip(), len(path), set(path) | {key}, declares))
                 elif not val:
                     stack.append((indent, key))
                 continue
@@ -282,10 +298,17 @@ def error_identifiers(error_lines):
     return out
 
 
+def loose_error_lines(text):
+    """Error-looking lines that quote a name, wherever they sit in the paste.
+    The parser only takes errors from transcripts and line starts, so an event
+    line pasted under a table (`... "app-dta" not found`) would be lost."""
+    return [ln.strip() for ln in (text or "").splitlines() if ERROR_LINE_RE.search(ln) and QUOTED_RE.search(ln)]
+
+
 def _resolves(model, subs, value, new):
     """Re-check: rebuild the reference list with the substitution applied and
     confirm no reference to `value` is left dangling and `new` is defined."""
-    lowered = {k.lower() for k in model.keys}
+    lowered = {k.lower() for k in model.declared()}
     remaining = [r for r in model.refs if r.value == value and r.line not in {o for o, _ in subs}
                  and r.depth == max(x.depth for x in model.refs if x.value == value)]
     return new.lower() in lowered and not remaining
@@ -293,6 +316,8 @@ def _resolves(model, subs, value, new):
 
 def reference_fixes(model, state_text, error_lines):
     lowered = {k.lower() for k in model.keys}
+    defined = model.declared()
+    named_in_errors = error_identifiers(error_lines)
     out, fixed_values = [], {}
     by_value = {}
     for r in model.refs:
@@ -300,10 +325,17 @@ def reference_fixes(model, state_text, error_lines):
                 and not _mentioned(r.value, state_text):
             by_value.setdefault(r.value, []).append(r)
     for value, refs in by_value.items():
+        if all(r.declares for r in refs):
+            continue   # only ever declared, never pointed at: nothing dangles
+        if named_in_errors and not any(_mentioned(value, e) for e in error_lines):
+            continue   # the error names what is wrong, and it isn't this
         deepest = max(r.depth for r in refs)
         sel = [r for r in refs if r.depth == deepest]   # a shallower repeat is usually the declaration
         excluded = set().union(*(r.excluded for r in sel))
-        hit = nearest(value, [k for k in model.keys if k not in excluded])
+        # Declared names are a wide net (`image: nginx` ~ `name: nginx-new`), so
+        # they count only when the learner's error names the reference.
+        pool = defined if any(_mentioned(value, e) for e in error_lines) else model.declared_keys()
+        hit = nearest(value, [k for k in pool if k not in excluded])
         if not hit:
             continue
         cand = hit[0]
@@ -315,7 +347,7 @@ def reference_fixes(model, state_text, error_lines):
             continue
         named = [e for e in error_lines if _mentioned(value, e)]
         checks = ["dangling_reference"] + (["error_identifier"] if named else [])
-        recheck = (f"`{cand}` is defined in the learner's file (`{_short(model.keys[cand])}`); `{value}` is "
+        recheck = (f"`{cand}` is defined in the learner's file (`{_short(defined[cand])}`); `{value}` is "
                    f"not defined in anything they showed" + (f", and their error names `{value}`" if named else ""))
         changes = "; ".join(f"`{o}` to `{n}`" for o, n in subs)
         f = _finding("dangling_reference", recheck,
@@ -326,19 +358,27 @@ def reference_fixes(model, state_text, error_lines):
         out.append(f)
         fixed_values[value] = cand
     for ident in error_identifiers(error_lines):
-        if ident in fixed_values or ident.lower() in lowered or _mentioned(ident, state_text):
+        if ident in fixed_values or ident.lower() in {k.lower() for k in defined} or _mentioned(ident, state_text):
             continue
-        hit = nearest(ident, list(model.keys))
+        hit = nearest(ident, list(defined))
         if not hit:
             continue
         cand = hit[0]
-        recheck = (f"`{cand}` is a key in the learner's file (`{_short(model.keys[cand])}`); `{ident}` is not "
+        recheck = (f"`{cand}` is a key in the learner's file (`{_short(defined[cand])}`); `{ident}` is not "
                    f"defined in anything they showed")
         out.append(_finding("error_identifier", recheck,
                             f"the learner's error names `{ident}`, which their file does not define; the nearest "
                             f"real name is `{cand}`. Use `{cand}` (or define `{ident}`).",
                             {"old": ident, "new": cand}))
     return out
+
+
+def corroborated(finding):
+    """Backed by what the learner observed (their error names it, or the re-check
+    matched their output), not inferred from the file's shape alone."""
+    return finding.get("kind") == "computed_fix" and (
+        finding["refs"]["check"] in ("key_mismatch", "error_identifier")
+        or "error_identifier" in finding["refs"]["checks"])
 
 
 def compute(artifacts, artifact_kv, observed_kv, observed_text, error_lines):

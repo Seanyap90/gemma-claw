@@ -80,7 +80,7 @@ def _error_lines(parsed_list):
     return out
 
 
-def _computed_fixes(now_p, earlier, episode, artifact_kv, observed_kv, observed_text):
+def _computed_fixes(question, now_p, earlier, episode, artifact_kv, observed_kv, observed_text):
     """DD-6-1 (flag DIAGNOSIS_COMPUTED_FIXES). The learner's files: this turn's,
     else the most recent earlier turn's, else the episode's recorded text
     (an older episode without text falls back to its kv pairs)."""
@@ -92,8 +92,9 @@ def _computed_fixes(now_p, earlier, episode, artifact_kv, observed_kv, observed_
                 break
     if not artifacts and episode:
         artifacts = [SimpleNamespace(**a) for a in episode.artifact_texts()]
-    return fixes.compute(artifacts, artifact_kv, observed_kv, observed_text,
-                         _error_lines([now_p] + list(reversed(earlier))))
+    errors = _error_lines([now_p] + list(reversed(earlier)))
+    errors += [e for e in fixes.loose_error_lines(question) if e not in errors]
+    return fixes.compute(artifacts, artifact_kv, observed_kv, observed_text, errors)
 
 
 def interpret(grounding, user_text, store=None, now=None):
@@ -130,7 +131,7 @@ def interpret(grounding, user_text, store=None, now=None):
     findings = checks.run_all(now_p, artifact_kv, observed_kv, observed_text, has_state, passages)
     computed = flags.enabled(flags.COMPUTED_FIXES)
     if computed:
-        findings += _computed_fixes(now_p, earlier, episode, artifact_kv, observed_kv, observed_text)
+        findings += _computed_fixes(question, now_p, earlier, episode, artifact_kv, observed_kv, observed_text)
 
     lines = [f"- {middle_out(f['text'], MAX_LINE_CHARS)}" for f in findings]
     if now_p.has_artifact and not has_state:
@@ -147,9 +148,11 @@ def interpret(grounding, user_text, store=None, now=None):
         if len(block) > MAX_BLOCK_CHARS:
             block = middle_out(block, MAX_BLOCK_CHARS)
 
-    # A "fresh" fix answers what the learner pasted THIS turn. A fix carried
-    # over from earlier turns must not steer a later, unrelated question.
-    fresh_fix = (now_p.has_artifact or now_p.has_state) and any(f.get("kind") == "computed_fix" for f in findings)
+    # A "fresh" fix answers what the learner pasted THIS turn: a fix carried
+    # over from earlier turns must not steer a later, unrelated question. Only
+    # a corroborated fix is elevated; one inferred from the file alone stays a
+    # plain evidence line.
+    fresh_fix = (now_p.has_artifact or now_p.has_state) and any(fixes.corroborated(f) for f in findings)
     if fresh_fix and flags.enabled(flags.EVIDENCE_PRECEDENCE):  # after the clamp: must survive it
         block += "\n\n" + PRECEDENCE_LINE
 

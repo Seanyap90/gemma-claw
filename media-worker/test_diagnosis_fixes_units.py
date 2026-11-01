@@ -104,6 +104,110 @@ service "web" depends on undefined service "redis": invalid compose project"""
 # same file, no command output: the dangling reference alone (check b)
 COMPOSE_SVC_NO_OUTPUT = COMPOSE_SVC.split("$ docker compose up")[0] + "\nwhy won't this start?"
 
+# PVC claimName typo. Regression (2026-11-01 gate): `- name: data` is used
+# consistently, so it must not be "fixed" to the schema key `metadata`.
+PVC_TYPO = """```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: app-data
+spec:
+  accessModes:
+  - ReadWriteOnce
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+spec:
+  containers:
+  - name: web
+    image: nginx
+    volumeMounts:
+    - name: data
+      mountPath: /data
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: app-dta
+```
+kubectl get pods
+NAME   READY   STATUS    RESTARTS   AGE
+web    0/1     Pending   0          40s
+Warning  FailedScheduling  default-scheduler  persistentvolumeclaim "app-dta" not found"""
+
+# Correct files with a real failure elsewhere: nothing in the file is wrong, so
+# no fix may be computed (the model explains the failure from the output).
+NO_FIX_CASES = {
+    "pod with volume, image pull fails": """```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+  labels:
+    app: web
+spec:
+  containers:
+  - name: web
+    image: nginx:doesnotexist
+    volumeMounts:
+    - name: data
+      mountPath: /data
+  volumes:
+  - name: data
+    emptyDir: {}
+```
+kubectl get pods
+NAME   READY   STATUS             RESTARTS   AGE
+web    0/1     ImagePullBackOff   0          40s""",
+    "deployment, node full": """```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+      - name: api
+        image: api:1.2
+        resources:
+          requests:
+            cpu: "64"
+```
+Warning  FailedScheduling  default-scheduler  0/3 nodes are available: 3 Insufficient cpu""",
+    "compose, port in use": """```yaml
+services:
+  web:
+    image: myshop:dev
+    depends_on:
+      - db
+    volumes:
+      - data:/var/lib/app
+  db:
+    image: postgres:16
+volumes:
+  data:
+```
+$ docker compose up -d
+Error response from daemon: driver failed programming external connectivity: bind: address already in use""",
+    "python, wrong type": """```python
+config = {"database_url": "postgres://localhost/app", "retries": "3"}
+total = config["retries"] + 1
+```
+Traceback (most recent call last):
+  File "app.py", line 2, in <module>
+    total = config["retries"] + 1
+TypeError: can only concatenate str (not "int") to str""",
+}
+
 K8S_HEALTHY = """kubectl get pods
 NAME              READY   STATUS      RESTARTS   AGE
 web-7c9d-abcde    1/1     Running     0          5m
@@ -509,6 +613,26 @@ class TopicAgnosticTests(unittest.TestCase):
         r = run(long_paste, **dict(ON, DIAGNOSIS_EVIDENCE_PRECEDENCE="1"))
         if fixes_of(r):
             self.assertTrue(r["evidence_block"].endswith(PRECEDENCE_LINE))
+
+    def test_pvc_typo_fixes_the_claim_not_the_consistent_volume_name(self):
+        text = fixes_of(run(PVC_TYPO, **ON))
+        self.assertEqual(len(text), 1, text)
+        self.assertIn("`claimName: app-dta` to `claimName: app-data`", text[0]["text"])
+        self.assertNotIn("metadata", text[0]["text"].split("re-checked")[1].split("):", 1)[1])
+
+    def test_correct_files_get_no_computed_fix(self):
+        for name, paste in NO_FIX_CASES.items():
+            with self.subTest(name):
+                self.assertEqual(fixes_of(run(paste, **ON)), [])
+
+    def test_only_a_corroborated_fix_is_elevated(self):
+        flags_on = dict(ON, DIAGNOSIS_EVIDENCE_PRECEDENCE="1", DIAGNOSIS_FIX_SIGNAL="1")
+        inferred = run(COMPOSE_SVC_NO_OUTPUT, **flags_on)
+        self.assertTrue(fixes_of(inferred))
+        self.assertNotIn(PRECEDENCE_LINE, inferred["evidence_block"])
+        self.assertNotIn("decisions", inferred)
+        self.assertIn(PRECEDENCE_LINE, run(COMPOSE_SVC, **flags_on)["evidence_block"])
+        self.assertIn(PRECEDENCE_LINE, run(PVC_TYPO, **flags_on)["evidence_block"])
 
     def test_flags_are_independent(self):
         r = run(K8S_HEALTHY, **FIX_ONLY)
