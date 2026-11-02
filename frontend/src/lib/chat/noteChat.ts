@@ -519,14 +519,22 @@ export function cappedHistory(turns: RecentTurn[]): RecentTurn[] {
  *  a whole-source answer drew on without checking against the whole source. */
 export function citedChunks(answer: string, sourceId: string, chunks: CkoDigestChunk[]): CkoRetrieveResult[] {
   const seconds = (stamp: string) => stamp.replace(/[[\]]/g, "").split(":").reduce((n, p) => n * 60 + Number(p), 0);
-  const timed = chunks
-    .filter((c) => c.timestamp && c.content_type === "transcript")
-    .map((c) => ({ chunk: c, start: seconds(c.timestamp as string) }));
+  // A stamp can point at narration or at what was on screen, so take the
+  // chunk of each kind that covers it.
+  const byType = new Map<string, { chunk: CkoDigestChunk; start: number }[]>();
+  for (const c of chunks) {
+    if (!c.timestamp) continue;
+    const list = byType.get(c.content_type) ?? [];
+    list.push({ chunk: c, start: seconds(c.timestamp) });
+    byType.set(c.content_type, list);
+  }
   const cited = new Set<CkoDigestChunk>();
   for (const m of answer.matchAll(new RegExp(STAMP_RE.source, "g"))) {
     const at = seconds(m[0]);
-    const hit = timed.filter((t) => t.start <= at).pop();
-    if (hit) cited.add(hit.chunk);
+    for (const list of byType.values()) {
+      const hit = list.filter((t) => t.start <= at).pop();
+      if (hit) cited.add(hit.chunk);
+    }
   }
   return [...cited].slice(0, MAX_CITED_CHUNKS).map((c) => ({
     source_id: sourceId,
@@ -537,7 +545,7 @@ export function citedChunks(answer: string, sourceId: string, chunks: CkoDigestC
     chunk_index: c.chunk_index,
   }));
 }
-const MAX_CITED_CHUNKS = 6;
+const MAX_CITED_CHUNKS = 12;
 
 function r1GroundedQuestion(sourceId: string, question: string, passages: CkoRetrieveResult[]): string {
   const hasPassages = passages.length > 0;

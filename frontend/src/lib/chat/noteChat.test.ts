@@ -778,5 +778,7 @@ describe("whole-source context (ADR-RS2)", () => {
     const got = citedChunks("see [01:30] and [01:45] and [00:10]", "s", chunks);
     expect(got.map((c) => c.chunk_index).sort()).toEqual([1, 2]);
     expect(citedChunks("no citations", "s", chunks)).toEqual([]);
+    const withSlide = [...chunks, { ...chunk(9, "[01:20]", "slide"), content_type: "visual" }];
+    expect(citedChunks("at [01:30]", "s", withSlide).map((c) => c.chunk_index).sort()).toEqual([2, 9]);
   });
 });
