@@ -634,6 +634,12 @@ class TopicAgnosticTests(unittest.TestCase):
         self.assertIn(PRECEDENCE_LINE, run(COMPOSE_SVC, **flags_on)["evidence_block"])
         self.assertIn(PRECEDENCE_LINE, run(PVC_TYPO, **flags_on)["evidence_block"])
 
+    def test_structured_history_replaces_the_text_prefix(self):
+        # Whole-source turns carry earlier turns in grounding, not as a prefix.
+        with FlagEnv(**ON):
+            r = interpret(dict(g("what about that error?"), history=[{"role": "user", "text": CM_T1}]), "no prefix here")
+        self.assertIn("DATABASE_HOST", r["evidence_block"])
+
     def test_flags_are_independent(self):
         r = run(K8S_HEALTHY, **FIX_ONLY)
         self.assertNotIn("status_negative", [x["kind"] for x in r["findings"]])

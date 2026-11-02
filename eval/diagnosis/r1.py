@@ -7,6 +7,7 @@ Mirrors frontend/src/lib/chat/noteChat.ts as of 2026-10-14 (lines 41, 78-86,
 copied, not shared (DD-SPEC ADR-DD9 removes this coupling for the decide
 stage; for this eval fixture the copy is deliberate).
 """
+import re
 
 TURN_WINDOW = 6
 
@@ -33,6 +34,37 @@ def format_recent_history(turns):
     lines = "\n\n".join(f"{'User' if role == 'user' else 'Assistant'}: {content}"
                         for role, content in window)
     return f"Recent conversation:\n\n{lines}\n\n---\n\n"
+
+
+WS_RULES = (
+    "Ground every factual claim in this source. You MAY synthesize across parts of it, draw reasonable "
+    'inferences it supports (mark them as inference, e.g. "the source suggests" / "based on X, it follows '
+    'that"), and describe what it DOES cover when it only partially answers the question. You MUST NOT '
+    "introduce facts, names, numbers, or recommendations that are not in the source, and MUST NOT fall back "
+    "on general world knowledge to fill gaps.")
+
+
+def compact_stamps(text):
+    """One [mm:ss] per chunk: the per-line stamps cost ~40% of the tokens (RS-8)."""
+    head, _, body = text.partition("\n\n")
+    if not body:
+        head, body = "", text
+    stamps = re.findall(r"\[\d{1,2}:\d{2}(?::\d{2})?\]", body)
+    plain = re.sub(r"\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*", " ", body)
+    plain = " ".join(plain.split())
+    return (f"{stamps[0]} " if stamps else "") + plain
+
+
+def whole_source_block(source_id, chunks):
+    body = "\n\n".join(compact_stamps(c["text"]) for c in chunks)
+    return (f'This conversation is about a specific ingested source (source_id: "{source_id}"). '
+            "The COMPLETE source follows, in timeline order, including on-screen text. There is nothing "
+            f"further to retrieve; do not call any tool.\n\n<source>\n{body}\n</source>\n\n{WS_RULES}\n\n")
+
+
+def whole_source_question(source_id, question, chunks, history=""):
+    """ADR-RS9 order: source block -> recent history -> question, so the prefix is stable."""
+    return f"{whole_source_block(source_id, chunks)}{history}Question: {question}"
 
 
 def grounded_question(source_id, question, passages):

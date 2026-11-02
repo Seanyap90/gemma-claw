@@ -383,4 +383,6 @@ export interface EnginePrefs {
      learner's own message (their pasted file/output), so a correct diagnosis
      of what they pasted is not flagged "unsupported". */
   verifyAgainstLearnerMessageEnabled: boolean;
+  /* ADR-RS2: a note whose whole source fits the budget is sent whole; off = top-8 only. */
+  wholeSourceContextEnabled: boolean;
 }

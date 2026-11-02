@@ -105,7 +105,10 @@ def interpret(grounding, user_text, store=None, now=None):
     key = grounding.get("conversationKey") or ""
 
     now_p = parse(question)
-    earlier = [parse(t) for t in earlier_user_turns(user_text)]
+    history = grounding.get("history")
+    earlier_texts = ([t.get("text") or "" for t in history if t.get("role") == "user"] if history
+                     else earlier_user_turns(user_text))
+    earlier = [parse(t) for t in earlier_texts]
     episode = store.load(key, now=now) if (store is not None and key) else None
 
     # Merged view: this turn's file wins; otherwise the most recent earlier

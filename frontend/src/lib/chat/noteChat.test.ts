@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import type { ChatEvent, ChatSendParams } from "./goclawClient";
+import type { CkoDigestChunk } from "../cko/client";
 import {
   askAboutCorpus,
   askAboutScope,
@@ -7,6 +8,10 @@ import {
   dominantSourceId,
   decidedChitChat,
   decidedComputedFix,
+  cappedHistory,
+  citedChunks,
+  compactChunk,
+  r1WholeSourceQuestion,
   verificationPassages,
   hasPastedMaterial,
   decidedDiagnose,
@@ -742,3 +747,36 @@ describe("DD-2-6 acting on decisions (OR-only widening)", () => {
   });
 });
 
+
+describe("whole-source context (ADR-RS2)", () => {
+  const chunk = (i: number, ts: string, text: string): CkoDigestChunk => ({
+    timestamp: ts, content_type: "transcript", text, frame_path: null, chunk_index: i,
+  });
+
+  it("compactChunk keeps one stamp and drops the title line", () => {
+    expect(compactChunk("# Day 1 — part 1\n\n[00:59] say this\n[01:02] one node")).toBe("[00:59] say this one node");
+    expect(compactChunk("plain text without stamps")).toBe("plain text without stamps");
+  });
+
+  it("orders source, then history, then question", () => {
+    const t = r1WholeSourceQuestion("s", "BODY", "Recent conversation:\n\nUser: a\n\n---\n\n", "q?");
+    expect(t.indexOf("BODY")).toBeLessThan(t.indexOf("Recent conversation:"));
+    expect(t.indexOf("Recent conversation:")).toBeLessThan(t.indexOf("Question: q?"));
+    expect(t).toContain("COMPLETE source");
+    expect(t).not.toContain("digest.sh");
+  });
+
+  it("cappedHistory keeps the newest turns that fit", () => {
+    const big = { role: "assistant" as const, content: "x".repeat(4000) };
+    const small = { role: "user" as const, content: "latest" };
+    expect(cappedHistory([big, big, small])).toEqual([big, small]);
+    expect(cappedHistory([{ role: "user", content: "y".repeat(9000) }])).toEqual([]);
+  });
+
+  it("citedChunks maps stamps to the chunk containing them, ignoring others", () => {
+    const chunks = [chunk(1, "[00:00]", "a"), chunk(2, "[01:00]", "b"), chunk(3, "[02:00]", "c")];
+    const got = citedChunks("see [01:30] and [01:45] and [00:10]", "s", chunks);
+    expect(got.map((c) => c.chunk_index).sort()).toEqual([1, 2]);
+    expect(citedChunks("no citations", "s", chunks)).toEqual([]);
+  });
+});

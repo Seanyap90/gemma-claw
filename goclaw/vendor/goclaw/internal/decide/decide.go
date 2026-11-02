@@ -41,6 +41,14 @@ type Grounding struct {
 	Scope           string    `json:"scope"`
 	Question        string    `json:"question"`
 	Passages        []Passage `json:"passages"`
+	// History is set when earlier turns aren't a prefix of the message text.
+	History []HistoryTurn `json:"history,omitempty"`
+}
+
+// HistoryTurn is one earlier turn of the conversation.
+type HistoryTurn struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
 }
 
 // Decision is one answer from /v1/systemone (media-worker decide.Decision).

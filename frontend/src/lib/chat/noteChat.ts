@@ -23,8 +23,8 @@
 
 import type { ChatEvent, ChatGrounding, Decision, GoclawClient } from "./goclawClient";
 import { sha256Hex } from "../generation/sha256";
-import { ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
-import type { CkoRetrieveResult } from "../cko/client";
+import { ckoDigest, ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
+import type { CkoDigestChunk, CkoRetrieveResult } from "../cko/client";
 import { getEnginePrefs } from "../prefs";
 import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../types";
 
@@ -432,6 +432,113 @@ function formatPassages(results: CkoRetrieveResult[]): string {
     .join("\n\n");
 }
 
+/* ADR-RS2: a source that fits the budget is sent whole, so nothing depends on
+   ranking picking the right 8 chunks; a larger one falls back to the top-8.
+   Headroom: 32k pool - system prompt - one tool result - answer. */
+const WHOLE_SOURCE_BUDGET_TOKENS = 16_000;
+/* Budget for recent history on a whole-source turn: it is the elastic slot. */
+const WHOLE_SOURCE_HISTORY_TOKENS = 1_500;
+/* The browser has no tokenizer. Measured over the corpus, compacted sources run
+   3.3-5.4 chars per token (median 4.1), so this errs towards the top-8. */
+const CHARS_PER_TOKEN = 3.3;
+const STAMP_RE = /\[\d{1,2}:\d{2}(?::\d{2})?\]/;
+const WHOLE_SOURCE_TTL_MS = 5 * 60_000;
+
+/** One [mm:ss] per chunk: per-line stamps cost ~40% of a source's tokens (RS-8). */
+export function compactChunk(text: string): string {
+  const split = text.indexOf("\n\n");
+  const body = split >= 0 ? text.slice(split + 2) : text;
+  const first = body.match(STAMP_RE)?.[0];
+  const plain = body
+    .replace(new RegExp(`\\s*${STAMP_RE.source}\\s*`, "g"), " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+  return first ? `${first} ${plain}` : plain;
+}
+
+interface WholeSource {
+  body: string;
+  chunks: CkoDigestChunk[];
+  at: number;
+}
+const wholeSources = new Map<string, WholeSource>();
+
+export function clearWholeSourceCache(): void {
+  wholeSources.clear();
+}
+
+/** The source's compacted text when it fits the budget, else null. Any failure
+ *  is null too: the top-8 path is always there. Cached so a follow-up sends a
+ *  byte-identical prefix, briefly so a new correction shows up. */
+async function wholeSourceFor(sourceId: string): Promise<WholeSource | null> {
+  if (!getEnginePrefs().wholeSourceContextEnabled) return null;
+  const cached = wholeSources.get(sourceId);
+  if (cached && Date.now() - cached.at < WHOLE_SOURCE_TTL_MS) return cached;
+  try {
+    const { chunks } = await ckoDigest(sourceId);
+    const body = chunks.map((c) => compactChunk(c.text)).join("\n\n");
+    if (!body || body.length / CHARS_PER_TOKEN > WHOLE_SOURCE_BUDGET_TOKENS) return null;
+    const whole = { body, chunks, at: Date.now() };
+    wholeSources.set(sourceId, whole);
+    return whole;
+  } catch {
+    return null;
+  }
+}
+
+/** ADR-RS9 order: source -> history -> question, so the source stays a stable
+ *  prefix llama-server can reuse. eval/diagnosis/r1.py mirrors this. */
+export function r1WholeSourceQuestion(sourceId: string, body: string, history: string, question: string): string {
+  return (
+    `This conversation is about a specific ingested source (source_id: "${sourceId}"). ` +
+    `The COMPLETE source follows, in timeline order, including on-screen text. There is nothing ` +
+    `further to retrieve; do not call any tool.\n\n<source>\n${body}\n</source>\n\n` +
+    `Ground every factual claim in this source. You MAY synthesize across parts of it, draw ` +
+    `reasonable inferences it supports (mark them as inference, e.g. "the source suggests" / ` +
+    `"based on X, it follows that"), and describe what it DOES cover when it only partially ` +
+    `answers the question. You MUST NOT introduce facts, names, numbers, or recommendations ` +
+    `that are not in the source, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `${history}Question: ${question}`
+  );
+}
+
+/** Newest turns that fit the history budget. */
+export function cappedHistory(turns: RecentTurn[]): RecentTurn[] {
+  const kept: RecentTurn[] = [];
+  let chars = 0;
+  for (const t of turns.slice(-TURN_WINDOW).reverse()) {
+    chars += t.content.length;
+    if (chars / CHARS_PER_TOKEN > WHOLE_SOURCE_HISTORY_TOKENS) break;
+    kept.unshift(t);
+  }
+  return kept;
+}
+
+/** ADR-RS6: the chunks an answer cites by [mm:ss], so claim_verify can see what
+ *  a whole-source answer drew on without checking against the whole source. */
+export function citedChunks(answer: string, sourceId: string, chunks: CkoDigestChunk[]): CkoRetrieveResult[] {
+  const seconds = (stamp: string) => stamp.replace(/[[\]]/g, "").split(":").reduce((n, p) => n * 60 + Number(p), 0);
+  const timed = chunks
+    .filter((c) => c.timestamp && c.content_type === "transcript")
+    .map((c) => ({ chunk: c, start: seconds(c.timestamp as string) }));
+  const cited = new Set<CkoDigestChunk>();
+  for (const m of answer.matchAll(new RegExp(STAMP_RE.source, "g"))) {
+    const at = seconds(m[0]);
+    const hit = timed.filter((t) => t.start <= at).pop();
+    if (hit) cited.add(hit.chunk);
+  }
+  return [...cited].slice(0, MAX_CITED_CHUNKS).map((c) => ({
+    source_id: sourceId,
+    timestamp: c.timestamp,
+    content_type: c.content_type,
+    text: c.text,
+    frame_path: c.frame_path,
+    chunk_index: c.chunk_index,
+  }));
+}
+const MAX_CITED_CHUNKS = 6;
+
 function r1GroundedQuestion(sourceId: string, question: string, passages: CkoRetrieveResult[]): string {
   const hasPassages = passages.length > 0;
   const passageBlock = hasPassages
@@ -665,14 +772,21 @@ export async function askAboutSource(
     return preFetchDegradeResult(e);
   }
 
+  const whole = await wholeSourceFor(sourceId);
+  const grounding = groundingFor(sessionKeyForNote(noteId), "note", question, results);
+  const wholeHistory = whole ? cappedHistory(recentTurns) : [];
+  if (whole && grounding && wholeHistory.length > 0)
+    grounding.history = wholeHistory.map((t) => ({ role: t.role, text: t.content }));
   const result = await runGroundedChat(
     client,
     sessionKeyForNote(noteId),
-    r1GroundedQuestion(sourceId, question, results),
-    recentTurns,
+    whole
+      ? r1WholeSourceQuestion(sourceId, whole.body, formatRecentHistory(wholeHistory), question)
+      : r1GroundedQuestion(sourceId, question, results),
+    whole ? [] : recentTurns,
     onToken,
-    results.length > 0,
-    groundingFor(sessionKeyForNote(noteId), "note", question, results),
+    whole !== null || results.length > 0,
+    grounding,
   );
   // F-1: a capability-request turn is a meta-response, not a grounded answer
   // -- there is nothing to verify, and claim_verify would flag the honest
@@ -689,7 +803,11 @@ export async function askAboutSource(
       if (!decidedChitChat(result.decisions))
         result.claimVerification = await maybeVerifyClaims(
           result.text,
-          verificationPassages(question, results, result.decisions),
+          verificationPassages(
+            question,
+            whole ? [...results, ...citedChunks(result.text, sourceId, whole.chunks)] : results,
+            result.decisions,
+          ),
         );
       // A verified computed fix already answers this turn; a parametric box
       // could only contradict it.

@@ -33,6 +33,8 @@ export interface ChatGrounding {
   scope: "note" | "corpus" | "scope";
   question: string;
   passages: { source_id: string; chunk_index: number; text: string }[];
+  /** Earlier turns, when they aren't a prefix of the message text (whole-source turns). */
+  history?: { role: "user" | "assistant"; text: string }[];
 }
 
 /** DD-2-5: one decide-stage answer (media-worker decide.Decision). Ids and
