@@ -141,6 +141,15 @@ services:
       # never gated -- only READS (retrieve/digest) are. Not needed in
       # goclaw's environment; correction.sh doesn't check this flag.
       - CKO_CORRECTIONS=${CKO_CORRECTIONS:-0}
+      # RETRIEVAL-SPEC A/T: each 0=off (/retrieve byte-identical, I-RS2).
+      - RETRIEVE_BM25_SANITISE=${RETRIEVE_BM25_SANITISE:-0}  # ADR-RS1
+      - RETRIEVE_SCOPED_DENSE=${RETRIEVE_SCOPED_DENSE:-0}  # ADR-RS3
+      - RETRIEVE_RESOLVE_SOURCE_IDS=${RETRIEVE_RESOLVE_SOURCE_IDS:-0}  # ADR-RS7
+      # DD-6-1: each 0=off (evidence block byte-identical).
+      - DIAGNOSIS_COMPUTED_FIXES=${DIAGNOSIS_COMPUTED_FIXES:-0}
+      - DIAGNOSIS_STATUS_NEGATIVE=${DIAGNOSIS_STATUS_NEGATIVE:-0}
+      - DIAGNOSIS_EVIDENCE_PRECEDENCE=${DIAGNOSIS_EVIDENCE_PRECEDENCE:-0}
+      - DIAGNOSIS_FIX_SIGNAL=${DIAGNOSIS_FIX_SIGNAL:-0}
       # P1-1/ADR-1/I-NC47: which writer owns the CKO write path. Default
       # "goclaw" = today's behavior, byte-unchanged (/ingest writes nothing;
       # the bash path in the goclaw container is still the sole writer).
@@ -231,6 +240,7 @@ services:
       - DIGEST_COLLAPSE_VISUAL=${DIGEST_COLLAPSE_VISUAL:-0}  # VR-C1: 0=off (byte-identical to pre-VR /digest, I-VR5)
       - CKO_LEVEL1A=${CKO_LEVEL1A:-0}  # CKO C5: single flag for all of Phase C; read by _write_memory_entries.sh
       - CKO_LEVEL1B=${CKO_LEVEL1B:-0}  # CKO D1: independent flag, Level 1b (transcript) extraction only
+      - TOOL_STATUS_LINES=${TOOL_STATUS_LINES:-0}  # T-2 (ADR-RS7): 0=off (retrieve/digest/reinspect.sh byte-identical, I-RS2); 1=never print empty output (I-RS6)
     volumes:
       - ./goclaw/goclaw.json5:/home/goclaw/.goclaw/goclaw.json5:ro
       - ./goclaw/workspace-default:/home/goclaw/.goclaw/workspace-default:ro

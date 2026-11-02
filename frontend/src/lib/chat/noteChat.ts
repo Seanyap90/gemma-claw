@@ -21,10 +21,10 @@
    history while connected) and resets on reload -- P6-2's own acceptance
    test only requires note-scoped turns to persist. */
 
-import type { ChatEvent, GoclawClient } from "./goclawClient";
+import type { ChatEvent, ChatGrounding, Decision, GoclawClient } from "./goclawClient";
 import { sha256Hex } from "../generation/sha256";
-import { ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
-import type { CkoRetrieveResult } from "../cko/client";
+import { ckoDigest, ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
+import type { CkoDigestChunk, CkoRetrieveResult } from "../cko/client";
 import { getEnginePrefs } from "../prefs";
 import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../types";
 
@@ -153,6 +153,10 @@ export interface NoteChatResult {
    *  on note-scoped turns (caller already has the note), zero-passage/ungrounded
    *  turns, and degrades. */
   groundingSourceId?: string;
+  /** DD-2-5: decide-stage results for this turn, when goclaw's decide stage
+   *  ran (pref + agent config). Collected only; nothing reads them until
+   *  DD-2-6. */
+  decisions?: Decision[];
 }
 
 /** Sends one already-grounded question over a given session and resolves
@@ -174,6 +178,138 @@ function formatRecentHistory(turns: RecentTurn[]): string {
   return `Recent conversation:\n\n${lines}\n\n---\n\n`;
 }
 
+/* DD-2-6: what the frontend does with decide-stage results. The question ids
+   ("intent", "sufficient") are the ones the learner agent's decide config
+   asks (goclaw.json5). Uncalibrated decisions may only widen today's rules
+   (ADR-DD7 / I-DD3), which is why both are used purely as extra OR-triggers:
+   no decision event, an abstained decision, or a missing question means
+   exactly today's behaviour. */
+export const SUFFICIENCY_TAU = 0.3; // I-DD3: the uncalibrated threshold
+
+/** The decision contract with the learner agent's `decide` block in
+ *  goclaw/goclaw.json5: question ids and the option keys this file acts on.
+ *  goclaw treats them as opaque; noteChatContract.test.ts asserts the config
+ *  still defines them, so a rename fails a test instead of silently turning
+ *  DD-2-6 off. */
+export const DECISION = {
+  intent: "intent",
+  sufficient: "sufficient",
+  diagnose: "diagnose",
+  other: "other",
+  yes: "yes",
+} as const;
+
+function findDecision(decisions: Decision[] | undefined, id: string): Decision | undefined {
+  return decisions?.find((d) => d.id === id && !d.abstained);
+}
+
+/** P(passages sufficient), from the yes/no choice form or a noul form. */
+function sufficiencyYes(decisions: Decision[] | undefined): number | undefined {
+  const probs = findDecision(decisions, DECISION.sufficient)?.probabilities;
+  const p = probs?.[DECISION.yes] ?? probs?.["true"];
+  return typeof p === "number" ? p : undefined;
+}
+
+/** DD-2-8 tweak: the intent trigger adds the blend only when the passages are
+ *  not clearly sufficient (P(yes) >= 0.9 means the grounded answer already
+ *  covers it -- e.g. "I deleted a pod and it came back", where the blend only
+ *  repeated the answer). This narrows only the NEW trigger; the regex rule is
+ *  untouched (ADR-DD7). A missing sufficiency decision keeps the trigger. */
+export const SUFFICIENT_ENOUGH = 0.9;
+
+export function decidedDiagnose(decisions: Decision[] | undefined): boolean {
+  if (!getEnginePrefs().troubleshootingDecideEnabled) return false;
+  if (findDecision(decisions, DECISION.intent)?.answer !== DECISION.diagnose) return false;
+  const p = sufficiencyYes(decisions);
+  return p === undefined || p < SUFFICIENT_ENOUGH;
+}
+
+/** DD-2-8: chit-chat / feature requests (intent = other). */
+/** A fresh computed fix from the diagnosis provider: a deterministic check,
+ *  not a model decision, so it may narrow what runs (ADR-DD7 limits only
+ *  uncalibrated model decisions). */
+export function decidedComputedFix(decisions: Decision[] | undefined): boolean {
+  return findDecision(decisions, "computed_fix")?.answer === true;
+}
+
+export function decidedChitChat(decisions: Decision[] | undefined): boolean {
+  if (!getEnginePrefs().chitChatSkipClaimVerifyEnabled) return false;
+  return findDecision(decisions, DECISION.intent)?.answer === DECISION.other;
+}
+
+export function decidedInsufficient(decisions: Decision[] | undefined): boolean {
+  if (!getEnginePrefs().sufficiencyDecideEnabled) return false;
+  // Chit-chat ("hi", "thanks") and feature requests are not questions the
+  // passages could answer, so low sufficiency there is meaningless -- found
+  // in the DD-2-8 prep probes ("hi" P(yes)=0.13 ran general_reference).
+  if (findDecision(decisions, DECISION.intent)?.answer === DECISION.other) return false;
+  // The learner agent asks sufficiency as a yes/no choice (the exact form
+  // DD-0 calibrated); a noul form reports "true". Either is accepted.
+  const p = sufficiencyYes(decisions);
+  return p !== undefined && p < SUFFICIENCY_TAU;
+}
+
+/** Q-7 = A'' (DD-SPEC; simulated 2026-10-18): the passages claim_verify
+ *  checks an answer against. On a `diagnose` turn the learner's own message
+ *  (their pasted file and output) is added as a labelled passage, because the
+ *  correct diagnosis is mostly about what they pasted: simulated on the lab's
+ *  three correct answers, unsupported claims fell 74% -> 10%, while a wrong
+ *  answer stayed 5/5 unsupported. Only `diagnose` (never `check`/`concept`),
+ *  so a self-check can't get its own assumption confirmed. */
+export const LEARNER_MESSAGE_SOURCE = "learner-message";
+
+/** Lines that look pasted (config `key: value` / `key=value`, a shell
+ *  prompt, or column-aligned tool output), not typed prose. */
+const PASTED_LINE = /^\s*(?:[-\w."'/]+\s*:\s*\S|[-\w."'/]+=\S|\$\s|\S+\s{2,}\S+)/;
+
+/** DD-3 operator test 2026-10-19: "here are my YAML files" read as intent
+ *  `check`, so the learner's message was left out and a correct answer about
+ *  their files got "5 unsupported". A message carrying >= 3 pasted lines is
+ *  material, not an assertion, so it counts as evidence whatever the intent.
+ *  A one-line self-check ("the range is 30001-31767, right?") still never does. */
+export function hasPastedMaterial(question: string): boolean {
+  return question.split("\n").filter((l) => PASTED_LINE.test(l)).length >= 3;
+}
+
+export function verificationPassages(
+  question: string,
+  results: CkoRetrieveResult[],
+  decisions: Decision[] | undefined,
+): CkoRetrieveResult[] {
+  if (!getEnginePrefs().verifyAgainstLearnerMessageEnabled) return results;
+  const diagnose = findDecision(decisions, DECISION.intent)?.answer === DECISION.diagnose;
+  if (!diagnose && !hasPastedMaterial(question)) return results;
+  return [
+    ...results,
+    {
+      source_id: LEARNER_MESSAGE_SOURCE,
+      timestamp: null,
+      content_type: "learner_message",
+      text: question,
+      frame_path: null,
+      chunk_index: 0,
+    },
+  ];
+}
+
+/** DD-2-4: structured grounding for goclaw's decide stage, or undefined when
+ *  this browser opted out (`decideStageDisabled`; then chat.send is unchanged).
+ *  goclaw ignores it unless the agent's `decide.enabled` is on. */
+function groundingFor(
+  sessionKey: string,
+  scope: ChatGrounding["scope"],
+  question: string,
+  results: CkoRetrieveResult[],
+): ChatGrounding | undefined {
+  if (getEnginePrefs().decideStageDisabled) return undefined;
+  return {
+    conversationKey: sessionKey,
+    scope,
+    question,
+    passages: results.map((r) => ({ source_id: r.source_id, chunk_index: r.chunk_index, text: r.text })),
+  };
+}
+
 function runGroundedChat(
   client: GoclawClient,
   sessionKey: string,
@@ -181,6 +317,7 @@ function runGroundedChat(
   recentTurns: RecentTurn[] = [],
   onToken?: (delta: string) => void,
   preFetchSucceeded = false,
+  grounding?: ChatGrounding,
 ): Promise<NoteChatResult> {
   const history = formatRecentHistory(recentTurns);
   const fullText = history + groundedText;
@@ -193,6 +330,7 @@ function runGroundedChat(
     let lastRetrievalError: string | undefined;
     let proposal: CapabilityProposal | undefined;
     let capabilityGap: CapabilityGap | undefined;
+    const decisions: Decision[] = [];
 
     const onEvent = (ev: ChatEvent) => {
       switch (ev.type) {
@@ -215,6 +353,10 @@ function runGroundedChat(
         case "capability_gap":
           capabilityGap = { gapId: ev.gapId, description: ev.description };
           break;
+        case "decision":
+          // DD-2-5: collected only; DD-2-6 decides what they change.
+          decisions.push(...ev.decisions);
+          break;
         case "done": {
           /* R1 degrade rule: pre-fetch success masks any tool failure
              (model had evidence already); otherwise fall back to the
@@ -229,7 +371,13 @@ function runGroundedChat(
                     `. This is a stated outage, not a guess; try again once the CKO is reachable.`,
                   degraded: true,
                 }
-              : { text, degraded: false, proposal, capabilityGap },
+              : {
+                  text,
+                  degraded: false,
+                  proposal,
+                  capabilityGap,
+                  ...(decisions.length > 0 ? { decisions } : {}),
+                },
           );
           break;
         }
@@ -242,7 +390,12 @@ function runGroundedChat(
       }
     };
 
-    client.chatSend({ text: fullText, sessionKey: turnSessionKey }, onEvent);
+    client.chatSend(
+      grounding
+        ? { text: fullText, sessionKey: turnSessionKey, grounding }
+        : { text: fullText, sessionKey: turnSessionKey },
+      onEvent,
+    );
   });
 }
 
@@ -278,6 +431,121 @@ function formatPassages(results: CkoRetrieveResult[]): string {
     .map((r) => `[source_id: ${r.source_id} | chunk: ${r.chunk_index}]\n${r.text}`)
     .join("\n\n");
 }
+
+/* ADR-RS2: a source that fits the budget is sent whole, so nothing depends on
+   ranking picking the right 8 chunks; a larger one falls back to the top-8.
+   Headroom: 32k pool - system prompt - one tool result - answer. */
+const WHOLE_SOURCE_BUDGET_TOKENS = 16_000;
+/* Budget for recent history on a whole-source turn: it is the elastic slot. */
+const WHOLE_SOURCE_HISTORY_TOKENS = 1_500;
+/* The browser has no tokenizer. Measured over the corpus, compacted sources run
+   3.3-5.4 chars per token (median 4.1), so this errs towards the top-8. */
+const CHARS_PER_TOKEN = 3.3;
+const STAMP_RE = /\[\d{1,2}:\d{2}(?::\d{2})?\]/;
+const WHOLE_SOURCE_TTL_MS = 5 * 60_000;
+
+/** One [mm:ss] per chunk: per-line stamps cost ~40% of a source's tokens (RS-8). */
+export function compactChunk(text: string): string {
+  const split = text.indexOf("\n\n");
+  const body = split >= 0 ? text.slice(split + 2) : text;
+  const first = body.match(STAMP_RE)?.[0];
+  const plain = body
+    .replace(new RegExp(`\\s*${STAMP_RE.source}\\s*`, "g"), " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+  return first ? `${first} ${plain}` : plain;
+}
+
+interface WholeSource {
+  body: string;
+  chunks: CkoDigestChunk[];
+  at: number;
+}
+const wholeSources = new Map<string, WholeSource>();
+
+export function clearWholeSourceCache(): void {
+  wholeSources.clear();
+}
+
+/** The source's compacted text when it fits the budget, else null. Any failure
+ *  is null too: the top-8 path is always there. Cached so a follow-up sends a
+ *  byte-identical prefix, briefly so a new correction shows up. */
+async function wholeSourceFor(sourceId: string): Promise<WholeSource | null> {
+  if (!getEnginePrefs().wholeSourceContextEnabled) return null;
+  const cached = wholeSources.get(sourceId);
+  if (cached && Date.now() - cached.at < WHOLE_SOURCE_TTL_MS) return cached;
+  try {
+    const { chunks } = await ckoDigest(sourceId);
+    const body = chunks.map((c) => compactChunk(c.text)).join("\n\n");
+    if (!body || body.length / CHARS_PER_TOKEN > WHOLE_SOURCE_BUDGET_TOKENS) return null;
+    const whole = { body, chunks, at: Date.now() };
+    wholeSources.set(sourceId, whole);
+    return whole;
+  } catch {
+    return null;
+  }
+}
+
+/** ADR-RS9 order: source -> history -> question, so the source stays a stable
+ *  prefix llama-server can reuse. eval/diagnosis/r1.py mirrors this. */
+export function r1WholeSourceQuestion(sourceId: string, body: string, history: string, question: string): string {
+  return (
+    `This conversation is about a specific ingested source (source_id: "${sourceId}"). ` +
+    `The COMPLETE source follows, in timeline order, including on-screen text. There is nothing ` +
+    `further to retrieve; do not call any tool.\n\n<source>\n${body}\n</source>\n\n` +
+    `Ground every factual claim in this source. You MAY synthesize across parts of it, draw ` +
+    `reasonable inferences it supports (mark them as inference, e.g. "the source suggests" / ` +
+    `"based on X, it follows that"), and describe what it DOES cover when it only partially ` +
+    `answers the question. You MUST NOT introduce facts, names, numbers, or recommendations ` +
+    `that are not in the source, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `${history}Question: ${question}`
+  );
+}
+
+/** Newest turns that fit the history budget. */
+export function cappedHistory(turns: RecentTurn[]): RecentTurn[] {
+  const kept: RecentTurn[] = [];
+  let chars = 0;
+  for (const t of turns.slice(-TURN_WINDOW).reverse()) {
+    chars += t.content.length;
+    if (chars / CHARS_PER_TOKEN > WHOLE_SOURCE_HISTORY_TOKENS) break;
+    kept.unshift(t);
+  }
+  return kept;
+}
+
+/** ADR-RS6: the chunks an answer cites by [mm:ss], so claim_verify can see what
+ *  a whole-source answer drew on without checking against the whole source. */
+export function citedChunks(answer: string, sourceId: string, chunks: CkoDigestChunk[]): CkoRetrieveResult[] {
+  const seconds = (stamp: string) => stamp.replace(/[[\]]/g, "").split(":").reduce((n, p) => n * 60 + Number(p), 0);
+  // A stamp can point at narration or at what was on screen, so take the
+  // chunk of each kind that covers it.
+  const byType = new Map<string, { chunk: CkoDigestChunk; start: number }[]>();
+  for (const c of chunks) {
+    if (!c.timestamp) continue;
+    const list = byType.get(c.content_type) ?? [];
+    list.push({ chunk: c, start: seconds(c.timestamp) });
+    byType.set(c.content_type, list);
+  }
+  const cited = new Set<CkoDigestChunk>();
+  for (const m of answer.matchAll(new RegExp(STAMP_RE.source, "g"))) {
+    const at = seconds(m[0]);
+    for (const list of byType.values()) {
+      const hit = list.filter((t) => t.start <= at).pop();
+      if (hit) cited.add(hit.chunk);
+    }
+  }
+  return [...cited].slice(0, MAX_CITED_CHUNKS).map((c) => ({
+    source_id: sourceId,
+    timestamp: c.timestamp,
+    content_type: c.content_type,
+    text: c.text,
+    frame_path: c.frame_path,
+    chunk_index: c.chunk_index,
+  }));
+}
+const MAX_CITED_CHUNKS = 12;
 
 function r1GroundedQuestion(sourceId: string, question: string, passages: CkoRetrieveResult[]): string {
   const hasPassages = passages.length > 0;
@@ -507,18 +775,26 @@ export async function askAboutSource(
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceId, n: 8 });
+    results = await ckoRetrieve(question, { sourceId, n: 8, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
 
+  const whole = await wholeSourceFor(sourceId);
+  const grounding = groundingFor(sessionKeyForNote(noteId), "note", question, results);
+  const wholeHistory = whole ? cappedHistory(recentTurns) : [];
+  if (whole && grounding && wholeHistory.length > 0)
+    grounding.history = wholeHistory.map((t) => ({ role: t.role, text: t.content }));
   const result = await runGroundedChat(
     client,
     sessionKeyForNote(noteId),
-    r1GroundedQuestion(sourceId, question, results),
-    recentTurns,
+    whole
+      ? r1WholeSourceQuestion(sourceId, whole.body, formatRecentHistory(wholeHistory), question)
+      : r1GroundedQuestion(sourceId, question, results),
+    whole ? [] : recentTurns,
     onToken,
-    results.length > 0,
+    whole !== null || results.length > 0,
+    grounding,
   );
   // F-1: a capability-request turn is a meta-response, not a grounded answer
   // -- there is nothing to verify, and claim_verify would flag the honest
@@ -532,9 +808,25 @@ export async function askAboutSource(
       // troubleshooting/how-to question also blend in gemma's knowledge
       // (synthesize_with_knowledge). A plain factual lookup gets neither
       // extra -- just the grounded answer + claim_verify, as before.
-      result.claimVerification = await maybeVerifyClaims(result.text, results);
-      if (wantsTroubleshooting(question))
+      if (!decidedChitChat(result.decisions))
+        result.claimVerification = await maybeVerifyClaims(
+          result.text,
+          verificationPassages(
+            question,
+            whole ? [...results, ...citedChunks(result.text, sourceId, whole.chunks)] : results,
+            result.decisions,
+          ),
+        );
+      // No parametric box when it could only contradict the answer: a verified
+      // computed fix already answers the turn, and a whole-source answer saw
+      // more than the top-8 the box would be judged from (Q-RS2).
+      if (decidedComputedFix(result.decisions) || whole) result.synthesized = undefined;
+      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
         result.synthesized = await maybeSynthesize(question, results);
+      else if (decidedInsufficient(result.decisions))
+        // DD-2-6: passages came back but the decide stage judged them
+        // insufficient -> also attach the fenced general_reference answer.
+        result.generalReference = await maybeGeneralReference(question);
     }
   }
   return result;
@@ -551,7 +843,7 @@ export async function askAboutCorpus(
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { n: 8 });
+    results = await ckoRetrieve(question, { n: 8, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
@@ -563,6 +855,7 @@ export async function askAboutCorpus(
     recentTurns,
     onToken,
     results.length > 0,
+    groundingFor(sessionKey, "corpus", question, results),
   );
   if (!result.degraded && !result.capabilityGap) {
     if (results.length === 0) {
@@ -573,9 +866,20 @@ export async function askAboutCorpus(
       // troubleshooting/how-to question also blend in gemma's knowledge
       // (synthesize_with_knowledge). A plain factual lookup gets neither
       // extra -- just the grounded answer + claim_verify, as before.
-      result.claimVerification = await maybeVerifyClaims(result.text, results);
-      if (wantsTroubleshooting(question))
+      if (!decidedChitChat(result.decisions))
+        result.claimVerification = await maybeVerifyClaims(
+          result.text,
+          verificationPassages(question, results, result.decisions),
+        );
+      // A verified computed fix already answers this turn; a parametric box
+      // could only contradict it.
+      if (decidedComputedFix(result.decisions)) result.synthesized = undefined;
+      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
         result.synthesized = await maybeSynthesize(question, results);
+      else if (decidedInsufficient(result.decisions))
+        // DD-2-6: passages came back but the decide stage judged them
+        // insufficient -> also attach the fenced general_reference answer.
+        result.generalReference = await maybeGeneralReference(question);
       // #1 capture loop: the dominant (most-cited) source is this answer's
       // topical home for captured cards (the caller resolves it to a note).
       result.groundingSourceId = dominantSourceId(results);
@@ -627,7 +931,7 @@ export async function askAboutScope(
 
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceIds, n: 8 });
+    results = await ckoRetrieve(question, { sourceIds, n: 8, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
@@ -639,6 +943,7 @@ export async function askAboutScope(
     recentTurns,
     onToken,
     results.length > 0,
+    groundingFor(sessionKey, "scope", question, results),
   );
   if (!result.degraded && !result.capabilityGap) {
     if (results.length === 0) {
@@ -649,9 +954,20 @@ export async function askAboutScope(
       // troubleshooting/how-to question also blend in gemma's knowledge
       // (synthesize_with_knowledge). A plain factual lookup gets neither
       // extra -- just the grounded answer + claim_verify, as before.
-      result.claimVerification = await maybeVerifyClaims(result.text, results);
-      if (wantsTroubleshooting(question))
+      if (!decidedChitChat(result.decisions))
+        result.claimVerification = await maybeVerifyClaims(
+          result.text,
+          verificationPassages(question, results, result.decisions),
+        );
+      // A verified computed fix already answers this turn; a parametric box
+      // could only contradict it.
+      if (decidedComputedFix(result.decisions)) result.synthesized = undefined;
+      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
         result.synthesized = await maybeSynthesize(question, results);
+      else if (decidedInsufficient(result.decisions))
+        // DD-2-6: passages came back but the decide stage judged them
+        // insufficient -> also attach the fenced general_reference answer.
+        result.generalReference = await maybeGeneralReference(question);
       // #1 capture loop: same dominant-source topical home as the corpus path.
       result.groundingSourceId = dominantSourceId(results);
     }

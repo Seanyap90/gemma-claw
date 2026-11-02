@@ -1,0 +1,6 @@
+{
+  "_comment": "Optional Kubernetes pack (data only, DD-6-2 shape): status words kubectl prints that are not generic status words. Delete this file and the core still works.",
+  "healthy_status_words": ["bound"],
+  "complete_status_words": [],
+  "unhealthy_status_words": ["crashloopbackoff", "imagepullbackoff", "errimagepull", "createcontainerconfigerror", "evicted", "oomkilled", "lost", "released"]
+}

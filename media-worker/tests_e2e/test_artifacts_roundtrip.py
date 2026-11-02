@@ -35,6 +35,40 @@ def test_import_replaces_not_accumulates(client, reset_artifacts):
     assert r1["imported"] == r2["imported"]
 
 
+def test_clear_note_chat_is_scoped_to_one_note(client, reset_artifacts):
+    """DELETE /artifacts/notes/<id>/chat removes one note's turns (and its
+    diagnosis episode, proven through the same /diagnosis/interpret the chat
+    path uses) and nothing else in the store."""
+    def turn(tid, note):
+        return {"id": tid, "noteId": note, "role": "user", "content": "x", "at": 1}
+
+    def attempt(note, question):
+        grounding = {"conversationKey": f"note-{note}", "scope": "note",
+                     "question": question, "passages": []}
+        r = client.post("/diagnosis/interpret", json={"grounding": grounding, "user_text": ""})
+        r.raise_for_status()
+        return r.json()
+
+    pasted = "my service won't start\n$ systemctl status x\n   Active: failed (Result: exit-code)\n"
+    for tid, note in (("clear-a", "clear-note-a"), ("clear-b", "clear-note-b")):
+        client.put(f"/artifacts/chat/{tid}", json=turn(tid, note)).raise_for_status()
+        attempt(note, pasted)
+    before = client.get("/artifacts/stats").json()
+    assert attempt("clear-note-a", "what next?")["has_state"], "the episode must carry the earlier output"
+
+    r = client.delete("/artifacts/notes/clear-note-a/chat")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok", "turns_deleted": 1}
+
+    assert client.get("/artifacts/notes/clear-note-a/chat").json() == {"chat": []}
+    assert [t["id"] for t in client.get("/artifacts/notes/clear-note-b/chat").json()["chat"]] == ["clear-b"]
+    assert not attempt("clear-note-a", "what next?")["has_state"], "a cleared chat must not keep its episode"
+    assert attempt("clear-note-b", "what next?")["has_state"], "the other note keeps its episode"
+
+    after = client.get("/artifacts/stats").json()
+    assert after == {**before, "chat_turns": before["chat_turns"] - 1}
+
+
 def test_capability_gaps_survive_an_artifacts_import(client, reset_artifacts):
     """The row-17 asymmetry, proven rather than asserted from documentation:
     record a capability gap, import an artifacts snapshot (which DELETEs

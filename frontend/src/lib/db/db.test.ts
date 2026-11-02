@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Repo, COLLECTIONS } from "./index";
 import { memoryStore } from "./memory";
 import type { ChatTurn, Flashcard, Folder, Note } from "../types";
@@ -155,6 +155,44 @@ describe("Repo over memoryStore", () => {
 
     expect(await repo.chatFor(targetId)).toEqual([]);
     expect((await repo.chatFor(otherId)).map((t) => t.id)).toEqual(["chat-other"]);
+  });
+
+  it("clearChat removes one note's turns and leaves every other record alone", async () => {
+    const repo = new Repo(memoryStore());
+    await repo.putNote(makeNote({ id: "n1" }));
+    await repo.putCards([makeCard({ id: "captured", noteId: "n1", origin: "chat" })]);
+    await repo.putChat(makeChatTurn({ id: "t1", noteId: "n1" }));
+    await repo.putChat(makeChatTurn({ id: "t2", noteId: "n1" }));
+    await repo.putChat(makeChatTurn({ id: "t3", noteId: "n2" }));
+
+    await repo.clearChat("n1");
+
+    expect(await repo.chatFor("n1")).toEqual([]);
+    expect((await repo.chatFor("n2")).map((t) => t.id)).toEqual(["t3"]);
+    expect(await repo.getNote("n1")).toBeDefined();
+    expect((await repo.cardsFor("n1")).map((c) => c.id)).toEqual(["captured"]);
+  });
+
+  it("clearChat moves that note's chat epoch, and only that note's", async () => {
+    const repo = new Repo(memoryStore());
+    expect(repo.chatEpoch("n1")).toBe(0);
+
+    await repo.clearChat("n1");
+
+    expect(repo.chatEpoch("n1")).toBe(1);
+    expect(repo.chatEpoch("n2")).toBe(0);
+  });
+
+  it("clearChat prefers a backend's single operation over per-row deletes", async () => {
+    const store = memoryStore();
+    const clearChatForNote = vi.fn().mockResolvedValue(undefined);
+    const del = vi.spyOn(store, "delete");
+    await store.put(COLLECTIONS.chat, makeChatTurn({ id: "t1", noteId: "n1" }));
+
+    await new Repo({ ...store, clearChatForNote }).clearChat("n1");
+
+    expect(clearChatForNote).toHaveBeenCalledExactlyOnceWith("n1");
+    expect(del).not.toHaveBeenCalled();
   });
 
   it("where() performs a shallow equality match", async () => {

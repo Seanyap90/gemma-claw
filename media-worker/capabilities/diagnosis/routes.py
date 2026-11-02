@@ -1,0 +1,50 @@
+"""DD-3-5 (DD-BACKLOG.md): POST /diagnosis/interpret -- goclaw's H1 context
+provider for the learner agent (decide.context_providers in goclaw.json5).
+
+Body: {grounding: {conversationKey, scope, question, passages}, user_text}
+Returns: {evidence_block, findings, parsed, has_state, latency_ms}
+
+Never fails a chat turn: malformed input -> 400 (goclaw drops it), any
+internal error -> an empty evidence block with 200. The episode store is used
+when its table exists (DD-3-3); otherwise interpretation runs from the
+recent-turns window alone.
+"""
+import logging
+
+from flask import Blueprint, jsonify, request
+
+import artifacts
+
+from .episodes import EpisodeStore, delete_note_episode
+from .interpret import interpret
+
+bp = Blueprint("diagnosis", __name__)
+log = logging.getLogger(__name__)
+_store = EpisodeStore(artifacts.connect)
+artifacts.register_chat_clear_hook(delete_note_episode)
+
+
+def _store_if_ready():
+    try:
+        conn = artifacts.connect()
+        try:
+            ok = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='diagnosis_episodes'"
+                              ).fetchone() is not None
+        finally:
+            conn.close()
+        return _store if ok else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@bp.post("/diagnosis/interpret")
+def diagnosis_interpret():
+    body = request.get_json(force=True, silent=True) or {}
+    grounding = body.get("grounding")
+    if not isinstance(grounding, dict) or not isinstance(grounding.get("question", ""), str):
+        return jsonify(error="grounding object with a question is required"), 400
+    try:
+        return jsonify(interpret(grounding, str(body.get("user_text") or ""), store=_store_if_ready()))
+    except Exception:  # noqa: BLE001 - a provider must never break a chat turn
+        log.exception("diagnosis/interpret failed; returning no evidence")
+        return jsonify(evidence_block="", findings=[], parsed=None, has_state=False, latency_ms=0)

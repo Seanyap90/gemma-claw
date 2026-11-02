@@ -152,4 +152,41 @@ def render_collapsed: (group_visual(0.55)[] | render_group);
       ""
   )
 '
+# T-2 (RETRIEVAL-SPEC ADR-RS7 / I-RS6, RBC-3): TOOL_STATUS_LINES (default 0 =
+# off, byte-identical to before T-2) -- the one flag shared with retrieve.sh
+# and reinspect.sh. On (=1) the script never prints empty or misleading
+# output: an unexpected/empty response gets an explicit line, and a response
+# with no chunks (what /digest returns today for an unknown or mistyped id --
+# it cannot yet tell that apart from a source with no indexed chunks) gets the
+# unknown-id line instead of an all-empty window skeleton. `scope_resolved` /
+# `unknown_source_ids`, if /digest ever returns them (same shape as /retrieve),
+# are reported too.
+if [ "${TOOL_STATUS_LINES:-0}" = "1" ]; then
+  NOTE='this does NOT mean the source lacks the answer'
+  if ! echo "$RESP" | jq -e 'type == "object" and (.chunks | type) == "array"' >/dev/null 2>&1; then
+    echo "(digest unavailable: unexpected response from the media service — nothing retrieved; $NOTE)"
+    exit 0
+  fi
+  echo "$RESP" | jq -r --arg s "$VID" --arg note "$NOTE" '
+    def aslist: if . == null then [] elif type == "array" then . else [.] end;
+    (.scope_resolved | aslist)[] | "(source_id \(.from) resolved to \(.to))"'
+  if echo "$RESP" | jq -e '(.chunks // []) | length == 0' >/dev/null 2>&1; then
+    if [ -z "$VID" ]; then
+      echo "(no source_id given — nothing retrieved; pass the source's id)"
+    else
+      echo "$RESP" | jq -r --arg s "$VID" --arg note "$NOTE" '
+        def aslist: if . == null then [] elif type == "array" then . else [.] end;
+        (.unknown_source_ids | aslist) as $unk
+        | (.scope_resolved | aslist) as $res
+        | if ($unk | length) > 0 then
+            $unk[] | "(unknown source_id \(.) — nothing retrieved; \($note))"
+          elif ($res | length) > 0 then
+            $res[] | "(no indexed content found in source \(.to) — nothing retrieved; \($note))"
+          else
+            "(unknown source_id \($s) — nothing retrieved; \($note))"
+          end'
+    fi
+    exit 0
+  fi
+fi
 echo "$RESP" | jq -r --argjson wsec "$WSEC" --argjson collapse "$COLLAPSE_ARG" "$JQ"

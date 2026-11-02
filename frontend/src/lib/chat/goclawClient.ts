@@ -21,6 +21,36 @@ export interface ChatSendParams {
   text: string;
   agentId?: string;
   sessionKey?: string;
+  /** DD-2-4 (ADR-DD9): structured grounding for goclaw's decide stage.
+   *  Optional and additive -- an older goclaw ignores the unknown field. */
+  grounding?: ChatGrounding;
+}
+
+/** DD-2-4: what the turn was grounded on. `conversationKey` is the stable,
+ *  un-suffixed session key (goclaw's own session keys are per turn). */
+export interface ChatGrounding {
+  conversationKey: string;
+  scope: "note" | "corpus" | "scope";
+  question: string;
+  passages: { source_id: string; chunk_index: number; text: string }[];
+  /** Earlier turns, when they aren't a prefix of the message text (whole-source turns). */
+  history?: { role: "user" | "assistant"; text: string }[];
+}
+
+/** DD-2-5: one decide-stage answer (media-worker decide.Decision). Ids and
+ *  option keys are opaque here; the consumer decides what they mean. */
+export interface Decision {
+  id: string;
+  kind: "choice" | "noul" | "score";
+  answer: string | boolean | number | null;
+  probabilities: Record<string, number> | null;
+  confidence: number | null;
+  calibrated: boolean;
+  abstained: boolean;
+  reason: string | null;
+  backend: string;
+  model_id: string;
+  latency_ms: number;
 }
 
 export interface ToolImage {
@@ -48,6 +78,9 @@ export type ChatEvent =
   // F-1 (CR-SPEC §11, ADR-CR8): a structured request for a capability that
   // does not exist yet. Nothing executes; the frontend renders a marker.
   | { type: "capability_gap"; gapId: string; description: string }
+  // DD-2-5: decide-stage results. Not terminal: one may arrive before the
+  // first token (sync questions) and one just before `done` (async).
+  | { type: "decision"; decisions: Decision[] }
   | { type: "done" }
   | { type: "error"; message: string }
   | { type: "aborted" };

@@ -43,6 +43,8 @@ COPY capabilities/ /app/capabilities/
 # IV2-0-1/IV2-0-3/IV2-2-1/IV2-2-2 (INGESTION-V2-BACKLOG.md): the locator
 # ladder module and the fetcher/extractor packages server.py imports.
 COPY locator.py /app/locator.py
+# DD-1 (DD-BACKLOG.md): the `decide` core server.py imports for /v1/systemone.
+COPY decide.py /app/decide.py
 COPY fetchers/ /app/fetchers/
 COPY extractors/ /app/extractors/
 # IV2-3-2: pdf_born's fetcher (fetchers/) and extractor dispatch
@@ -57,7 +59,8 @@ COPY test_retrieval_units.py test_locator_units.py test_registry_units.py \
      test_fetchers_article_units.py test_extractors_article_units.py \
      test_extractors_pdf_born_units.py test_extractors_docx_units.py \
      test_extractors_ppt_units.py test_fetchers_pdf_born_units.py \
-     test_manifest_validation_units.py test_capability_promotion_stale_units.py /app/
+     test_manifest_validation_units.py test_capability_promotion_stale_units.py \
+     test_decide_units.py test_diagnosis_units.py /app/
 RUN python -c "import sqlite3, sqlite_vec; c=sqlite3.connect(':memory:'); \
     c.enable_load_extension(True); sqlite_vec.load(c); \
     c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')"     # FTS5 + vec both present

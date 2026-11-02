@@ -1,0 +1,1087 @@
+{
+ "ci_healthy": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `lint > STATUS: passed`; `unit > STATUS: passed`; `build > STATUS: passed`.",
+  "findings": [
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `lint > STATUS: passed`; `unit > STATUS: passed`; `build > STATUS: passed`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "ci jobs --pipeline 812",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "cm_t1": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner has not shown any output from their own environment yet. If they say something did not work, ask them to paste the output of the commands that show the current configuration and status of the things involved, rather than guessing a cause.",
+  "findings": [],
+  "has_state": false,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "yaml",
+     "kv": 13,
+     "lang": "yaml"
+    }
+   ],
+   "commands": [],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": false,
+   "tracebacks": 0
+  }
+ },
+ "cm_t2": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `web > READY: 0/1`; `web > STATUS: CreateContainerConfigError`; `web > RESTARTS: 0`.\n- The learner's output contains: `Warning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config`.",
+  "findings": [
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `web > READY: 0/1`; `web > STATUS: CreateContainerConfigError`; `web > RESTARTS: 0`."
+   },
+   {
+    "kind": "error_line",
+    "refs": {},
+    "text": "The learner's output contains: `Warning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "kubectl get pods",
+     "has_output": true
+    },
+    {
+     "cmd": "kubectl describe pod web",
+     "has_output": true
+    }
+   ],
+   "errors": [
+    "Warning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config"
+   ],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "compose_django": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's file has `services.web.environment.DJANGO_SETTINGS: mysite.settings`, but in the output they showed, `mysite.settings` appears with the key `DJANGO_SETTINGS_MODULE` (`DJANGO_SETTINGS_MODULE=mysite.settings`), not `DJANGO_SETTINGS`. A key/value match needs both to be identical.",
+  "findings": [
+   {
+    "kind": "same_value_other_key",
+    "refs": {
+     "artifact_line": "DJANGO_SETTINGS: mysite.settings",
+     "observed_line": "DJANGO_SETTINGS_MODULE=mysite.settings"
+    },
+    "text": "The learner's file has `services.web.environment.DJANGO_SETTINGS: mysite.settings`, but in the output they showed, `mysite.settings` appears with the key `DJANGO_SETTINGS_MODULE` (`DJANGO_SETTINGS_MODULE=mysite.settings`), not `DJANGO_SETTINGS`. A key/value match needs both to be identical."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "yaml",
+     "kv": 2,
+     "lang": "yaml"
+    }
+   ],
+   "commands": [
+    {
+     "cmd": "docker compose exec web env",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "compose_healthy": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `shop-web-1 > STATUS: Up 2 minutes`; `shop-db-1 > STATUS: Up 2 minutes (healthy)`.",
+  "findings": [
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `shop-web-1 > STATUS: Up 2 minutes`; `shop-db-1 > STATUS: Up 2 minutes (healthy)`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "docker compose ps",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "compose_svc": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's output contains: `service \"web\" depends on undefined service \"redis\": invalid compose project`.",
+  "findings": [
+   {
+    "kind": "error_line",
+    "refs": {},
+    "text": "The learner's output contains: `service \"web\" depends on undefined service \"redis\": invalid compose project`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "yaml",
+     "kv": 3,
+     "lang": "yaml"
+    }
+   ],
+   "commands": [
+    {
+     "cmd": "docker compose up -d",
+     "has_output": true
+    }
+   ],
+   "errors": [
+    "service \"web\" depends on undefined service \"redis\": invalid compose project"
+   ],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "compose_svc_no_output": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner has not shown any output from their own environment yet. If they say something did not work, ask them to paste the output of the commands that show the current configuration and status of the things involved, rather than guessing a cause.",
+  "findings": [],
+  "has_state": false,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "yaml",
+     "kv": 3,
+     "lang": "yaml"
+    }
+   ],
+   "commands": [],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": false,
+   "tracebacks": 0
+  }
+ },
+ "describe": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `Status: Pending`; `init-myservice > State: Running`; `init-myservice > Ready: False`; `init-mydb > State: Waiting`; `init-mydb > Reason: PodInitializing`; `init-mydb > Ready: False`.",
+  "findings": [
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `Status: Pending`; `init-myservice > State: Running`; `init-myservice > Ready: False`; `init-mydb > State: Waiting`; `init-mydb > Reason: PodInitializing`; `init-mydb > Ready: False`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "kubectl describe pod/myapp-pod -n default",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "ep_cm": [
+  {
+   "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner has not shown any output from their own environment yet. If they say something did not work, ask them to paste the output of the commands that show the current configuration and status of the things involved, rather than guessing a cause.",
+   "findings": [],
+   "has_state": false,
+   "parsed": {
+    "artifacts": [
+     {
+      "kind": "yaml",
+      "kv": 13,
+      "lang": "yaml"
+     }
+    ],
+    "commands": [],
+    "errors": [],
+    "has_artifact": true,
+    "has_state": false,
+    "tracebacks": 0
+   }
+  },
+  {
+   "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `web > READY: 0/1`; `web > STATUS: CreateContainerConfigError`; `web > RESTARTS: 0`.\n- The learner's output contains: `Warning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config`.",
+   "findings": [
+    {
+     "kind": "status_lines",
+     "refs": {},
+     "text": "Status reported in the learner's output: `web > READY: 0/1`; `web > STATUS: CreateContainerConfigError`; `web > RESTARTS: 0`."
+    },
+    {
+     "kind": "error_line",
+     "refs": {},
+     "text": "The learner's output contains: `Warning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config`."
+    }
+   ],
+   "has_state": true,
+   "parsed": {
+    "artifacts": [],
+    "commands": [
+     {
+      "cmd": "kubectl get pods",
+      "has_output": true
+     },
+     {
+      "cmd": "kubectl describe pod web",
+      "has_output": true
+     }
+    ],
+    "errors": [
+     "Warning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config"
+    ],
+    "has_artifact": true,
+    "has_state": true,
+    "tracebacks": 0
+   }
+  }
+ ],
+ "ep_cm_db": [
+  {
+   "turns": [
+    {
+     "artifact_kv": [
+      {
+       "key": "apiVersion",
+       "line": "apiVersion: v1",
+       "path": "",
+       "source": "artifact",
+       "value": "v1"
+      },
+      {
+       "key": "kind",
+       "line": "kind: ConfigMap",
+       "path": "",
+       "source": "artifact",
+       "value": "ConfigMap"
+      },
+      {
+       "key": "name",
+       "line": "name: app-config",
+       "path": "metadata",
+       "source": "artifact",
+       "value": "app-config"
+      },
+      {
+       "key": "DB_HOST",
+       "line": "DB_HOST: postgres.default.svc",
+       "path": "data",
+       "source": "artifact",
+       "value": "postgres.default.svc"
+      },
+      {
+       "key": "DB_PORT",
+       "line": "DB_PORT: \"5432\"",
+       "path": "data",
+       "source": "artifact",
+       "value": "5432"
+      },
+      {
+       "key": "apiVersion",
+       "line": "apiVersion: v1",
+       "path": "",
+       "source": "artifact",
+       "value": "v1"
+      },
+      {
+       "key": "kind",
+       "line": "kind: Pod",
+       "path": "",
+       "source": "artifact",
+       "value": "Pod"
+      },
+      {
+       "key": "name",
+       "line": "name: web",
+       "path": "metadata",
+       "source": "artifact",
+       "value": "web"
+      },
+      {
+       "key": "name",
+       "line": "- name: web",
+       "path": "spec",
+       "source": "artifact",
+       "value": "web"
+      },
+      {
+       "key": "image",
+       "line": "image: nginx:1.27",
+       "path": "spec",
+       "source": "artifact",
+       "value": "nginx:1.27"
+      },
+      {
+       "key": "name",
+       "line": "- name: DATABASE_HOST",
+       "path": "spec",
+       "source": "artifact",
+       "value": "DATABASE_HOST"
+      },
+      {
+       "key": "name",
+       "line": "name: app-config",
+       "path": "spec.valueFrom.configMapKeyRef",
+       "source": "artifact",
+       "value": "app-config"
+      },
+      {
+       "key": "key",
+       "line": "key: DATABASE_HOST",
+       "path": "spec.valueFrom.configMapKeyRef",
+       "source": "artifact",
+       "value": "DATABASE_HOST"
+      }
+     ],
+     "at": 1000,
+     "findings": [],
+     "observed_kv": [],
+     "observed_text": ""
+    },
+    {
+     "artifact_kv": [],
+     "at": 2000,
+     "findings": [
+      "Status reported in the learner's output: `web > READY: 0/1`; `web > STATUS: CreateContainerConfigError`; `web > RESTARTS: 0`.",
+      "The learner's output contains: `Warning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config`."
+     ],
+     "observed_kv": [
+      {
+       "key": "READY",
+       "line": "web    0/1     CreateContainerConfigError   0          41s",
+       "path": "web",
+       "source": "output",
+       "value": "0/1"
+      },
+      {
+       "key": "STATUS",
+       "line": "web    0/1     CreateContainerConfigError   0          41s",
+       "path": "web",
+       "source": "output",
+       "value": "CreateContainerConfigError"
+      },
+      {
+       "key": "RESTARTS",
+       "line": "web    0/1     CreateContainerConfigError   0          41s",
+       "path": "web",
+       "source": "output",
+       "value": "0"
+      },
+      {
+       "key": "AGE",
+       "line": "web    0/1     CreateContainerConfigError   0          41s",
+       "path": "web",
+       "source": "output",
+       "value": "41s"
+      }
+     ],
+     "observed_text": "NAME   READY   STATUS                       RESTARTS   AGE\nweb    0/1     CreateContainerConfigError   0          41s\nEvents:\n  Type     Reason     Age               From               Message\n  ----     ------     ----              ----               -------\n  Normal   Scheduled  45s               default-scheduler  Successfully assigned default/web to kind-worker\n  Warning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config\nWarning  Failed     5s (x4 over 41s)  kubelet            Error: couldn't find key DATABASE_HOST in ConfigMap default/app-config"
+    }
+   ]
+  }
+ ],
+ "ep_lab": [
+  {
+   "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- `ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12). Example values are specific to the instructor's environment; the learner should check their own environment actually has `ENV: demo`.\n- The learner has not shown any output from their own environment yet. If they say something did not work, ask them to paste the output of the commands that show the current configuration and status of the things involved, rather than guessing a cause.",
+   "findings": [
+    {
+     "kind": "copied_from_example",
+     "refs": {
+      "passage": "source_id tHAQWLKMTB0 chunk 12"
+     },
+     "text": "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12). Example values are specific to the instructor's environment; the learner should check their own environment actually has `ENV: demo`."
+    }
+   ],
+   "has_state": false,
+   "parsed": {
+    "artifacts": [
+     {
+      "kind": "yaml",
+      "kv": 9,
+      "lang": "yaml"
+     }
+    ],
+    "commands": [
+     {
+      "cmd": "kubectl apply -f clusterIP.yaml",
+      "has_output": false
+     },
+     {
+      "cmd": "wget -qO- http://$NODE_IP:$NODE_PORT",
+      "has_output": false
+     }
+    ],
+    "errors": [],
+    "has_artifact": true,
+    "has_state": false,
+    "tracebacks": 0
+   }
+  },
+  {
+   "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical.\n- `ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment.\n- Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`.\n- Earlier in this conversation: `ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12). Example values are specific to the instructor's environment; the learner should check their own environment actually has `ENV: demo`.",
+   "findings": [
+    {
+     "kind": "same_value_other_key",
+     "refs": {
+      "artifact_line": "ENV: myapp",
+      "observed_line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5"
+     },
+     "text": "The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical."
+    },
+    {
+     "kind": "copied_from_example",
+     "refs": {
+      "passage": "source_id tHAQWLKMTB0 chunk 12"
+     },
+     "text": "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment."
+    },
+    {
+     "kind": "status_lines",
+     "refs": {},
+     "text": "Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`."
+    }
+   ],
+   "has_state": true,
+   "parsed": {
+    "artifacts": [],
+    "commands": [
+     {
+      "cmd": "kubectl get svc myapp -o jsonpath='{.spec.selector}'",
+      "has_output": true
+     },
+     {
+      "cmd": "kubectl get pods --show-labels",
+      "has_output": true
+     },
+     {
+      "cmd": "kubectl get endpoints myapp",
+      "has_output": true
+     }
+    ],
+    "errors": [],
+    "has_artifact": true,
+    "has_state": true,
+    "tracebacks": 0
+   }
+  },
+  {
+   "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical.\n- `ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment.\n- Earlier in this conversation: Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`.",
+   "findings": [
+    {
+     "kind": "same_value_other_key",
+     "refs": {
+      "artifact_line": "ENV: myapp",
+      "observed_line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5"
+     },
+     "text": "The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical."
+    },
+    {
+     "kind": "copied_from_example",
+     "refs": {
+      "passage": "source_id tHAQWLKMTB0 chunk 12"
+     },
+     "text": "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment."
+    }
+   ],
+   "has_state": true,
+   "parsed": {
+    "artifacts": [],
+    "commands": [],
+    "errors": [],
+    "has_artifact": false,
+    "has_state": false,
+    "tracebacks": 0
+   }
+  }
+ ],
+ "ep_lab_db": [
+  {
+   "turns": [
+    {
+     "artifact_kv": [
+      {
+       "key": "apiVersion",
+       "line": "apiVersion: v1",
+       "path": "",
+       "source": "artifact",
+       "value": "v1"
+      },
+      {
+       "key": "kind",
+       "line": "kind: Service",
+       "path": "",
+       "source": "artifact",
+       "value": "Service"
+      },
+      {
+       "key": "name",
+       "line": "name: myapp",
+       "path": "metadata",
+       "source": "artifact",
+       "value": "myapp"
+      },
+      {
+       "key": "ENV",
+       "line": "ENV: demo",
+       "path": "metadata.labels",
+       "source": "artifact",
+       "value": "demo"
+      },
+      {
+       "key": "type",
+       "line": "type: NodePort",
+       "path": "spec",
+       "source": "artifact",
+       "value": "NodePort"
+      },
+      {
+       "key": "ENV",
+       "line": "ENV: myapp",
+       "path": "spec.selector",
+       "source": "artifact",
+       "value": "myapp"
+      },
+      {
+       "key": "nodePort",
+       "line": "- nodePort: 30000",
+       "path": "spec",
+       "source": "artifact",
+       "value": "30000"
+      },
+      {
+       "key": "port",
+       "line": "port: 80",
+       "path": "spec",
+       "source": "artifact",
+       "value": "80"
+      },
+      {
+       "key": "targetPort",
+       "line": "targetPort: 80",
+       "path": "spec",
+       "source": "artifact",
+       "value": "80"
+      }
+     ],
+     "at": 1000,
+     "findings": [
+      "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12). Example values are specific to the instructor's environment; the learner should check their own environment actually has `ENV: demo`."
+     ],
+     "observed_kv": [],
+     "observed_text": ""
+    },
+    {
+     "artifact_kv": [],
+     "at": 2000,
+     "findings": [
+      "The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical.",
+      "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment.",
+      "Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`."
+     ],
+     "observed_kv": [
+      {
+       "key": "ENV",
+       "line": "{\"ENV\":\"myapp\"}",
+       "path": "",
+       "source": "output",
+       "value": "myapp"
+      },
+      {
+       "key": "READY",
+       "line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5",
+       "path": "myapp-6d8f7c9b5-x2k4p",
+       "source": "output",
+       "value": "1/1"
+      },
+      {
+       "key": "STATUS",
+       "line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5",
+       "path": "myapp-6d8f7c9b5-x2k4p",
+       "source": "output",
+       "value": "Running"
+      },
+      {
+       "key": "LABELS",
+       "line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5",
+       "path": "myapp-6d8f7c9b5-x2k4p",
+       "source": "output",
+       "value": "app=myapp,pod-template-hash=6d8f7c9b5"
+      },
+      {
+       "key": "app",
+       "line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5",
+       "path": "",
+       "source": "output",
+       "value": "myapp"
+      },
+      {
+       "key": "pod-template-hash",
+       "line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5",
+       "path": "",
+       "source": "output",
+       "value": "6d8f7c9b5"
+      },
+      {
+       "key": "ENDPOINTS",
+       "line": "myapp   <none>      3m",
+       "path": "myapp",
+       "source": "output",
+       "value": "<none>"
+      },
+      {
+       "key": "AGE",
+       "line": "myapp   <none>      3m",
+       "path": "myapp",
+       "source": "output",
+       "value": "3m"
+      }
+     ],
+     "observed_text": "{\"ENV\":\"myapp\"}\nNAME                     READY   STATUS    LABELS\nmyapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5\nNAME    ENDPOINTS   AGE\nmyapp   <none>      3m"
+    }
+   ]
+  }
+ ],
+ "json_error": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's output contains: `error: no matching pods`.",
+  "findings": [
+   {
+    "kind": "error_line",
+    "refs": {},
+    "text": "The learner's output contains: `error: no matching pods`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "json",
+     "kv": 1,
+     "lang": "json"
+    }
+   ],
+   "commands": [],
+   "errors": [
+    "error: no matching pods"
+   ],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "k8s_healthy": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `web-7c9d-abcde > READY: 1/1`; `web-7c9d-abcde > STATUS: Running`; `web-7c9d-abcde > RESTARTS: 0`; `web-7c9d-fghij > READY: 1/1`; `web-7c9d-fghij > STATUS: Running`; `web-7c9d-fghij > RESTARTS: 0`; `migrate-x2k4p > READY: 0/1`; `migrate-x2k4p > STATUS: Completed`; `migrate-x2k4p > RESTARTS: 0`.",
+  "findings": [
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `web-7c9d-abcde > READY: 1/1`; `web-7c9d-abcde > STATUS: Running`; `web-7c9d-abcde > RESTARTS: 0`; `web-7c9d-fghij > READY: 1/1`; `web-7c9d-fghij > STATUS: Running`; `web-7c9d-fghij > RESTARTS: 0`; `migrate-x2k4p > READY: 0/1`; `migrate-x2k4p > STATUS: Completed`; `migrate-x2k4p > RESTARTS: 0`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "kubectl get pods",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "k8s_unhealthy_mix": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `web-7c9d-abcde > READY: 1/1`; `web-7c9d-abcde > STATUS: Running`; `web-7c9d-abcde > RESTARTS: 0`; `web-7c9d-fghij > READY: 0/1`; `web-7c9d-fghij > STATUS: CrashLoopBackOff`; `web-7c9d-fghij > RESTARTS: 6`.",
+  "findings": [
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `web-7c9d-abcde > READY: 1/1`; `web-7c9d-abcde > STATUS: Running`; `web-7c9d-abcde > RESTARTS: 0`; `web-7c9d-fghij > READY: 0/1`; `web-7c9d-fghij > STATUS: CrashLoopBackOff`; `web-7c9d-fghij > RESTARTS: 6`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "kubectl get pods",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "lab_cross_turn": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical.\n- `ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment.\n- Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`.",
+  "findings": [
+   {
+    "kind": "same_value_other_key",
+    "refs": {
+     "artifact_line": "ENV: myapp",
+     "observed_line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5"
+    },
+    "text": "The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical."
+   },
+   {
+    "kind": "copied_from_example",
+    "refs": {
+     "passage": "source_id tHAQWLKMTB0 chunk 12"
+    },
+    "text": "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment."
+   },
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "kubectl get svc myapp -o jsonpath='{.spec.selector}'",
+     "has_output": true
+    },
+    {
+     "cmd": "kubectl get pods --show-labels",
+     "has_output": true
+    },
+    {
+     "cmd": "kubectl get endpoints myapp",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "lab_state": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`.",
+  "findings": [
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "kubectl get svc myapp -o jsonpath='{.spec.selector}'",
+     "has_output": true
+    },
+    {
+     "cmd": "kubectl get pods --show-labels",
+     "has_output": true
+    },
+    {
+     "cmd": "kubectl get endpoints myapp",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "lab_t1": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- `ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12). Example values are specific to the instructor's environment; the learner should check their own environment actually has `ENV: demo`.\n- The learner has not shown any output from their own environment yet. If they say something did not work, ask them to paste the output of the commands that show the current configuration and status of the things involved, rather than guessing a cause.",
+  "findings": [
+   {
+    "kind": "copied_from_example",
+    "refs": {
+     "passage": "source_id tHAQWLKMTB0 chunk 12"
+    },
+    "text": "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12). Example values are specific to the instructor's environment; the learner should check their own environment actually has `ENV: demo`."
+   }
+  ],
+  "has_state": false,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "yaml",
+     "kv": 9,
+     "lang": "yaml"
+    }
+   ],
+   "commands": [],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": false,
+   "tracebacks": 0
+  }
+ },
+ "lab_t2": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner has not shown any output from their own environment yet. If they say something did not work, ask them to paste the output of the commands that show the current configuration and status of the things involved, rather than guessing a cause.",
+  "findings": [],
+  "has_state": false,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "kubectl describe service myapp",
+     "has_output": false
+    },
+    {
+     "cmd": "wget -qO- http://$NODE_IP:$NODE_PORT",
+     "has_output": false
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": false,
+   "tracebacks": 0
+  }
+ },
+ "lab_t3": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- `ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12). Example values are specific to the instructor's environment; the learner should check their own environment actually has `ENV: demo`.\n- The learner has not shown any output from their own environment yet. If they say something did not work, ask them to paste the output of the commands that show the current configuration and status of the things involved, rather than guessing a cause.",
+  "findings": [
+   {
+    "kind": "copied_from_example",
+    "refs": {
+     "passage": "source_id tHAQWLKMTB0 chunk 12"
+    },
+    "text": "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12). Example values are specific to the instructor's environment; the learner should check their own environment actually has `ENV: demo`."
+   }
+  ],
+  "has_state": false,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "yaml",
+     "kv": 9,
+     "lang": "yaml"
+    }
+   ],
+   "commands": [
+    {
+     "cmd": "kubectl apply -f clusterIP.yaml",
+     "has_output": false
+    },
+    {
+     "cmd": "wget -qO- http://$NODE_IP:$NODE_PORT",
+     "has_output": false
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": false,
+   "tracebacks": 0
+  }
+ },
+ "lab_t3_state": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical.\n- `ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment.\n- Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`.",
+  "findings": [
+   {
+    "kind": "same_value_other_key",
+    "refs": {
+     "artifact_line": "ENV: myapp",
+     "observed_line": "myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5"
+    },
+    "text": "The learner's file has `spec.selector.ENV: myapp`, but in the output they showed, `myapp` appears with the key `app` (`myapp-6d8f7c9b5-x2k4p    1/1     Running   app=myapp,pod-template-hash=6d8f7c9b5`), not `ENV`. A key/value match needs both to be identical."
+   },
+   {
+    "kind": "copied_from_example",
+    "refs": {
+     "passage": "source_id tHAQWLKMTB0 chunk 12"
+    },
+    "text": "`ENV: demo` in the learner's file also appears in a course example (source_id tHAQWLKMTB0 chunk 12), but `demo` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment."
+   },
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `myapp-6d8f7c9b5-x2k4p > READY: 1/1`; `myapp-6d8f7c9b5-x2k4p > STATUS: Running`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "yaml",
+     "kv": 9,
+     "lang": "yaml"
+    }
+   ],
+   "commands": [
+    {
+     "cmd": "kubectl apply -f clusterIP.yaml",
+     "has_output": false
+    },
+    {
+     "cmd": "wget -qO- http://$NODE_IP:$NODE_PORT",
+     "has_output": false
+    },
+    {
+     "cmd": "kubectl get svc myapp -o jsonpath='{.spec.selector}'",
+     "has_output": true
+    },
+    {
+     "cmd": "kubectl get pods --show-labels",
+     "has_output": true
+    },
+    {
+     "cmd": "kubectl get endpoints myapp",
+     "has_output": true
+    }
+   ],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ },
+ "plain": {
+  "evidence_block": "",
+  "findings": [],
+  "has_state": false,
+  "parsed": {
+   "artifacts": [],
+   "commands": [],
+   "errors": [],
+   "has_artifact": false,
+   "has_state": false,
+   "tracebacks": 0
+  }
+ },
+ "py_keyerror": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's output ends in this error: `KeyError: 'db_url'`.",
+  "findings": [
+   {
+    "kind": "traceback",
+    "refs": {},
+    "text": "The learner's output ends in this error: `KeyError: 'db_url'`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "code",
+     "kv": 0,
+     "lang": "python"
+    }
+   ],
+   "commands": [],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 1
+  }
+ },
+ "py_keyerror_json": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's output ends in this error: `KeyError: 'db_url'`.",
+  "findings": [
+   {
+    "kind": "traceback",
+    "refs": {},
+    "text": "The learner's output ends in this error: `KeyError: 'db_url'`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [
+    {
+     "kind": "json",
+     "kv": 2,
+     "lang": "json"
+    }
+   ],
+   "commands": [],
+   "errors": [],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 1
+  }
+ },
+ "py_tb": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- The learner's output ends in this error: `ZeroDivisionError: division by zero`.",
+  "findings": [
+   {
+    "kind": "traceback",
+    "refs": {},
+    "text": "The learner's output ends in this error: `ZeroDivisionError: division by zero`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [],
+   "errors": [],
+   "has_artifact": false,
+   "has_state": true,
+   "tracebacks": 1
+  }
+ },
+ "systemctl": {
+  "evidence_block": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Status reported in the learner's output: `Active: failed (Result: exit-code) since Mon 2026-10-19 10:00:00 UTC; 5s ago`.\n- The learner's output contains: `Process: 1234 ExecStartPre=/usr/sbin/nginx -t (code=exited, status=1/FAILURE)`.",
+  "findings": [
+   {
+    "kind": "status_lines",
+    "refs": {},
+    "text": "Status reported in the learner's output: `Active: failed (Result: exit-code) since Mon 2026-10-19 10:00:00 UTC; 5s ago`."
+   },
+   {
+    "kind": "error_line",
+    "refs": {},
+    "text": "The learner's output contains: `Process: 1234 ExecStartPre=/usr/sbin/nginx -t (code=exited, status=1/FAILURE)`."
+   }
+  ],
+  "has_state": true,
+  "parsed": {
+   "artifacts": [],
+   "commands": [
+    {
+     "cmd": "my nginx won't start",
+     "has_output": true
+    }
+   ],
+   "errors": [
+    "Active: failed (Result: exit-code) since Mon 2026-10-19 10:00:00 UTC; 5s ago",
+    "Process: 1234 ExecStartPre=/usr/sbin/nginx -t (code=exited, status=1/FAILURE)"
+   ],
+   "has_artifact": true,
+   "has_state": true,
+   "tracebacks": 0
+  }
+ }
+}

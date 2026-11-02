@@ -118,3 +118,67 @@ func TestStripJSON5(t *testing.T) {
 		})
 	}
 }
+
+func TestDecideConfigDefaultsAndValidation(t *testing.T) {
+	d := &DecideConfig{Enabled: true, SyncQuestions: []DecideQuestion{
+		{ID: "intent", Kind: "choice", Text: "q", Options: []DecideOption{{Key: "a", Text: "a"}, {Key: "b", Text: "b"}}}},
+		AsyncQuestions: []DecideQuestion{{ID: "suff", Kind: "noul", Text: "s", State: "passages"}}}
+	if err := validateDecide(d); err != nil {
+		t.Fatal(err)
+	}
+	if d.BudgetMS != DefaultDecideBudgetMS || d.AsyncGraceMS != DefaultDecideAsyncGraceMS {
+		t.Fatalf("defaults not applied: %+v", d)
+	}
+	if d.SyncQuestions[0].State != "question" {
+		t.Fatalf("default state = %q", d.SyncQuestions[0].State)
+	}
+	bad := []DecideConfig{
+		{SyncQuestions: []DecideQuestion{{ID: "x", Kind: "choice", Text: "q"}}},
+		{SyncQuestions: []DecideQuestion{{ID: "x", Kind: "rank", Text: "q"}}},
+		{SyncQuestions: []DecideQuestion{{ID: "x", Kind: "noul", Text: "q", State: "history"}}},
+		{SyncQuestions: []DecideQuestion{{ID: "x", Kind: "noul", Text: "q"}}, AsyncQuestions: []DecideQuestion{{ID: "x", Kind: "noul", Text: "q"}}},
+		{SyncQuestions: []DecideQuestion{{Kind: "noul", Text: "q"}}},
+	}
+	for i := range bad {
+		if validateDecide(&bad[i]) == nil {
+			t.Fatalf("bad config %d accepted", i)
+		}
+	}
+}
+
+func TestInvalidDecideDisablesStageNotConfig(t *testing.T) {
+	c := DefaultConfig()
+	c.Agents.List[0].Decide = &DecideConfig{Enabled: true, SyncQuestions: []DecideQuestion{{ID: "x", Kind: "rank", Text: "q"}}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("an invalid decide block must not fail config validation: %v", err)
+	}
+	if c.Agents.List[0].Decide.Enabled {
+		t.Fatal("an invalid decide block must disable the stage")
+	}
+}
+
+func TestLoadJSON5DecideBlock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c.json5")
+	os.WriteFile(path, []byte(`{
+  "agents": {"list": [{
+    "id": "default", "model": "llama/local-model",
+    "decide": {
+      "enabled": true, // learner agent
+      "sync_questions": [{"id": "intent", "kind": "choice", "text": "q",
+        "options": [{"key": "a", "text": "a"}, {"key": "b", "text": "b"}]}],
+      "async_questions": [{"id": "sufficient", "kind": "noul", "text": "s", "state": "passages"}],
+      "budget_ms": 1200,
+    },
+  }]},
+}`), 0o644)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Agents.List[0].Decide
+	if d == nil || !d.Enabled || d.BudgetMS != 1200 || len(d.AsyncQuestions) != 1 || d.AsyncQuestions[0].State != "passages" {
+		t.Fatalf("decide block not loaded: %+v", d)
+	}
+}
+

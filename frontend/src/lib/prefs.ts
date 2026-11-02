@@ -21,6 +21,12 @@ const defaults: EnginePrefs = {
   claimVerifyEnabled: true,
   generalReferenceFallbackEnabled: true,
   chatCaptureEnabled: true,
+  decideStageDisabled: false,
+  troubleshootingDecideEnabled: true,
+  sufficiencyDecideEnabled: true,
+  chitChatSkipClaimVerifyEnabled: true,
+  verifyAgainstLearnerMessageEnabled: true,
+  wholeSourceContextEnabled: true,
 };
 
 export function getEnginePrefs(): EnginePrefs {

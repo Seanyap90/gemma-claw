@@ -66,6 +66,93 @@ type AgentConfig struct {
 	SystemPrompt string       `json:"system_prompt,omitempty"`    // inline system prompt (overrides IDENTITY.md)
 	Tools        ToolPolicy   `json:"tools"`
 	Cron         []CronConfig `json:"cron,omitempty"`
+	// Decide (DD-2-2, DD-SPEC ADR-DD8): the per-agent decide stage. Nil or
+	// Enabled=false means the stage is a no-op and the assembled prompt is
+	// byte-identical to an agent without it (I-DD5).
+	Decide *DecideConfig `json:"decide,omitempty"`
+}
+
+// DecideConfig configures the goclaw decide stage for one agent. Questions
+// are data: goclaw sends them to media-worker's /v1/systemone and only ever
+// sees question ids, probabilities, and opaque evidence blocks (I-DD6).
+type DecideConfig struct {
+	Enabled bool `json:"enabled"`
+	// SyncQuestions run before the first model call, in order, on the
+	// learner's question (a short state -- the measured cheap case).
+	SyncQuestions []DecideQuestion `json:"sync_questions,omitempty"`
+	// AsyncQuestions run alongside generation; their decision event is
+	// emitted before EventDone if ready within AsyncGraceMS, else dropped.
+	AsyncQuestions []DecideQuestion `json:"async_questions,omitempty"`
+	// ContextProviders are URLs (POST {grounding, user_text} ->
+	// {evidence_block}) called in parallel with the sync questions.
+	ContextProviders []string `json:"context_providers,omitempty"`
+	BudgetMS         int      `json:"budget_ms,omitempty"`      // sync budget; default 1500
+	AsyncGraceMS     int      `json:"async_grace_ms,omitempty"` // default 500
+}
+
+// DecideQuestion is one /v1/systemone question plus which part of the
+// grounding becomes its state.
+type DecideQuestion struct {
+	ID      string         `json:"id"`
+	Kind    string         `json:"kind"` // "choice" | "noul" | "score"
+	Text    string         `json:"text"`
+	Options []DecideOption `json:"options,omitempty"`
+	// State: "question" (the learner's message) or "passages" (retrieved
+	// passages followed by the question). Default "question".
+	State string `json:"state,omitempty"`
+}
+
+type DecideOption struct {
+	Key  string `json:"key"`
+	Text string `json:"text"`
+}
+
+const (
+	DefaultDecideBudgetMS     = 1500
+	DefaultDecideAsyncGraceMS = 500
+	maxDecideOptions          = 20
+)
+
+// validateDecide fills defaults and checks the questions. It returns an
+// error describing the first problem; the caller disables the stage rather
+// than failing config load, because decide is optional (I-DD2: it must never
+// take chat down).
+func validateDecide(d *DecideConfig) error {
+	if d.BudgetMS <= 0 {
+		d.BudgetMS = DefaultDecideBudgetMS
+	}
+	if d.AsyncGraceMS <= 0 {
+		d.AsyncGraceMS = DefaultDecideAsyncGraceMS
+	}
+	seen := map[string]bool{}
+	for _, qs := range [][]DecideQuestion{d.SyncQuestions, d.AsyncQuestions} {
+		for i := range qs {
+			q := &qs[i]
+			if q.ID == "" || q.Text == "" {
+				return fmt.Errorf("decide question %d: id and text are required", i)
+			}
+			if seen[q.ID] {
+				return fmt.Errorf("decide question %q: duplicate id", q.ID)
+			}
+			seen[q.ID] = true
+			if q.State == "" {
+				q.State = "question"
+			}
+			if q.State != "question" && q.State != "passages" {
+				return fmt.Errorf("decide question %q: state must be question or passages", q.ID)
+			}
+			switch q.Kind {
+			case "noul":
+			case "choice", "score":
+				if len(q.Options) < 2 || len(q.Options) > maxDecideOptions {
+					return fmt.Errorf("decide question %q: needs 2..%d options", q.ID, maxDecideOptions)
+				}
+			default:
+				return fmt.Errorf("decide question %q: unknown kind %q", q.ID, q.Kind)
+			}
+		}
+	}
+	return nil
 }
 
 type CronConfig struct {
@@ -302,6 +389,12 @@ func (c *Config) Validate() error {
 		}
 		if a.Sandbox == "" {
 			a.Sandbox = "none"
+		}
+		if a.Decide != nil {
+			if err := validateDecide(a.Decide); err != nil {
+				slog.Warn("decide stage disabled: invalid config", "agent", a.ID, "error", err)
+				a.Decide.Enabled = false
+			}
 		}
 	}
 

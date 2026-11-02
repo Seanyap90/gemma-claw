@@ -1,0 +1,27 @@
+"""DD-6 feature flags for the diagnosis vertical (default OFF).
+
+Read from the environment at call time, so a flag flip needs no code change
+and tests can toggle them. With every flag off, /diagnosis/interpret output is
+byte-identical to the DD-3 behaviour (golden test in
+test_diagnosis_fixes_units.py).
+
+  DIAGNOSIS_COMPUTED_FIXES   DD-6-1 computed, re-checked fixes (key mismatch,
+                             dangling reference, identifiers in error lines)
+  DIAGNOSIS_STATUS_NEGATIVE  all-healthy status output -> one negative finding
+                             instead of listing every healthy status line
+  DIAGNOSIS_EVIDENCE_PRECEDENCE  a fresh computed fix -> one line telling the
+                             model the evidence outranks the passages
+  DIAGNOSIS_FIX_SIGNAL       a fresh computed fix -> a `computed_fix` decision
+                             in the response, so the client can act on it
+"""
+import os
+
+COMPUTED_FIXES = "DIAGNOSIS_COMPUTED_FIXES"
+STATUS_NEGATIVE = "DIAGNOSIS_STATUS_NEGATIVE"
+EVIDENCE_PRECEDENCE = "DIAGNOSIS_EVIDENCE_PRECEDENCE"
+FIX_SIGNAL = "DIAGNOSIS_FIX_SIGNAL"
+_ON = ("1", "true", "yes", "on")
+
+
+def enabled(name):
+    return (os.environ.get(name) or "").strip().lower() in _ON

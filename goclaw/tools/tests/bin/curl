@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fake curl for the tool-script golden tests (put first on PATH by run.sh).
+# Never touches the network. Driven by the case directory in $FAKE_CURL_CASE:
+#   response    body to print (missing file = empty body)
+#   curl_exit   if present and non-zero: print a transport error, exit with it
+#   http_code   status code printed for `-w '...%{http_code}'` (default 200)
+# Every invocation appends the URL and the --data payload to $FAKE_CURL_LOG so
+# run.sh can check the request is unchanged between script versions.
+url=""; data=""; wfmt=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --data|-d) data="$2"; shift 2 ;;
+    -w) wfmt="$2"; shift 2 ;;
+    -X|-H|--max-time) shift 2 ;;
+    http*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+[ -n "${FAKE_CURL_LOG:-}" ] && printf '%s %s\n' "$url" "$data" >> "$FAKE_CURL_LOG"
+ex=0; [ -f "$FAKE_CURL_CASE/curl_exit" ] && ex=$(cat "$FAKE_CURL_CASE/curl_exit")
+if [ "$ex" != "0" ]; then
+  echo "curl: (7) Failed to connect to media-worker port 9000 after 0 ms: Could not connect to server" >&2
+  exit "$ex"
+fi
+[ -f "$FAKE_CURL_CASE/response" ] && cat "$FAKE_CURL_CASE/response"
+if [ -n "$wfmt" ]; then
+  code=200; [ -f "$FAKE_CURL_CASE/http_code" ] && code=$(cat "$FAKE_CURL_CASE/http_code")
+  out=${wfmt//\\n/$'\n'}
+  printf '%s' "${out//%\{http_code\}/$code}"
+fi
+exit 0

@@ -244,6 +244,40 @@ describe("httpStore -- route mapping", () => {
     expect(init.method).toBe("DELETE");
   });
 
+  it("clearChatForNote() is one DELETE on the note's chat route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: "ok", turns_deleted: 2 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const store = await httpStore(memoryStore());
+    await store.clearChatForNote!("note a/b");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/cko/artifacts/notes/note%20a%2Fb/chat");
+    expect(init.method).toBe("DELETE");
+  });
+
+  it("Repo.clearChat over httpStore never falls back to per-turn deletes", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: "ok", turns_deleted: 2 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new Repo(await httpStore(memoryStore())).clearChat("note-a");
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/cko/artifacts/notes/note-a/chat"]);
+  });
+
+  it("a failed clear rejects, including an older server that has no such route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "Method Not Allowed" }), { status: 405 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const repo = new Repo(await httpStore(memoryStore()));
+
+    await expect(repo.clearChat("note-a")).rejects.toThrow("Method Not Allowed");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("all() for notes lists via GET /artifacts/notes", async () => {
     const notes = [makeNote({ id: "n1" }), makeNote({ id: "n2" })];
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ notes }));

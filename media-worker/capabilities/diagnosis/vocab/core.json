@@ -1,0 +1,8 @@
+{
+  "_comment": "DD-6-1 status vocabulary (data, not code). Generic words shared by many status-printing tools (service managers, container runtimes, CI systems, schedulers). Optional topic packs live next to this file as <topic>.json with the same keys; every file present is unioned. The core never requires a pack.",
+  "healthy_status_words": ["running", "up", "healthy", "active", "ok", "ready", "true", "online", "available", "green", "success", "successful", "listening", "serving"],
+  "complete_status_words": ["completed", "complete", "succeeded", "passed", "pass", "done", "finished"],
+  "unhealthy_status_words": ["unhealthy", "failed", "failing", "failure", "error", "errored", "degraded", "pending", "waiting", "starting", "restarting", "unknown", "stopped", "dead", "down", "false", "terminating", "exited"],
+  "zero_is_healthy_keys": ["restarts", "restart count", "exit code"],
+  "primary_status_keys": ["status", "state", "phase", "active"]
+}
