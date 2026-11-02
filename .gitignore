@@ -10,29 +10,15 @@ media-worker/tests_e2e/.pytest_cache/
 __pycache__/
 *.pyc
 gochat_frame_current_situation.png
+# Markdown docs stay local; only READMEs are published. The exceptions below
+# are not docs: agent identities and capability prompts are loaded at runtime,
+# and vendored trees carry their own markdown test fixtures.
 *.md
 !README.md
 !goclaw/workspace-default/IDENTITY.md
 !goclaw/workspace-operator/IDENTITY.md
-!NITRO-CKO-SPEC.md
-!NITRO-CKO-BACKLOG.md
-!DE2E-SPEC.md
-!DE2E-BACKLOG.md
-# Capability prompts are data, not working notes (I-NC31) -- the blanket
-# *.md rule above was silently excluding every one of them, so none of the
-# seven pre-existing capability prompts (claim_verify.md, coverage_report.md,
-# etc.) were ever actually tracked. Found 2026-09-07 while committing
-# diagnose_error.md.
 !media-worker/capabilities/prompts/*.md
-
-# Vendored/transferred source trees are faithful copies of someone else's
-# project, not this project's working notes -- their markdown (docs, test
-# fixtures) is source, and the blanket rule above must not eat it silently.
 !goclaw/vendor/**/*.md
-!frontend/**/*.md
-# DE2E-B2 fixture entry files are CKO data (real ingest/correction output),
-# not documentation -- the blanket rule above would otherwise eat them.
-!media-worker/tests_e2e/**/*.md
 eval/runs/
 eval/groundtruth/
 eval/prompts/
@@ -41,23 +27,13 @@ eval/oracle/__pycache__/
 eval/routing/__pycache__/
 corpus-backups/
 artifacts-backups/
-
-# Local working/direction docs kept out of version control. The blanket *.md
-# rule above already ignores the .md themselves; the directory line also drops
-# the Windows Zone.Identifier sidecar files that otherwise leave the folder
-# showing as untracked.
 KnowledgeOS_8MDs_Revised_SQLite_Current_Elastic_Future/
 DECOUPLING-IMPLEMENTATION.md
 INGESTION-PDF-WEBPAGE-DOC.md
-# The large generated corpus (real ingest output, DE2E-B2) stays local-only --
-# but IV2-X-1's fixtures/*.py helper modules are test SOURCE CODE other test
-# files import (conftest.py, test_ingest_jobs.py), not generated data, so a
-# blanket directory ignore must not eat them silently (same reasoning as the
-# .md carve-out above).
 media-worker/tests_e2e/fixtures/entries/
 media-worker/tests_e2e/fixtures/frames/
 media-worker/tests_e2e/fixtures/artifacts_snapshot.json
 media-worker/tests_e2e/fixtures/__pycache__/
 .env-snapshots/
-# Project-owned model weights (GGUF), provided out-of-band -- never committed.
 models/
+.backups

@@ -817,9 +817,10 @@ export async function askAboutSource(
             result.decisions,
           ),
         );
-      // A verified computed fix already answers this turn; a parametric box
-      // could only contradict it.
-      if (decidedComputedFix(result.decisions)) result.synthesized = undefined;
+      // No parametric box when it could only contradict the answer: a verified
+      // computed fix already answers the turn, and a whole-source answer saw
+      // more than the top-8 the box would be judged from (Q-RS2).
+      if (decidedComputedFix(result.decisions) || whole) result.synthesized = undefined;
       else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
         result.synthesized = await maybeSynthesize(question, results);
       else if (decidedInsufficient(result.decisions))
