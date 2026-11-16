@@ -23,6 +23,22 @@
       "kind": "openai-compatible",
       "base_url": "http://llama-server:8080/v1",
       "api_key": "sk-local"
+    },
+    // 2026-11-15: same llama-server, for the learner agent's GROUNDED turns
+    // (note / library chat answer from source text). The server-wide DRY
+    // sampler (--dry-multiplier 0.5, lookback = whole context) punishes
+    // copying any >2-token sequence already in context, i.e. exactly what a
+    // grounded answer must do with commands. Measured on Day 17 (raw
+    // llama-server, whole source): verbatim command copy 0/8 with server
+    // defaults vs 8/8 with these overrides; Day 14 taint-error fix 0/5 vs 4/5;
+    // a 256-token DRY lookback did NOT help (0/8). The operator agent keeps
+    // the server defaults (loop protection, commit 7826707).
+    // Rollback: point the default agent back at "llama/local-model".
+    "llama_grounded": {
+      "kind": "openai-compatible",
+      "base_url": "http://llama-server:8080/v1",
+      "api_key": "sk-local",
+      "extra_body": { "dry_multiplier": 0.0, "repeat_penalty": 1.0 }
     }
   },
 
@@ -31,7 +47,8 @@
       {
         "id": "default",
         "name": "VideoAgent",
-        "model": "llama/local-model",
+        // llama_grounded = same server, DRY off + repeat_penalty 1.0 (see providers).
+        "model": "llama_grounded/local-model",
         "workspace": "/home/goclaw/.goclaw/workspace-default",
         "maxTurns": 6,
         "tools": {

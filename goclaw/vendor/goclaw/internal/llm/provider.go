@@ -102,6 +102,9 @@ type ProviderOptions struct {
 	APIKey  string
 	BaseURL string
 	Kind    string // override: "openai-compatible" uses OpenAI client with custom URL
+	// ExtraBody: extra JSON fields merged into each chat-completions request
+	// (openai / openai-compatible kinds only). See config.ProviderConfig.
+	ExtraBody map[string]any
 }
 
 // NewProvider creates an LLMProvider for the given provider name.
@@ -123,7 +126,7 @@ func NewProvider(providerName string, opts ProviderOptions) (LLMProvider, error)
 	case "anthropic":
 		return NewAnthropicProvider(opts.APIKey, opts.BaseURL), nil
 	case "openai", "openai-compatible":
-		return NewOpenAIProvider(opts.APIKey, opts.BaseURL), nil
+		return NewOpenAIProviderWithExtraBody(opts.APIKey, opts.BaseURL, opts.ExtraBody), nil
 	case "gemini":
 		return NewGeminiProvider(context.Background(), opts.APIKey)
 	case "qwen":
