@@ -141,6 +141,10 @@ services:
       # never gated -- only READS (retrieve/digest) are. Not needed in
       # goclaw's environment; correction.sh doesn't check this flag.
       - CKO_CORRECTIONS=${CKO_CORRECTIONS:-0}
+      # Correction anchors: re-attach corrections after a re-ingest renumbers
+      # chunks, and report the ones that cannot be placed. 0=off (overlay
+      # byte-identical; {sid}-anchors.json neither read nor written).
+      - CKO_CORRECTION_ANCHORS=${CKO_CORRECTION_ANCHORS:-0}
       # RETRIEVAL-SPEC A/T: each 0=off (/retrieve byte-identical, I-RS2).
       - RETRIEVE_BM25_SANITISE=${RETRIEVE_BM25_SANITISE:-0}  # ADR-RS1
       - RETRIEVE_SCOPED_DENSE=${RETRIEVE_SCOPED_DENSE:-0}  # ADR-RS3

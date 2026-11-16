@@ -62,6 +62,10 @@ import locator
 # DD-1 (DD-BACKLOG.md): the `decide` substrate core. Stdlib-only, no imports
 # from server.py; served synchronously by POST /v1/systemone below.
 import decide
+# CKO_CORRECTION_ANCHORS: pure resolver that re-attaches corrections to the
+# chunk holding their text after a re-ingest renumbers chunk_index. Imports
+# only `locator`; nothing here imports it except through the helpers below.
+import correction_anchors
 # IV2-0-3 (INGESTION-V2-BACKLOG.md): the fetcher registry. server.py
 # registers into it (below); it does not import from server.py (avoids a
 # circular import).
@@ -350,6 +354,95 @@ def corrections_for_source(sid):
         return []
 
 
+def anchors_for_source(sid):
+    """CKO_CORRECTION_ANCHORS: the per-source anchors sidecar, keyed by
+    correction_anchors.record_key. A sidecar rather than a field on each
+    correction record, so the corrections file -- append-only history shared
+    by two writers in two containers -- is never rewritten (ADR-5, I-CKO2).
+    Absent or unreadable degrades to {} (every record unanchored = legacy)."""
+    path = f"{ENTRIES}/{sid}-anchors.json"
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh).get("anchors") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _anchor_chunks(rows):
+    """rows of (locator, content_type, text, chunk_index, source_type) -> the
+    chunk dicts correction_anchors consumes."""
+    return [{"locator": r[0], "content_type": r[1], "text": r[2] or "",
+             "chunk_index": r[3], "source_type": r[4]} for r in rows]
+
+
+def _source_anchor_chunks(db, sid):
+    return _anchor_chunks(db.execute(
+        "SELECT timestamp, content_type, text, chunk_index, source_type "
+        "FROM chunks WHERE source_id=?", (sid,)).fetchall())
+
+
+def _corrections_by_key(sid, chunks_fn):
+    """The (content_type, chunk_index) -> [records] map _apply_corrections
+    reads. Flag off: built exactly as /retrieve and /digest always built it.
+    Flag on: correction_anchors.resolve re-keys each record onto the chunk
+    that holds its text now. chunks_fn is only called when the flag is on and
+    the source has corrections, so the off path issues no extra query."""
+    records = corrections_for_source(sid)
+    if not CKO_CORRECTION_ANCHORS or not records:
+        by_key = {}
+        for c in records:
+            key = (c.get("content_type"), c.get("chunk_index"))
+            by_key.setdefault(key, []).append(c)
+        return by_key
+    by_key, _ = correction_anchors.resolve(records, chunks_fn(), anchors_for_source(sid))
+    return by_key
+
+
+def _anchor_corrections_before_reindex(sid, db):
+    """CKO_CORRECTION_ANCHORS: called by index_source BEFORE it deletes the
+    source's chunks, while the text every correction was written against is
+    still in the db -- so every re-ingest path (/index, /reindex_all, the
+    ingest pipeline) anchors first, whichever writer created the record.
+    Holds the SAME per-source flock as _write_correction_record and
+    goclaw's _write_correction.sh (P4-1, AC-25), so it cannot interleave
+    with an append. Only unanchored records gain an anchor; an existing
+    anchor is never rewritten; nothing is written when nothing changed."""
+    if not os.path.exists(f"{ENTRIES}/{sid}-corrections.json"):
+        return
+    path = f"{ENTRIES}/{sid}-anchors.json"
+    lock_path = f"{ENTRIES}/.{sid}-corrections.lock"
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            records = corrections_for_source(sid)
+            if not records:
+                return
+            anchors, added, lost = correction_anchors.anchor_records(
+                records, _source_anchor_chunks(db, sid), anchors_for_source(sid),
+                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            if not (added or lost):
+                return
+            payload = {"source_id": sid, "schema": correction_anchors.SCHEMA_VERSION,
+                       "anchors": anchors}
+            fd, tmp_path = tempfile.mkstemp(dir=ENTRIES, prefix=f".stage-anchors-{sid}-")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, ensure_ascii=False)
+                # Same 0644 house convention as the corrections file: the
+                # goclaw container (uid 1000) must be able to read it.
+                os.chmod(tmp_path, 0o644)
+                os.replace(tmp_path, path)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+                raise
+            app.logger.info("correction anchors: %s anchored %d, lost %d", sid, added, lost)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def _already_reads_as_corrected(text, start, end, corrected):
     """FF-0.2: original_text can be a literal substring of corrected_text --
     'push' inside 'pushed', 'CK' inside 'CKA', 'a.crt' inside 'krishna.crt' --
@@ -509,6 +602,15 @@ def index_source(sid, db):
     call, so the fact projection is always re-derived from the sidecar (I-CKO1)
     rather than accumulating stale rows. When the sidecar is absent (flag off,
     or no structured content), this is a no-op deletion + empty rebuild."""
+    if CKO_CORRECTION_ANCHORS:
+        # Before the DELETE: the old text is still here to anchor against.
+        # A failure is logged loudly but never blocks the reindex itself;
+        # records it could not anchor stay on the legacy key and are reported
+        # as `unanchored` by GET /correct/<sid>/resolution.
+        try:
+            _anchor_corrections_before_reindex(sid, db)
+        except Exception:
+            app.logger.exception("correction anchors: anchoring failed for %s; reindexing anyway", sid)
     for i in [r[0] for r in db.execute("SELECT id FROM chunks WHERE source_id=?", (sid,))]:
         db.execute("DELETE FROM chunks_vec WHERE rowid=?", (i,))
     db.execute("DELETE FROM chunks WHERE source_id=?", (sid,))
@@ -957,6 +1059,17 @@ CKO_LEVEL1B = os.environ.get("CKO_LEVEL1B", "0") not in ("0", "", None)
 # of whether Level 1 structured extraction is on for this source. Off ⇒
 # retrieve/digest are byte-identical to pre-Phase-E (AC-6-equivalent for E).
 CKO_CORRECTIONS = os.environ.get("CKO_CORRECTIONS", "0") not in ("0", "", None)
+# CKO_CORRECTION_ANCHORS (correction_anchors.py): a correction's chunk_index is
+# positional, so a re-ingest that changes which frames survive renumbers later
+# chunks and the correction stops applying with nothing logged (2026-11-03 dry
+# run: 164 of 168 visual corrections on 20 sources). On: index_source anchors
+# every correction (locator + quoted context) just before it replaces a
+# source's chunks, and reads resolve each correction onto the chunk that holds
+# its text now; unplaceable ones are reported by GET /correct/<sid>/resolution.
+# Off (default): the (content_type, chunk_index) overlay exactly as before --
+# byte-identical, and the {sid}-anchors.json sidecar is neither read nor
+# written. Only meaningful with CKO_CORRECTIONS on.
+CKO_CORRECTION_ANCHORS = os.environ.get("CKO_CORRECTION_ANCHORS", "0") not in ("0", "", None)
 
 # P2-1/P3-1b (I-NC45, Q-6 resolved: media-worker). digest.sh does its OWN
 # windowing client-side in jq and is untouched -- these flags gate an
@@ -4019,11 +4132,8 @@ def retrieve_endpoint():
     corrections_by_source = {}
     if CKO_CORRECTIONS:
         for result_sid in {r["source_id"] for r in results}:
-            by_key = {}
-            for c in corrections_for_source(result_sid):
-                key = (c.get("content_type"), c.get("chunk_index"))
-                by_key.setdefault(key, []).append(c)
-            corrections_by_source[result_sid] = by_key
+            corrections_by_source[result_sid] = _corrections_by_key(
+                result_sid, lambda s=result_sid: _source_anchor_chunks(db, s))
     for r in results:
         # P1-5 (I-NC26, AC-7): chunk_index stays on the response now -- it is
         # no longer stripped after use for correction matching. Additive
@@ -4373,9 +4483,11 @@ def digest_endpoint():
     # segmentation are untouched").
     by_key = {}
     if CKO_CORRECTIONS:
-        for c in corrections_for_source(sid):
-            key = (c.get("content_type"), c.get("chunk_index"))
-            by_key.setdefault(key, []).append(c)
+        # rows are (timestamp, content_type, text, frame_path, chunk_index,
+        # source_type): the whole source is already here, so anchors cost no
+        # extra query.
+        by_key = _corrections_by_key(sid, lambda: _anchor_chunks(
+            [(r[0], r[1], r[2], r[4], r[5]) for r in rows]))
 
     chunks = []
     for r in rows:
@@ -4810,6 +4922,26 @@ def get_corrections(sid):
     a promotion candidate needs each record's chunk_index and original/
     corrected text, not just how many there are."""
     return jsonify(source_id=sid, records=corrections_for_source(sid))
+
+
+@app.get("/correct/<sid>/resolution")
+def get_correction_resolution(sid):
+    """CKO_CORRECTION_ANCHORS: read-only report of where every ACTIVE
+    correction lands against the source's chunks as they are now --
+    in_place / moved / not_needed / detached(reason) / unanchored. This is the
+    review list that replaces silent detachment. Computed whether or not the
+    flag is on, so an operator can preview the effect before enabling it;
+    `anchors_enabled` says whether reads are actually using it."""
+    db = get_db()
+    try:
+        chunks = _source_anchor_chunks(db, sid)
+    finally:
+        db.close()
+    anchors = anchors_for_source(sid)
+    _, report = correction_anchors.resolve(corrections_for_source(sid), chunks, anchors)
+    return jsonify(source_id=sid, anchors_enabled=CKO_CORRECTION_ANCHORS,
+                   anchored=len(anchors), summary=correction_anchors.summarize(report),
+                   records=report)
 
 
 @app.post("/correct/promote")
