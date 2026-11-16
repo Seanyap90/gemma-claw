@@ -154,6 +154,7 @@ services:
       - DIAGNOSIS_STATUS_NEGATIVE=${DIAGNOSIS_STATUS_NEGATIVE:-0}
       - DIAGNOSIS_EVIDENCE_PRECEDENCE=${DIAGNOSIS_EVIDENCE_PRECEDENCE:-0}
       - DIAGNOSIS_FIX_SIGNAL=${DIAGNOSIS_FIX_SIGNAL:-0}
+      - DIAGNOSIS_CLI_CHECKS=${DIAGNOSIS_CLI_CHECKS:-0}
       # P1-1/ADR-1/I-NC47: which writer owns the CKO write path. Default
       # "goclaw" = today's behavior, byte-unchanged (/ingest writes nothing;
       # the bash path in the goclaw container is still the sole writer).

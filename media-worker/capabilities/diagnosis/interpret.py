@@ -15,7 +15,7 @@ the learner pasted something checkable. Pure CPU, no model, milliseconds.
 import time
 from types import SimpleNamespace
 
-from . import checks, fixes, flags
+from . import checks, cli, fixes, flags
 from .parse import parse, summary
 
 EVIDENCE_HEADER = (
@@ -135,6 +135,8 @@ def interpret(grounding, user_text, store=None, now=None):
     computed = flags.enabled(flags.COMPUTED_FIXES)
     if computed:
         findings += _computed_fixes(question, now_p, earlier, episode, artifact_kv, observed_kv, observed_text)
+    if flags.enabled(flags.CLI_CHECKS):
+        findings += cli.check(question, passages)
 
     lines = [f"- {middle_out(f['text'], MAX_LINE_CHARS)}" for f in findings]
     if now_p.has_artifact and not has_state:

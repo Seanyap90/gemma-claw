@@ -377,7 +377,7 @@ def corroborated(finding):
     """Backed by what the learner observed (their error names it, or the re-check
     matched their output), not inferred from the file's shape alone."""
     return finding.get("kind") == "computed_fix" and (
-        finding["refs"]["check"] in ("key_mismatch", "error_identifier")
+        finding["refs"]["check"] in ("key_mismatch", "error_identifier", "cli_error_token")
         or "error_identifier" in finding["refs"]["checks"])
 
 

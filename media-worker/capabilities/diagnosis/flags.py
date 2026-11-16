@@ -13,6 +13,9 @@ test_diagnosis_fixes_units.py).
                              model the evidence outranks the passages
   DIAGNOSIS_FIX_SIGNAL       a fresh computed fix -> a `computed_fix` decision
                              in the response, so the client can act on it
+  DIAGNOSIS_CLI_CHECKS       generic command-line checks (cli.py): parser-error
+                             token, flag shape, course-command diff; tool
+                             knowledge only from optional vocab/cli/*.json packs
 """
 import os
 
@@ -20,6 +23,7 @@ COMPUTED_FIXES = "DIAGNOSIS_COMPUTED_FIXES"
 STATUS_NEGATIVE = "DIAGNOSIS_STATUS_NEGATIVE"
 EVIDENCE_PRECEDENCE = "DIAGNOSIS_EVIDENCE_PRECEDENCE"
 FIX_SIGNAL = "DIAGNOSIS_FIX_SIGNAL"
+CLI_CHECKS = "DIAGNOSIS_CLI_CHECKS"
 _ON = ("1", "true", "yes", "on")
 
 
