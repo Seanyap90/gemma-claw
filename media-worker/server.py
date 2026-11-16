@@ -920,6 +920,37 @@ VISUAL_PROMPT = (
     "exactly: NO_CONTENT")
 NO_CONTENT_RE = re.compile(r"^[\s\W]*no[_\s]?content[\s\W]*$", re.I)
 
+# Second-pass prompt, tried ONLY on a frame VISUAL_PROMPT abstained on.
+#
+# VISUAL_PROMPT's abstention clause is load-bearing against confabulation on
+# talking-head frames, but it also fires on dense screen-shares: the model
+# treats a terminal or editor pane as "no informative visual content" and
+# returns the sentinel. Measured corpus-wide on 20 sources: 538 of 1048
+# sampled frames came back NO_CONTENT. Day 19 (Q9fHJLSyd7Q) is the extreme --
+# 49 of 50 frames abstained, the one survivor being a "Thank You" outro, while
+# frame 28 is a fully legible VS Code window showing pod.yaml and a kubectl
+# command. Replaying the same model and server on that frame: VISUAL_PROMPT
+# returns NO_CONTENT, this prompt transcribes it correctly. The silence is a
+# prompt decision, not an inability to read.
+#
+# Pre-registered out-of-sample test (PREREG frozen before any call, Days
+# 15/16/17, 91 frames, 51 hand-labelled facts): key recall 0.80 (gate 0.60),
+# yield 0.77 (gate 0.70), fabricated command lines 0 (gate 0). Abstention was
+# preserved on intro/outro frames in all three sources, so the second pass
+# does not destroy the margin the first pass is there to protect.
+#
+# Running it only on abstained frames is what keeps that property: a frame the
+# production prompt already read is never re-read, so this can add content but
+# never overwrite it.
+VISUAL_PROMPT_FALLBACK = (
+    "This frame is a captured screen. Transcribe what is on it, region by region: "
+    "the heading or title bar, each line of body text or list item in the order it "
+    "appears, every label in a diagram, and the contents of any terminal or editor "
+    "pane word for word, including punctuation, symbols, and version or identifier "
+    "strings exactly as written. Preserve the line structure you see. If the frame "
+    "shows only a person, a camera view, or no informative screen content, reply with "
+    "exactly: NO_CONTENT")
+
 # CH-D1: 0/off by default (VA-I4 inertness discipline) -- ±15s activates.
 VISUAL_CTX_WINDOW_SEC = int(os.environ.get("VISUAL_CTX_WINDOW_SEC", "0"))
 
@@ -978,12 +1009,15 @@ VISUAL_CTX_BLOCK_TEMPLATE = (
     "unless you can actually see it in the frame.")
 
 
-def _build_visual_prompt(ctx_slice=""):
+def _build_visual_prompt(ctx_slice="", base=None):
     """CH-D2/CH-I1: byte-identical to the bare VISUAL_PROMPT when ctx_slice
-    is empty; appends the fallible-context block otherwise."""
+    is empty; appends the fallible-context block otherwise. `base` swaps the
+    prompt for the second-pass fallback below, keeping the context block
+    handling identical for both."""
+    base = VISUAL_PROMPT if base is None else base
     if not ctx_slice:
-        return VISUAL_PROMPT
-    return VISUAL_PROMPT + VISUAL_CTX_BLOCK_TEMPLATE.format(slice=ctx_slice)
+        return base
+    return base + VISUAL_CTX_BLOCK_TEMPLATE.format(slice=ctx_slice)
 
 # VR-A1: NO_CONTENT_RE only catches a frame whose *entire* output is the
 # sentinel. The model sometimes appends the marker after otherwise-valid
@@ -1023,14 +1057,14 @@ def smolvlm_sampling():
     return sampling
 
 
-def _describe_frame(port, fp, ts, ctx_slice=""):
+def _describe_frame(port, fp, ts, ctx_slice="", prompt_base=None):
     with open(fp, "rb") as fh:
         b64 = base64.b64encode(fh.read()).decode()
     payload = {"model": "smolvlm2", "max_tokens": 256, **smolvlm_sampling(),
         "messages": [{"role": "user", "content": [
             {"type": "image_url",
              "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-            {"type": "text", "text": _build_visual_prompt(ctx_slice)}]}]}
+            {"type": "text", "text": _build_visual_prompt(ctx_slice, prompt_base)}]}]}
     r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions",
                       json=payload, timeout=120)
     r.raise_for_status()
@@ -1457,22 +1491,60 @@ def run_visual_pass(video, workdir, source_id=None, transcript=None):
         # is 0 (CH-I1 default), so this is a no-op on the byte-identical path.
         ctx_slices = [_transcript_slice(transcript, parse_ts_seconds(ts), VISUAL_CTX_WINDOW_SEC)
                       for _, ts in frames]
-        # Bounded parallel dispatch: submit up to `parallel` concurrent requests
+        # Pass 1, the production prompt. Bounded parallel dispatch: submit up
+        # to `parallel` concurrent requests.
         with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as executor:
             futures = [executor.submit(_describe_frame, port, fp, ts, ctx)
                        for (fp, ts), ctx in zip(frames, ctx_slices)]
-        # Reduce in original index order to preserve timestamp ordering and seq monotonicity (VP-I2)
+        # Results are held by frame index, not appended as they are reduced, so
+        # pass 2 can fill gaps without disturbing timestamp ordering or seq
+        # monotonicity (VP-I2).
+        reads = [None] * len(frames)
+        errored = [False] * len(frames)
         for i, (fp, ts) in enumerate(frames):
             try:
-                d = futures[i].result()
+                reads[i] = futures[i].result()
             except Exception as e:
-                err += 1; app.logger.warning("frame %s failed: %s", fp, e); continue
-            if d is None: no_c += 1
-            else:
-                descs.append(d)
-                text_only = d[len(ts)+1:] if d.startswith(ts) else d
-                text_line = ' '.join(text_only.split())
-                content_bearing_frames.append((fp, ts, text_line))
+                errored[i] = True
+                err += 1
+                app.logger.warning("frame %s failed: %s", fp, e)
+
+        # Pass 2 (VISUAL_PROMPT_FALLBACK): re-read ONLY the frames pass 1
+        # abstained on. A frame pass 1 read is never re-read, so this can add
+        # content and never overwrite it. A frame that ERRORED is not retried
+        # either -- the failure was transport, not a reading decision, and
+        # retrying it here would quietly change what `frames_errored` counts.
+        retry = [i for i in range(len(frames)) if reads[i] is None and not errored[i]]
+        recovered = 0
+        if retry:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as executor:
+                retries = {i: executor.submit(
+                    _describe_frame, port, frames[i][0], frames[i][1], ctx_slices[i],
+                    VISUAL_PROMPT_FALLBACK) for i in retry}
+            for i in retry:
+                try:
+                    d = retries[i].result()
+                except Exception as e:
+                    errored[i] = True
+                    err += 1
+                    app.logger.warning("fallback frame %s failed: %s", frames[i][0], e)
+                    continue
+                if d is not None:
+                    reads[i] = d
+                    recovered += 1
+            app.logger.info("visual fallback: re-read %d abstained frame(s), recovered %d",
+                            len(retry), recovered)
+
+        for i, (fp, ts) in enumerate(frames):
+            d = reads[i]
+            if d is None:
+                if not errored[i]:
+                    no_c += 1
+                continue
+            descs.append(d)
+            text_only = d[len(ts)+1:] if d.startswith(ts) else d
+            text_line = ' '.join(text_only.split())
+            content_bearing_frames.append((fp, ts, text_line))
 
         # CKO C2 / I-CKO6: structured extraction runs ONLY when the prose call
         # above returned content (mirrors production exactly for the frozen
@@ -1543,6 +1615,13 @@ def run_visual_pass(video, workdir, source_id=None, transcript=None):
         return {"descriptions": "\n".join(descs),
                 "frames_processed": len(frames), "frames_with_content": with_c,
                 "frames_no_content": no_c, "frames_errored": err,
+                # How much of frames_with_content came from the second pass.
+                # In the manifest so a thin visual layer is attributable
+                # without re-running anything: 0 recovered on a source with a
+                # high no_content count means the frames really are empty,
+                # while a large number means pass 1 is abstaining on readable
+                # screens (see VISUAL_PROMPT_FALLBACK).
+                "frames_recovered_by_fallback": recovered,
                 "frames": frames_array,
                 "model": smolvlm_model_name(), "sampling": "uniform"}
 

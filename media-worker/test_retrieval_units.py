@@ -1425,7 +1425,13 @@ class VisualStatusForTests(unittest.TestCase):
             status = server.visual_status_for(manifest)
             self.assertIn(status, counts)
             counts[status] += 1
-            if manifest.get("source_id") == "Q9fHJLSyd7Q":
+            # srINQe3iB14 is the degenerate source: its 2026-08-03 ingest
+            # crashed its visual pass (visual_pass false, visual null), so it
+            # has no visual layer at all and must resolve to absent.
+            # Q9fHJLSyd7Q used to be named here for the same reason; it was
+            # re-ingested 2026-11-16 and now has 37 visual chunks, so it is no
+            # longer degenerate and is covered by the row-by-row check above.
+            if manifest.get("source_id") == "srINQe3iB14":
                 self.assertEqual(status, "absent")
         print(f"\n  AC-4 corpus distribution ({len(paths)} sources): {counts}")
 

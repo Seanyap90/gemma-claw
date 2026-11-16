@@ -85,7 +85,12 @@ services:
       - INGEST_VISUAL=1
       - SMOLVLM_MODEL_DIR=/models/smolvlm2
       - SMOLVLM_NGL=999             # Full GPU offload (layers to GPU)
-      - SMOLVLM_PARALLEL=2          # Bounded concurrent frame requests
+      # 1, not 2: the visual pass loads Qwen3-VL beside llama-server's E4B on
+      # one 8 GB GPU. Measured 2026-11-16 -- parallel 2 breached the 300 MiB
+      # free floor twice; parallel 1 peaked at 416-1235 MiB free and held. At 1
+      # an ingest runs with chat up, so it needs no downtime window and the
+      # enrichment stage (which calls llama-server) still works.
+      - SMOLVLM_PARALLEL=1          # Bounded concurrent frame requests
       - SMOLVLM_MAX_FRAMES=${SMOLVLM_MAX_FRAMES:-50}
       - SMOLVLM_THREADS=${SMOLVLM_THREADS:-4}
       - SMOLVLM_SHA_MODEL=${SMOLVLM_SHA_MODEL:-}    # VA-1 weight pin
