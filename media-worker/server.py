@@ -12,6 +12,7 @@ Both paths emit WebVTT, normalized to plain text with [mm:ss] anchors, so the
 downstream chunker and answer citations look identical regardless of source.
 """
 import base64
+import collections
 import concurrent.futures
 import contextlib
 import fcntl
@@ -1627,7 +1628,7 @@ def run_visual_pass(video, workdir, source_id=None, transcript=None):
 
 
 def call_text_llm(system, user, schema_name, schema, max_tokens=400,
-                   temperature=0.3, valid=None, timeout=120):
+                   temperature=0.3, valid=None, timeout=120, seed=None, sampler=None):
     """P5-1 (ADR-7, AC-2, I-CKO3): general schema-constrained text-LLM client
     against LLAMA_URL's OpenAI-compatible surface, on the pattern P0-8's spike
     established (response_format: json_schema, strict=True) and
@@ -1669,6 +1670,13 @@ def call_text_llm(system, user, schema_name, schema, max_tokens=400,
             "json_schema": {"name": schema_name, "strict": True, "schema": schema},
         },
     }
+    # Optional, additive (interpret_paste, LAB-GAP-PROGRAM.md 11.2): a fixed seed and
+    # sampler overrides (e.g. dry_multiplier 0 / repeat_penalty 1, the settings the
+    # replay measured). Absent -> the request above is byte-identical to before.
+    if seed is not None:
+        req["seed"] = seed
+    if sampler:
+        req.update(sampler)
 
     def _attempt():
         try:
@@ -1944,11 +1952,28 @@ def validate_manifest(doc):
                 if not isinstance(schema_ref, str) or not schema_ref:
                     raise ManifestError("invalid_schema_ref", f"stage {i}")
                 _resolve_registry_ref(schema_ref)
-            for field, lo, hi in (("max_tokens", 1, 32000), ("temperature", 0, 2)):
+            for field, lo, hi in (("max_tokens", 1, 32000), ("temperature", 0, 2),
+                                  ("dry_multiplier", 0, 10), ("repeat_penalty", 0, 10)):
                 v = stage.get(field)
                 if v is not None and (not isinstance(v, (int, float))
                                        or isinstance(v, bool) or not (lo <= v <= hi)):
                     raise ManifestError(f"invalid_{field}", f"stage {i}")
+            # Optional sampling + voting (interpret_paste): `samples` independent calls
+            # with seeds seed, seed+1, ...; the majority value of `vote_on` wins when at
+            # least `vote_min` samples agree, else `vote_fallback`.
+            for field, lo, hi in (("samples", 1, 9), ("seed", 0, 2 ** 31 - 1),
+                                  ("vote_min", 1, 9), ("call_timeout_sec", 1, 900)):
+                v = stage.get(field)
+                if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not (lo <= v <= hi)):
+                    raise ManifestError(f"invalid_{field}", f"stage {i}")
+            if (stage.get("samples") or 1) > 1:
+                if stage.get("map_reduce") is not None:
+                    raise ManifestError("samples_with_map_reduce", f"stage {i}")
+                if not isinstance(stage.get("vote_on"), str) or not stage["vote_on"]:
+                    raise ManifestError("missing_vote_on", f"stage {i}")
+            vf = stage.get("vote_fallback")
+            if vf is not None and not isinstance(vf, str):
+                raise ManifestError("invalid_vote_fallback", f"stage {i}")
         elif kind == "retrieve":
             op = stage.get("op")
             if op not in ("digest", "retrieve", "retrieve_each"):
@@ -1978,6 +2003,10 @@ def validate_manifest(doc):
             fn = stage.get("fn")
             if not isinstance(fn, str) or not fn:
                 raise ManifestError("missing_deterministic_fn", f"stage {i}")
+            # Optional data for the fn (never code, I-NC31): e.g. verbatim_quotes'
+            # source/against/lists/field.
+            if "args" in stage and not isinstance(stage["args"], dict):
+                raise ManifestError("invalid_deterministic_args", f"stage {i}")
         elif kind == "render":
             source = stage.get("source")
             if not isinstance(source, str) or not source:
@@ -2186,12 +2215,48 @@ def _run_stage_llm(stage, context, manifest, input_data, run_id):
     schema_ref = stage.get("schema_ref") or manifest["output"]["schema"]
     schema = _load_schema(schema_ref)
     schema_name = stage.get("output_as") or manifest["name"]
-    return call_text_llm(
-        system=system, user=user, schema_name=schema_name, schema=schema,
-        max_tokens=stage.get("max_tokens", 2000),
-        temperature=stage.get("temperature", 0.3),
-        timeout=stage.get("timeout_sec", DEFAULT_STAGE_TIMEOUT_SEC),
-    )
+    sampler = {k: stage[k] for k in LLM_SAMPLER_FIELDS if k in stage}
+    n = stage.get("samples") or 1
+    seed = stage.get("seed")
+
+    def _one(k):
+        return call_text_llm(
+            system=system, user=user, schema_name=schema_name, schema=schema,
+            max_tokens=stage.get("max_tokens", 2000),
+            temperature=stage.get("temperature", 0.3),
+            timeout=stage.get("call_timeout_sec", stage.get("timeout_sec", DEFAULT_STAGE_TIMEOUT_SEC)),
+            seed=None if seed is None else seed + k, sampler=sampler or None,
+        )
+
+    if n == 1:
+        return _one(0)
+    samples = [s for s in (_one(k) for k in range(n)) if isinstance(s, dict)]
+    if not samples:
+        return None
+    return vote_samples(samples, stage["vote_on"], stage.get("vote_min", n // 2 + 1),
+                        stage.get("vote_fallback", "unknown"))
+
+
+# Sampler settings an llm stage may override (validated in validate_manifest).
+LLM_SAMPLER_FIELDS = ("dry_multiplier", "repeat_penalty")
+
+
+def vote_samples(samples, field, vote_min, fallback):
+    """Majority vote over independent samples of one llm stage. The value of `field` held by
+    the most samples wins; it is kept only when at least `vote_min` samples agree, else it is
+    replaced by `fallback` (sample disagreement is the "unknown" signal: prompt-based
+    abstention is near chance at this model size, LAB-GAP-PROGRAM.md 9.3). With no more
+    samples than vote_min (some failed) the top value is kept. The rest of the output comes
+    from the first sample holding the winning value; every sample is kept under `_samples`."""
+    counts = collections.Counter(s.get(field) for s in samples)
+    top, n = counts.most_common(1)[0]
+    agreed = n >= vote_min if len(samples) > vote_min else True
+    out = dict(next(s for s in samples if s.get(field) == top))
+    out[field] = top if agreed else fallback
+    out["_vote"] = {"field": field, "agreement": f"{n}/{len(samples)}",
+                    "counts": {str(k): v for k, v in counts.items()}, "agreed": agreed}
+    out["_samples"] = samples
+    return out
 
 
 def _run_stage_deterministic(stage, context, manifest, input_data, run_id):
@@ -2201,7 +2266,43 @@ def _run_stage_deterministic(stage, context, manifest, input_data, run_id):
     # Every registered fn today (provenance_for_cards) is source-scope-only
     # and expects a single source_id; a future passage_set-scope fn would
     # read context["input"]["passages"] itself instead of taking this arg.
+    if "args" in stage:
+        return fn(context, input_data.get("source_id"), stage["args"])
     return fn(context, input_data.get("source_id"))
+
+
+def _context_ref(context, ref):
+    """'name' or 'name.field' -> the context value (same addressing as {{name.field}})."""
+    name, _, field = ref.partition(".")
+    value = context.get(name)
+    if field:
+        value = value.get(field) if isinstance(value, dict) else None
+    return value
+
+
+def verbatim_quotes(context, _source_id, args):
+    """Drop any quote a model claims from the input that is not actually there. args:
+    source (context entry holding the model output), lists (its list fields to filter),
+    field (the quote key in each item), against (context refs, the first non-empty string is
+    the text quotes must occur in). Match is whitespace-collapsed and case-insensitive, the
+    same normalisation as provenance matching. Never adds or rewrites an item; reports how
+    many it dropped as `_quotes_dropped`. None in -> None out (degrade)."""
+    src = context.get(args.get("source"))
+    if not isinstance(src, dict):
+        return None
+    against = next((v for v in (_context_ref(context, r) for r in args.get("against") or [])
+                    if isinstance(v, str) and v.strip()), "")
+    hay = _prov_normalize(against)
+    field = args.get("field", "quote")
+    out, dropped = dict(src), 0
+    for name in args.get("lists") or []:
+        items = src.get(name) or []
+        keep = [o for o in items if isinstance(o, dict) and isinstance(o.get(field), str)
+                and o[field].strip() and _prov_normalize(o[field]) in hay]
+        dropped += len(items) - len(keep)
+        out[name] = keep
+    out["_quotes_dropped"] = dropped
+    return out
 
 
 def _prov_normalize(s):
@@ -2260,6 +2361,7 @@ def register_deterministic_fn(name, fn):
             f"deterministic fn {name!r} already registered with a different implementation"
         )
     DETERMINISTIC_FNS[name] = fn
+register_deterministic_fn("verbatim_quotes", verbatim_quotes)
 
 
 def _format_passages_block(passages):
@@ -2393,7 +2495,7 @@ def _acquire_ingest_lock_bounded(timeout_sec):
             time.sleep(0.2)
 
 
-def _execute_capability(run_id, manifest, input_data):
+def _execute_capability(run_id, manifest, input_data, ingest_lock=True):
     """The whole run, start to terminal state. ALWAYS writes a run record,
     including on an exception this function itself never anticipated
     (P5-3's acceptance test: "A run record is written for every run
@@ -2416,8 +2518,10 @@ def _execute_capability(run_id, manifest, input_data):
     run_state, run_error, lock = "succeeded", None, None
 
     try:
-        lock = _acquire_ingest_lock_bounded(wall_clock)
-        if lock is None:
+        # ingest_lock=False: a chat-path run (run_capability_inline) does not queue behind
+        # ingest, exactly like the decide stage and the chat itself, which never take it.
+        lock = _acquire_ingest_lock_bounded(wall_clock) if ingest_lock else None
+        if ingest_lock and lock is None:
             run_state, run_error = "cancelled", "ingest_lock_wait_exhausted"
         else:
             for i, stage in enumerate(manifest["stages"]):
@@ -2464,6 +2568,27 @@ def _execute_capability(run_id, manifest, input_data):
 
     artifacts.update_run(run_id, _now_iso(), state=run_state, stages=stage_records,
                           output_json=output, error=run_error)
+    return run_state, output
+
+
+def run_capability_inline(name, input_data):
+    """Run an ACTIVE capability synchronously on the caller's thread, for a chat-path caller
+    that must answer within its own budget (interpret_paste as goclaw's context provider).
+    Same executor, same run record (capability_runs), same promotion gate as POST /run --
+    only the queue and the ingest lock are skipped. Returns (run_id, state, output); state
+    'not_active' (no run) when the manifest is missing or not promoted."""
+    try:
+        manifest = load_manifest(name)
+    except ManifestError:
+        return None, "not_active", None
+    if effective_status(manifest) != "active":
+        return None, "not_active", None
+    run_id = uuid.uuid4().hex
+    ids = _source_ids_of(input_data)
+    artifacts.create_run(run_id, manifest["name"], manifest["version"], ids[0] if ids else None,
+                         _now_iso(), model_id=_current_model_id())
+    state, output = _execute_capability(run_id, manifest, input_data, ingest_lock=False)
+    return run_id, state, output
 
 
 _CAPABILITY_QUEUE_MAXSIZE = 10  # same admission-bound posture as ingest's I-NC25 queue

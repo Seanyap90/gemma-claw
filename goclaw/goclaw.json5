@@ -76,14 +76,20 @@
         // token (operator option A, 2026-10-18). Kill switch: "enabled": false.
         "decide": {
           "enabled": true,
-          "budget_ms": 1500,
+          // Interpreter A (LAB-GAP-PROGRAM.md 11.2) needs ~40 s on a paste turn (3 samples);
+          // interpret_paste's own wall clock is 150 s, so this never cuts it off. Turns
+          // without a paste still return in ~1 s: the stage waits only for what runs.
+          "budget_ms": 160000,
           "async_grace_ms": 500,
           // DD-3-6: the diagnosis vertical's context provider. Called in
           // parallel with the intent question on every grounded turn; returns
           // an empty block in milliseconds unless the learner pasted a file,
           // commands or output, and then a fenced, citable evidence block
           // (Q-2 signed off 2026-10-18). Remove this line to turn DD-3 off.
-          "context_providers": ["http://media-worker:9000/diagnosis/interpret"],
+          // Interpreter A first: its facts block precedes the evidence block (replay order).
+          // Remove that URL to turn interpreter A off (or DIAGNOSIS_INTERPRETER=0 in media-worker).
+          "context_providers": ["http://media-worker:9000/diagnosis/interpreter",
+                                "http://media-worker:9000/diagnosis/interpret"],
           "sync_questions": [
             {
               "id": "intent", "kind": "choice", "state": "question",

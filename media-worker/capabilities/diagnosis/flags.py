@@ -16,6 +16,9 @@ test_diagnosis_fixes_units.py).
   DIAGNOSIS_CLI_CHECKS       generic command-line checks (cli.py): parser-error
                              token, flag shape, course-command diff; tool
                              knowledge only from optional vocab/cli/*.json packs
+  DIAGNOSIS_INTERPRETER      POST /diagnosis/interpreter runs interpret_paste on
+                             paste turns (interpreter A, LAB-GAP-PROGRAM.md 11.2);
+                             also needs the capability promoted
 """
 import os
 
@@ -24,6 +27,7 @@ STATUS_NEGATIVE = "DIAGNOSIS_STATUS_NEGATIVE"
 EVIDENCE_PRECEDENCE = "DIAGNOSIS_EVIDENCE_PRECEDENCE"
 FIX_SIGNAL = "DIAGNOSIS_FIX_SIGNAL"
 CLI_CHECKS = "DIAGNOSIS_CLI_CHECKS"
+INTERPRETER = "DIAGNOSIS_INTERPRETER"
 _ON = ("1", "true", "yes", "on")
 
 
