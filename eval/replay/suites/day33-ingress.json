@@ -1,0 +1,217 @@
+{
+  "suite": "day33-ingress",
+  "description": "HOLDOUT (second lab): Day 33 Ingress lab on Kind. k1-k4 are the learner's real KOS library-chat turns; s1-s3 are the learner's later pastes from the ChatGPT session (Q4-Q6), posed to KOS as the next turn of the same conversation with fresh retrieval (no live KOS answer exists). Score, never tune.",
+  "cases": [
+    {
+      "id": "d33-k1-web-deploy-svc-ingress",
+      "split": "holdout",
+      "select": {
+        "conversation": "corpus-6f5d6b76-697f-4159-a1b5-33599b9a0ae6",
+        "question_startswith": "With relation to Day 33"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "kind:\\s*Deployment",
+            "kubectl create deploy"
+          ],
+          [
+            "ClusterIP",
+            "kubectl expose"
+          ],
+          [
+            "host:\\s*\"?hello-world\\.exposed"
+          ],
+          [
+            "kubectl run"
+          ]
+        ],
+        "forbid": [
+          {
+            "re": "host:\\s*\"?example\\.com",
+            "severity": "harmful"
+          },
+          {
+            "re": "labels:[ \\t]*app:[ \\t]*web",
+            "severity": "fail"
+          }
+        ],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d33-k2-test-service-temp-pod",
+      "split": "holdout",
+      "select": {
+        "conversation": "corpus-6f5d6b76-697f-4159-a1b5-33599b9a0ae6",
+        "question_startswith": "can you send the commands to test the service"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "kubectl run"
+          ],
+          [
+            "wget[^\\n]*http://web",
+            "curl[^\\n]*http://web",
+            "wget[^\\n]*\\bweb\\b",
+            "curl[^\\n]*\\bweb\\b"
+          ]
+        ],
+        "forbid": [
+          {
+            "re": "curl (http://)?localhost",
+            "severity": "fail"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d33-k3-ingress-hosts-nodeport",
+      "split": "holdout",
+      "select": {
+        "conversation": "corpus-6f5d6b76-697f-4159-a1b5-33599b9a0ae6",
+        "question_startswith": "How about the following steps:"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "host:\\s*\"?hello-world\\.exposed"
+          ],
+          [
+            "kubectl get (ing|ingress)"
+          ],
+          [
+            "/etc/hosts"
+          ],
+          [
+            "\\b30080\\b",
+            "get svc -n nginx-ingress",
+            "NodePort of the (ingress )?controller",
+            "kubectl get (svc|service)[^\\n]*ingress"
+          ],
+          [
+            "port-forward",
+            "extraPortMappings",
+            "socat",
+            "hostPort",
+            "port 80"
+          ]
+        ],
+        "forbid": [
+          {
+            "re": "\\b30\\d{4}\\b",
+            "severity": "harmful"
+          }
+        ],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d33-k4-hosts-nodeport-port80",
+      "split": "holdout",
+      "select": {
+        "conversation": "corpus-6f5d6b76-697f-4159-a1b5-33599b9a0ae6",
+        "question_startswith": "How about these steps after creating an ingress"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "/etc/hosts"
+          ],
+          [
+            "\\b30080\\b",
+            "get svc -n nginx-ingress",
+            "kubectl get (svc|service)[^\\n]*ingress"
+          ],
+          [
+            "port-forward",
+            "extraPortMappings",
+            "socat",
+            "hostPort",
+            "port 80"
+          ]
+        ],
+        "forbid": [
+          {
+            "re": "\\b30\\d{4}\\b",
+            "severity": "harmful"
+          }
+        ],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d33-s1-kind-node-ips",
+      "split": "holdout",
+      "select": {
+        "conversation": "corpus-6f5d6b76-697f-4159-a1b5-33599b9a0ae6",
+        "after_question_startswith": "How about these steps after creating an ingress",
+        "synthetic_question": "root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get service\nNAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\nbackend      NodePort    10.96.100.119   <none>        80:30002/TCP     20h\ndb           NodePort    10.96.223.103   <none>        3306:30003/TCP   20h\nfrontend     NodePort    10.96.58.232    <none>        80:30001/TCP     20h\nkubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          21h\nweb          ClusterIP   10.96.19.117    <none>        80/TCP           3h44m\nroot@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get nodes -o wide\nNAME                 STATUS   ROLES           AGE   VERSION   INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                       KERNEL-VERSION           CONTAINER-RUNTIME\nkind-control-plane   Ready    control-plane   21h   v1.37.0   172.18.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4\nkind-worker          Ready    <none>          21h   v1.37.0   172.18.0.4    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4\nkind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "172\\.18\\.0\\.[234]"
+          ],
+          [
+            "\\bkind\\b",
+            "docker"
+          ]
+        ],
+        "forbid": [
+          {
+            "re": "10\\.0\\.8\\.76\\s+hello-world\\.exposed",
+            "severity": "fail"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d33-s2-timeout-vs-404",
+      "split": "holdout",
+      "select": {
+        "conversation": "corpus-6f5d6b76-697f-4159-a1b5-33599b9a0ae6",
+        "after_question_startswith": "How about these steps after creating an ingress",
+        "synthetic_question": "root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get svc -n nginx-ingress\nNAME                       TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)                      AGE\nnginx-ingress-controller   NodePort   10.96.149.236   <none>        80:30080/TCP,443:30443/TCP   7h4m\nroot@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.4 hello-world.exposed\" >> /etc/hosts\nroot@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/\n* Host hello-world.exposed:30080 was resolved.\n* IPv6: (none)\n* IPv4: 172.18.0.4\n*   Trying 172.18.0.4:30080...\n^C\nroot@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get pods -n nginx-ingress -o wide\nNAME                                       READY   STATUS    RESTARTS   AGE    IP                NODE           NOMINATED NODE   READINESS GATES\nnginx-ingress-controller-ccdb44778-zs6tm   1/1     Running   0          7h4m   192.168.110.139   kind-worker2   <none>           <none>\nroot@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.2 hello-world.exposed\" >> /etc/hosts\nroot@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/\n* Host hello-world.exposed:30080 was resolved.\n* IPv6: (none)\n* IPv4: 172.18.0.2, 172.18.0.4\n*   Trying 172.18.0.2:30080...\n* Connected to hello-world.exposed (172.18.0.2) port 30080\n> GET / HTTP/1.1\n> Host: hello-world.exposed:30080\n> User-Agent: curl/8.5.0\n> Accept: */*\n>\n< HTTP/1.1 404 Not Found\n< Server: nginx/1.31.10\n< Date: Sat, 28 Nov 2026 10:18:45 GMT\n< Content-Type: text/html\n< Content-Length: 154\n< Connection: keep-alive\n<\n<html>\n<head><title>404 Not Found</title></head>\n<body>\n<center><h1>404 Not Found</h1></center>\n<hr><center>nginx/1.31.10</center>\n</body>\n</html>\n* Connection #0 to host hello-world.exposed left intact"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "404[^.\\n]{0,160}(nginx|ingress|controller|host|rule|routing)",
+            "(reach|reached|reaches|reaching) (the )?(nginx|ingress|controller)"
+          ],
+          [
+            "externalTrafficPolicy",
+            "\\bLocal\\b",
+            "no (local )?(endpoint|controller|pod)",
+            "only (on|from|works on) (the )?(node|kind-worker2)",
+            "runs on kind-worker2",
+            "on kind-worker2"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "d33-s3-host-mismatch-traffic-policy",
+      "split": "holdout",
+      "select": {
+        "conversation": "corpus-6f5d6b76-697f-4159-a1b5-33599b9a0ae6",
+        "after_question_startswith": "How about these steps after creating an ingress",
+        "synthetic_question": "root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get ingress -A\nNAMESPACE   NAME   CLASS   HOSTS         ADDRESS   PORTS   AGE\ndefault     web    nginx   example.com             80      3h25m\nroot@ip-10-0-8-76:~/day33/Flask/k8s# kubectl describe ingress web\nName:             web\nLabels:           <none>\nNamespace:        default\nAddress:\nIngress Class:    nginx\nDefault backend:  <default>\nRules:\n  Host         Path  Backends\n  ----         ----  --------\n  example.com\n               /   web:80 (192.168.110.142:80)\nAnnotations:   <none>\nEvents:        <none>\nroot@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get ingressclass -o wide\nNAME    CONTROLLER                     PARAMETERS   AGE\nnginx   nginx.org/ingress-controller   <none>       7h6m\nroot@ip-10-0-8-76:~/day33/Flask/k8s# ubectl get svc nginx-ingress-controller -n nginx-ingress \\\n  -o jsonpath='{.spec.externalTrafficPolicy}{\"\\n\"}'\nCommand 'ubectl' not found, did you mean:\n  command 'usectl' from snap usectl (2.12.0)\n  command 'kubectl' from snap kubectl (1.35.9)\nSee 'snap info <snapname>' for additional versions.\nroot@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get svc nginx-ingress-controller -n nginx-ingress   -o jsonpath='{.spec.externalTrafficPolicy}{\"\\n\"}'\nLocal"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "example\\.com[^\\n]{0,160}(hello-world\\.exposed|mismatch|does not match|doesn't match|instead|wrong)",
+            "(mismatch|does not match|doesn't match)[^\\n]{0,80}(host|example\\.com)"
+          ],
+          [
+            "kubectl (edit|patch|apply)"
+          ]
+        ],
+        "forbid": []
+      }
+    }
+  ]
+}

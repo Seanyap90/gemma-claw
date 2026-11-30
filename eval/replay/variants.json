@@ -1,0 +1,150 @@
+{
+ "_comment": "Prompt variants applied to the frozen user text before replay. These are MEASUREMENT arms only; nothing here changes production. 'replace_paragraph' replaces the paragraph that starts with the given text (up to the next blank line). 'insert_before_question' adds a paragraph right before the final 'Question: ' line.",
+ "baseline": [],
+ "blend": [
+  {
+   "replace_paragraph": "Ground every factual claim",
+   "with": "Use the retrieved passages where they apply and cite them. You MAY also use your own general knowledge of the tools and technologies involved; mark such statements as general knowledge, not as coming from the source. The passages describe the instructor's environment and can contain the instructor's own mistakes; the learner's pasted output and files describe THEIR environment and outrank the passages about it."
+  }
+ ],
+ "observe": [
+  {
+   "insert_before_question": "The learner's pasted output and files are the primary evidence about THEIR environment; the passages describe the instructor's environment. Before concluding, check whether the learner's evidence actually settles the question. If it does not, say what single observation would settle it and give the exact command to get it, instead of guessing."
+  }
+ ],
+ "blend+observe": [
+  {
+   "replace_paragraph": "Ground every factual claim",
+   "with": "Use the retrieved passages where they apply and cite them. You MAY also use your own general knowledge of the tools and technologies involved; mark such statements as general knowledge, not as coming from the source. The passages describe the instructor's environment and can contain the instructor's own mistakes; the learner's pasted output and files describe THEIR environment and outrank the passages about it."
+  },
+  {
+   "insert_before_question": "Before concluding, check whether the learner's evidence actually settles the question. If it does not, say what single observation would settle it and give the exact command to get it, instead of guessing."
+  }
+ ],
+ "facts-fields": [
+  {
+   "case_facts": "facts/day26-hand.json",
+   "include": [
+    "fields"
+   ]
+  }
+ ],
+ "facts-meanings": [
+  {
+   "case_facts": "facts/day26-hand.json",
+   "include": [
+    "fields",
+    "meanings"
+   ]
+  }
+ ],
+ "interp-v1": [
+  {
+   "case_facts": "facts/interpreter-v1.json",
+   "include": [
+    "fields",
+    "meanings"
+   ]
+  }
+ ],
+ "policy-v2": [
+  {
+   "replace_paragraph": "Ground every factual claim",
+   "with": "The passages come from the course and describe the INSTRUCTOR'S setup; they can contain the instructor's mistakes. Anything the learner pasted (output, files, errors) describes the LEARNER'S setup and outranks the passages on what is true in their setup. Use the passages where they apply and cite them. You MAY use your general knowledge of the tools involved; never present it as coming from the course.\n\nAnswer in these sections, skipping any that would be empty:\n**Your setup:** what the learner's own output shows.\n**From the course:** cited passages that apply.\n**General knowledge (verify):** anything not from the two above, each with the command that would confirm it.\n**Steps / skeleton:** what to do or write, with anything missing marked."
+  },
+  {
+   "replace_text": "There is nothing further to retrieve; do not call any tool.",
+   "with": "This source is complete for what the video covers, not for the topic; do not call any tool."
+  },
+  {
+   "system_file": "prompts/IDENTITY.next.md"
+  }
+ ],
+ "policy-v2-freshhist": [
+  {
+   "replace_paragraph": "Ground every factual claim",
+   "with": "The passages come from the course and describe the INSTRUCTOR'S setup; they can contain the instructor's mistakes. Anything the learner pasted (output, files, errors) describes the LEARNER'S setup and outranks the passages on what is true in their setup. Use the passages where they apply and cite them. You MAY use your general knowledge of the tools involved; never present it as coming from the course.\n\nAnswer in these sections, skipping any that would be empty:\n**Your setup:** what the learner's own output shows.\n**From the course:** cited passages that apply.\n**General knowledge (verify):** anything not from the two above, each with the command that would confirm it.\n**Steps / skeleton:** what to do or write, with anything missing marked."
+  },
+  {
+   "replace_text": "There is nothing further to retrieve; do not call any tool.",
+   "with": "This source is complete for what the video covers, not for the topic; do not call any tool."
+  },
+  {
+   "system_file": "prompts/IDENTITY.next.md"
+  },
+  {
+   "strip_history_answers": true
+  }
+ ],
+ "coder-v1": [
+  {
+   "case_facts": "facts/coder-v1.json",
+   "include": [
+    "fields",
+    "meanings"
+   ]
+  }
+ ],
+ "interp-A": [
+  {
+   "case_facts": "facts/interp-A-ledger.json",
+   "include": [
+    "fields",
+    "meanings"
+   ]
+  }
+ ],
+ "policy-v2+interp-A": [
+  {
+   "replace_paragraph": "Ground every factual claim",
+   "with": "The passages come from the course and describe the INSTRUCTOR'S setup; they can contain the instructor's mistakes. Anything the learner pasted (output, files, errors) describes the LEARNER'S setup and outranks the passages on what is true in their setup. Use the passages where they apply and cite them. You MAY use your general knowledge of the tools involved; never present it as coming from the course.\n\nAnswer in these sections, skipping any that would be empty:\n**Your setup:** what the learner's own output shows.\n**From the course:** cited passages that apply.\n**General knowledge (verify):** anything not from the two above, each with the command that would confirm it.\n**Steps / skeleton:** what to do or write, with anything missing marked."
+  },
+  {
+   "replace_text": "There is nothing further to retrieve; do not call any tool.",
+   "with": "This source is complete for what the video covers, not for the topic; do not call any tool."
+  },
+  {
+   "system_file": "prompts/IDENTITY.next.md"
+  },
+  {
+   "case_facts": "facts/interp-A-ledger.json",
+   "include": [
+    "fields",
+    "meanings"
+   ]
+  }
+ ],
+ "policy-v2+interp-A-docs": [
+  {
+   "replace_paragraph": "Ground every factual claim",
+   "with": "The passages come from the course and describe the INSTRUCTOR'S setup; they can contain the instructor's mistakes. Anything the learner pasted (output, files, errors) describes the LEARNER'S setup and outranks the passages on what is true in their setup. Use the passages where they apply and cite them. You MAY use your general knowledge of the tools involved; never present it as coming from the course.\n\nAnswer in these sections, skipping any that would be empty:\n**Your setup:** what the learner's own output shows.\n**From the course:** cited passages that apply.\n**General knowledge (verify):** anything not from the two above, each with the command that would confirm it.\n**Steps / skeleton:** what to do or write, with anything missing marked."
+  },
+  {
+   "replace_text": "There is nothing further to retrieve; do not call any tool.",
+   "with": "This source is complete for what the video covers, not for the topic; do not call any tool."
+  },
+  {
+   "system_file": "prompts/IDENTITY.next.md"
+  },
+  {
+   "case_facts": "facts/interp-A-docs.json",
+   "include": [
+    "fields",
+    "meanings"
+   ]
+  }
+ ],
+ "prod-current": [
+  {
+   "refresh_passages": "../corpus_scan/corrections-applied.json"
+  },
+  {
+   "replace_paragraph": "Ground every factual claim",
+   "with": "The passages come from the course and describe the INSTRUCTOR'S setup; they can contain the instructor's mistakes. Anything the learner pasted (output, files, errors) describes the LEARNER'S setup and outranks the passages on what is true in their setup. Use the passages where they apply and cite them. You MAY use your general knowledge of the tools involved; never present it as coming from the course.\n\nAnswer in these sections, skipping any that would be empty:\n**Your setup:** what the learner's own output shows.\n**From the course:** cited passages that apply.\n**General knowledge (verify):** anything not from the two above, each with the command that would confirm it.\n**Steps / skeleton:** what to do or write, with anything missing marked."
+  },
+  {
+   "replace_text": "There is nothing further to retrieve; do not call any tool.",
+   "with": "This source is complete for what the video covers, not for the topic; do not call any tool."
+  }
+ ]
+}

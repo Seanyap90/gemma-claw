@@ -1,0 +1,171 @@
+{
+ "type": "object",
+ "properties": {
+  "values": {
+   "type": "array",
+   "maxItems": 10,
+   "items": {
+    "type": "object",
+    "properties": {
+     "quote": {
+      "type": "string"
+     },
+     "known_limit_or_rule": {
+      "type": "string"
+     },
+     "ok": {
+      "type": "string",
+      "enum": [
+       "yes",
+       "no",
+       "unknown"
+      ]
+     }
+    },
+    "required": [
+     "quote",
+     "known_limit_or_rule",
+     "ok"
+    ]
+   }
+  },
+  "codes": {
+   "type": "array",
+   "maxItems": 5,
+   "items": {
+    "type": "object",
+    "properties": {
+     "quote": {
+      "type": "string"
+     },
+     "meaning": {
+      "type": "string"
+     },
+     "known": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "quote",
+     "meaning",
+     "known"
+    ]
+   }
+  },
+  "case_works": {
+   "type": "object",
+   "properties": {
+    "expected_signs": {
+     "type": "string"
+    },
+    "signs_present": {
+     "type": "string"
+    },
+    "signs_absent": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "expected_signs",
+    "signs_present",
+    "signs_absent"
+   ]
+  },
+  "case_fails": {
+   "type": "object",
+   "properties": {
+    "expected_signs": {
+     "type": "string"
+    },
+    "signs_present": {
+     "type": "string"
+    },
+    "signs_absent": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "expected_signs",
+    "signs_present",
+    "signs_absent"
+   ]
+  },
+  "stronger_case": {
+   "type": "string",
+   "enum": [
+    "works",
+    "fails",
+    "neither"
+   ]
+  },
+  "observations": {
+   "type": "array",
+   "maxItems": 8,
+   "items": {
+    "type": "object",
+    "properties": {
+     "quote": {
+      "type": "string"
+     },
+     "meaning": {
+      "type": "string"
+     },
+     "certainty": {
+      "type": "string",
+      "enum": [
+       "proves",
+       "suggests"
+      ]
+     }
+    },
+    "required": [
+     "quote",
+     "meaning",
+     "certainty"
+    ]
+   }
+  },
+  "reason": {
+   "type": "string"
+  },
+  "verdict": {
+   "type": "string",
+   "enum": [
+    "works",
+    "fails",
+    "partly",
+    "unknown"
+   ]
+  },
+  "uncertain": {
+   "type": "array",
+   "maxItems": 3,
+   "items": {
+    "type": "object",
+    "properties": {
+     "point": {
+      "type": "string"
+     },
+     "command_to_check": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "point",
+     "command_to_check"
+    ]
+   }
+  }
+ },
+ "required": [
+  "values",
+  "codes",
+  "case_works",
+  "case_fails",
+  "stronger_case",
+  "observations",
+  "reason",
+  "verdict",
+  "uncertain"
+ ]
+}

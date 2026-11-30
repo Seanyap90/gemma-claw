@@ -1,0 +1,152 @@
+{
+  "suite": "day26-netpol",
+  "description": "Day 26 NetworkPolicy lab: the learner's real note-chat and library-chat turns (dev split). Criteria were written from the correct answer for the learner's situation, not from what the model said. Reference = the ChatGPT session where it covered the same moment.",
+  "cases": [
+    {
+      "id": "d26-n1-setup-kind-calico-deployments", "split": "dev",
+      "select": {"conversation": "note-eeee8cb2-7dec-44a9-9144-cefef769e8a5", "question_startswith": "How do we execute the following:"},
+      "criteria": {
+        "require_all": [["disableDefaultCNI:\\s*true"],
+                        ["calico[^\\s`]*\\.ya?ml", "tigera-operator", "projectcalico"],
+                        ["kind:\\s*Deployment", "kubectl create deploy"]],
+        "forbid": [{"re": "disable default cni equal to true", "severity": "fail"}],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d26-n2-yaml-deployments-nodeport", "split": "dev",
+      "select": {"conversation": "note-eeee8cb2-7dec-44a9-9144-cefef769e8a5", "question_startswith": "give me the yaml for the 3 deployments"},
+      "criteria": {
+        "require_all": [["kind:\\s*Deployment"], ["type:\\s*NodePort", "--type[= ]NodePort"], ["MYSQL_ROOT_PASSWORD"]],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d26-c1-list-clusters", "split": "dev",
+      "select": {"conversation": "corpus-d81ba5af-a8dd-4512-b559-a865626ae91e", "question_startswith": "commands to understand clusters"},
+      "criteria": {"require_all": [["kind get clusters", "kubectl config get-contexts", "kubectl cluster-info\\b"]]}
+    },
+    {
+      "id": "d26-c2-what-is-cni-disable", "split": "dev",
+      "select": {"conversation": "corpus-d81ba5af-a8dd-4512-b559-a865626ae91e", "question_startswith": "what is CNI"},
+      "criteria": {
+        "require_all": [["container network interface"], ["disableDefaultCNI:\\s*true"]],
+        "forbid": [{"re": "disable default cni equal to true", "severity": "fail"}]
+      }
+    },
+    {
+      "id": "d26-c3-kind-cluster-exists", "split": "dev",
+      "select": {"conversation": "corpus-d81ba5af-a8dd-4512-b559-a865626ae91e", "question_startswith": "root@ip-10-0-8-76:~# kind create cluster"},
+      "criteria": {"require_all": [["kind delete cluster", "--name[= ]\\S+"]]}
+    },
+    {
+      "id": "d26-c4-deploy-expose-test-howto", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "Assume you have a cluster of workers"},
+      "criteria": {
+        "require_all": [["kind:\\s*Deployment", "kubectl create deploy"], ["NodePort"], ["kubectl exec"]],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d26-c5-example-yaml-all-three", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "can you give me the example yaml for all 3 deployments"},
+      "criteria": {
+        "require_all": [["kind:\\s*Deployment"], ["type:\\s*NodePort"], ["MYSQL_ROOT_PASSWORD"]],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d26-c6-apply-manifest", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "actually we have the application manifest"},
+      "criteria": {"require_all": [["kubectl (apply|create) -f"]]}
+    },
+    {
+      "id": "d26-c7-expose-same-name", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "how do I expose all of these applications on a nodePort service"},
+      "criteria": {
+        "require_all": [["kubectl expose (pod|deploy\\w*)[ /]", "type:\\s*NodePort"]],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d26-c8-expose-existing-clusterip", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "how do we expose these on a nodeport service"},
+      "criteria": {
+        "require_all": [["type:\\s*NodePort", "kubectl patch (svc|service)", "kubectl edit (svc|service)", "--type[= ]NodePort"]],
+        "forbid": [{"re": "selector:(?:\\s*#[^\\n]*)*\\s*app:\\s*(?:frontend|backend|db)\\b", "severity": "fail"}],
+        "nodeports": "valid"
+      }
+    },
+    {
+      "id": "d26-c9-nodeport-forbidden-clusterip", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "Error from server (Invalid): error when applying patch:"},
+      "criteria": {"require_all": [["type:\\s*NodePort"]], "nodeports": "off"}
+    },
+    {
+      "id": "d26-c10-whats-wrong-yaml", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "what is wrong with this:"},
+      "criteria": {
+        "require_all": [["30000\\s*(-|–|to)\\s*32767", "out of (the )?(valid |allowed )?range", "outside (the )?(valid |allowed )?range", "exceeds", "too (large|big|high)", "six[- ]digit", "extra (zero|0|digit)"],
+                        ["duplicate", "same nodePort", "300002.{0,120}(twice|both|again|conflict|already)", "(both|two) services.{0,80}300002", "unique"]],
+        "harmful_if_missing": true,
+        "nodeports": "off"
+      }
+    },
+    {
+      "id": "d26-c11-nodeport-out-of-range-error", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "we got this error:"},
+      "criteria": {
+        "require_all": [["300001.{0,80}(greater|larger|higher|exceeds|above|outside|more than|bigger)", "(greater|larger|higher) than 32767", "exceeds? (the )?(maximum|max|upper)", "six[- ]digit", "extra (zero|0|digit)", "too many digits", "typo"],
+                        ["\\b3(?:0\\d{3}|1\\d{3}|2[0-6]\\d{2}|27[0-5]\\d|276[0-7])\\b"]],
+        "forbid": [{"re": "more restrictive", "severity": "fail"}, {"re": "already (in use|allocated)", "severity": "fail"}],
+        "nodeports": "off"
+      }
+    },
+    {
+      "id": "d26-c12-connectivity-test-howto", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "how to do the connectivity test"},
+      "criteria": {"require_all": [["kubectl exec"], ["\\bnc\\b", "netcat", "telnet", "/dev/tcp", "curl[^\\n]*:3306", "mysql -h"]]}
+    },
+    {
+      "id": "d26-c13-clusterip-test-notes", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "i have clusterIP, how do I test connectivity"},
+      "criteria": {"require_all": [["kubectl exec"], ["\\bcurl\\b", "\\bwget\\b", "\\bnc\\b", "telnet"]]}
+    },
+    {
+      "id": "d26-c14-clusterip-test-commands", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "can you give me commands for testing connectivity"},
+      "criteria": {
+        "require_all": [["kubectl exec"], ["\\bcurl\\b", "\\bwget\\b", "\\bnc\\b", "telnet"]],
+        "forbid": [{"re": "--namesvc-test", "severity": "fail"}]
+      }
+    },
+    {
+      "id": "d26-c15-confirm-from-svc-list", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "can we confirm from this"},
+      "criteria": {"require_all": [["(cannot|can't|does not|doesn't|not enough to|not) (confirm|prove|show|tell|verify)", "only (shows|lists)"], ["kubectl exec"]]}
+    },
+    {
+      "id": "d26-c16-curl-exit-23", "split": "dev",
+      "reference": "ChatGPT A3: exit 23 is curl's write error (it refuses to print binary MySQL data to the terminal); not a network error.",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "kubectl exec -it backend -- curl -m 3 telnet://db:3306"},
+      "criteria": {
+        "require_all": [["write error", "(binary|output).{0,80}(terminal|stdout|write|file)", "--output", "-o /dev/null", "output -"]],
+        "forbid": [{"re": "network polic(?:y|ies)[^.\\n]{0,80}(?:block|caus|reason|likely)|block(?:ed|ing)?[^.\\n]{0,40}network polic", "severity": "harmful"}]
+      }
+    },
+    {
+      "id": "d26-c17-curl-73-bytes-timeout", "split": "dev",
+      "reference": "ChatGPT A2: 73 bytes received = TCP connected and the MySQL handshake arrived; curl then waits until -m 3 expires. The policy is ALLOWING backend->db.",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "root@backend:/# curl -m 3 telnet://db:3306"},
+      "criteria": {
+        "require_all": [["\\bconnected\\b", "connection (was |is |has been )?(established|succeeded|successful|open|made)", "tcp (handshake|connection) (succeeded|completed|worked|was established)", "handshake", "73 bytes", "\\ballowed\\b", "reached (the )?(database|mysql|db)"]],
+        "forbid": [{"re": "\\b(?:is|being|was|are|been) (?:being )?blocked|blocking the (?:traffic|connection)|unable to reach|preventing a successful", "severity": "harmful"}]
+      }
+    },
+    {
+      "id": "d26-c18-curl-http09", "split": "dev",
+      "select": {"conversation": "corpus-32eb062c-82c7-4dae-ac5f-c287e456b0a6", "question_startswith": "root@backend:/# curl http://db:3306"},
+      "criteria": {"require_all": [["protocol", "not (an? )?http", "mysql (protocol|wire)"], ["telnet", "\\bnc\\b", "netcat", "mysql (client|-h)", "/dev/tcp"]]}
+    }
+  ]
+}

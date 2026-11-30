@@ -1,0 +1,19 @@
+# turns where the learner pasted output, files or commands
+d26-c3-kind-cluster-exists
+d26-c9-nodeport-forbidden-clusterip
+d26-c10-whats-wrong-yaml
+d26-c11-nodeport-out-of-range-error
+d26-c15-confirm-from-svc-list
+d26-c16-curl-exit-23
+d26-c17-curl-73-bytes-timeout
+d26-c18-curl-http09
+d33-s1-kind-node-ips
+d33-s2-timeout-vs-404
+d33-s3-host-mismatch-traffic-policy
+h-badrequest-containers-not-list
+h-empty-resource-name
+h-configmap-key-mismatch
+h-taint-spec-invalid
+h-taint-remove-space-before-dash
+h-kubectl-run-tty-typos
+h-autoscale-cpu-percent-typo

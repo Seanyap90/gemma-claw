@@ -1,0 +1,110 @@
+{
+ "type": "object",
+ "properties": {
+  "lines": {
+   "type": "array",
+   "maxItems": 12,
+   "items": {
+    "type": "object",
+    "properties": {
+     "quote": {
+      "type": "string"
+     },
+     "position": {
+      "type": "string",
+      "enum": [
+       "early",
+       "middle",
+       "last"
+      ]
+     },
+     "shows": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "quote",
+     "position",
+     "shows"
+    ]
+   }
+  },
+  "furthest_point": {
+   "type": "string"
+  },
+  "how_it_ended": {
+   "type": "string"
+  },
+  "same_story": {
+   "type": "boolean"
+  },
+  "observations": {
+   "type": "array",
+   "maxItems": 8,
+   "items": {
+    "type": "object",
+    "properties": {
+     "quote": {
+      "type": "string"
+     },
+     "meaning": {
+      "type": "string"
+     },
+     "certainty": {
+      "type": "string",
+      "enum": [
+       "proves",
+       "suggests"
+      ]
+     }
+    },
+    "required": [
+     "quote",
+     "meaning",
+     "certainty"
+    ]
+   }
+  },
+  "reason": {
+   "type": "string"
+  },
+  "verdict": {
+   "type": "string",
+   "enum": [
+    "works",
+    "fails",
+    "partly",
+    "unknown"
+   ]
+  },
+  "uncertain": {
+   "type": "array",
+   "maxItems": 3,
+   "items": {
+    "type": "object",
+    "properties": {
+     "point": {
+      "type": "string"
+     },
+     "command_to_check": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "point",
+     "command_to_check"
+    ]
+   }
+  }
+ },
+ "required": [
+  "lines",
+  "furthest_point",
+  "how_it_ended",
+  "same_story",
+  "observations",
+  "reason",
+  "verdict",
+  "uncertain"
+ ]
+}

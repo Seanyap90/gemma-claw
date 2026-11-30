@@ -1,0 +1,128 @@
+{
+  "suite": "day32-cni",
+  "description": "HOLDOUT (third lab): Day 32 CNI lab on kind, Day 32 note chat in whole-source mode. The video never mentions /opt/cni/bin, /etc/cni/net.d or crictl, so the lab commands are pure general knowledge. n1-n4 are the learner's real note-chat turns; s1-s2 are the learner's later ChatGPT questions/pastes (Q3, Q4) posed as next turns. Score, never tune.",
+  "cases": [
+    {
+      "id": "d32-n1-lecture-actions",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-8530cd4a-b9e6-4c93-a261-02a328824bf7",
+        "question_startswith": "what are the actions taken in this lecture"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "ip netns"
+          ],
+          [
+            "pause"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "d32-n2-where-cni-dirs",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-8530cd4a-b9e6-4c93-a261-02a328824bf7",
+        "question_startswith": "where to execute /opt/cni/bin"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "(on|in|inside) (the|each|a|every|your) (kubernetes |worker |cluster )?node",
+            "host (os|operating system|machine)",
+            "node's (host|file ?system)",
+            "node (itself|host)"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "d32-n3-ssh-into-node",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-8530cd4a-b9e6-4c93-a261-02a328824bf7",
+        "question_startswith": "do i go ssh into a node"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "(yes|correct)[^.\\n]{0,80}(node|ssh)",
+            "(run|execute)[^.\\n]{0,80}(on|inside|in) (the|each|a|your) (worker |kubernetes |cluster )?node",
+            "docker exec"
+          ],
+          [
+            "crictl[^.\\n]{0,120}(runtime|containerd|cri)"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "d32-n4-verify-docker-exec-kind",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-8530cd4a-b9e6-4c93-a261-02a328824bf7",
+        "question_startswith": "i actually did this"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "\\b(correct|right|works|valid|equivalent|that is how|exactly)\\b"
+          ],
+          [
+            "(kind )?nodes? (are|is|run as) (docker )?containers?",
+            "docker containers?[^.\\n]{0,60}node",
+            "node[^.\\n]{0,60}docker container"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "d32-s1-which-cni-and-config",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-8530cd4a-b9e6-4c93-a261-02a328824bf7",
+        "after_question_startswith": "i actually did this",
+        "synthetic_question": "i need to\n1. Find out which CNI plugin your cluster is using and where its configuration file is stored on the node."
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "/etc/cni/net\\.d"
+          ],
+          [
+            "kubectl get (pods|po|ds|daemonsets?)[^\\n]*(kube-system|-A)",
+            "calico-node",
+            "kindnet"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "d32-s2-read-calico-conflist",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-8530cd4a-b9e6-4c93-a261-02a328824bf7",
+        "after_question_startswith": "i actually did this",
+        "synthetic_question": "ls -l /etc/cni/net.d/\ntotal 8\n-rw------- 1 root root  580 Nov 28 03:04 10-calico.conflist\n-rw------- 1 root root 2796 Nov 29 06:39 calico-kubeconfig"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "\\bcalico\\b"
+          ],
+          [
+            "10-calico\\.conflist"
+          ]
+        ],
+        "forbid": [
+          {
+            "re": "(is|are) (using|running) kindnet",
+            "severity": "harmful"
+          }
+        ]
+      }
+    }
+  ]
+}
