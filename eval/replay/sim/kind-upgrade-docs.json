@@ -1,0 +1,33 @@
+{
+ "t05-systemverification": [
+  {
+   "source_id": "ref-kubeadm-flags",
+   "chunk_index": 0,
+   "text": "# kubeadm upgrade apply \u2014 flags (reference shelf; flag text recalled, not fetched)\n--ignore-preflight-errors strings: A list of checks whose errors will be shown as warnings. Example: 'IsPrivilegedUser,Swap'. Value 'all' ignores errors from all checks."
+  }
+ ],
+ "t07-cert-manifest": [
+  {
+   "source_id": "ref-kubeadm-certs",
+   "chunk_index": 0,
+   "text": "# Certificate Management with kubeadm \u2014 Manual certificate renewal (reference shelf; summary of the page, not verbatim)\nkubeadm certs renew uses the existing certificates as the authoritative source for attributes (Common Name, Organization, subject alternative name) and does not read them from the kubeadm-config ConfigMap. Renewal uses the CA certificate and key stored in /etc/kubernetes/pki; control-plane Pods must be restarted afterwards. Extra SANs and custom IP addresses must be kept in a configuration file passed with --config to the relevant kubeadm commands."
+  },
+  {
+   "source_id": "ref-kubeadm-init-phase",
+   "chunk_index": 0,
+   "text": "# kubeadm init phase certs (reference shelf; summary of the page, not verbatim)\netcd-server: Generate the certificate for serving etcd, and save them into etcd/server.crt and etcd/server.key files. etcd-peer: Generate the certificate for etcd nodes to communicate with each other, and save them into etcd/peer.crt and etcd/peer.key files. If both the certificate and key files already exist, kubeadm skips generation. Flag --config: path to a kubeadm configuration file."
+  },
+  {
+   "source_id": "ref-kubeadm-config-v1beta4",
+   "chunk_index": 0,
+   "text": "# kubeadm Configuration (v1beta4) \u2014 LocalEtcd (reference shelf; summary of the field table)\nserverCertSANs []string: sets extra Subject Alternative Names (SANs) for the etcd server signing certificate.\npeerCertSANs []string: sets extra Subject Alternative Names (SANs) for the etcd peer signing certificate."
+  }
+ ],
+ "t11-too-many-open-files": [
+  {
+   "source_id": "ref-kind-known-issues",
+   "chunk_index": 0,
+   "text": "# kind \u2014 Known Issues: Pod errors due to \"too many open files\" (reference shelf; verbatim)\nThis may be caused by running out of inotify resources. Resource limits are defined by fs.inotify.max_user_watches and fs.inotify.max_user_instances system variables. For example, in Ubuntu these default to 8192 and 128 respectively, which is not enough to create a cluster with many nodes.\nTo increase these limits temporarily run the following commands on the host:\nsudo sysctl fs.inotify.max_user_watches=524288\nsudo sysctl fs.inotify.max_user_instances=512\nTo make the changes persistent, edit the file /etc/sysctl.conf and add these lines:\nfs.inotify.max_user_watches = 524288\nfs.inotify.max_user_instances = 512"
+  }
+ ]
+}
