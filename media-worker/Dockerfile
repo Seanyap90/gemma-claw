@@ -53,8 +53,9 @@ COPY extractors/ /app/extractors/
 # IV2-3-2: pdf_born's fetcher (fetchers/) and extractor dispatch
 # (extractors/pdf_born.py, docx.py, ppt.py) are already picked up by the
 # directory-wide COPYs above.
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY requirements.txt constraints.txt /app/
+# constraints.txt pins every package to the live image's versions (reproducible rebuilds).
+RUN pip install --no-cache-dir -r /app/requirements.txt -c /app/constraints.txt
 # Same-container pure-function regression suites (CKO A2), run via
 # `docker exec media-worker python3 /app/test_*.py` -- not imported by
 # server.py, but kept in the image so that workflow needs no extra step.
@@ -65,7 +66,7 @@ COPY test_retrieval_units.py test_locator_units.py test_registry_units.py \
      test_manifest_validation_units.py test_capability_promotion_stale_units.py \
      test_decide_units.py test_diagnosis_units.py test_diagnosis_cli_units.py \
      test_correction_anchors_units.py test_correction_anchors_server_units.py \
-     test_visual_fallback_units.py /app/
+     test_visual_fallback_units.py test_interpret_paste_units.py /app/
 RUN python -c "import sqlite3, sqlite_vec; c=sqlite3.connect(':memory:'); \
     c.enable_load_extension(True); sqlite_vec.load(c); \
     c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')"     # FTS5 + vec both present
