@@ -54,8 +54,16 @@ class Episode:
             out += [KV(**kv) for kv in t.get(field, [])]
         return out
 
-    def artifact_kv(self):
-        for t in reversed(self.data.get("turns", [])):
+    def _from(self, latest_only):
+        """Turns to search for a file, newest first. latest_only: just the most recent recorded
+        turn -- once the learner pastes something new, a file from an older paste turn is no
+        longer the one they are working on (kind upgrade lab: a YAML pasted at turn 9 kept
+        producing a 'computed fix' at turn 11)."""
+        turns = list(reversed(self.data.get("turns", [])))
+        return turns[:1] if latest_only else turns
+
+    def artifact_kv(self, latest_only=False):
+        for t in self._from(latest_only):
             if t.get("artifact_kv"):
                 return [KV(**kv) for kv in t["artifact_kv"]]
         return []
@@ -66,16 +74,27 @@ class Episode:
     def observed_text(self):
         return "\n".join(t.get("observed_text", "") for t in self.data.get("turns", []))
 
-    def artifact_texts(self):
+    def artifact_texts(self, latest_only=False):
         """The most recent turn's file texts (recorded only when computed
         fixes are on): [{kind, lang, text}]."""
-        for t in reversed(self.data.get("turns", [])):
+        for t in self._from(latest_only):
             if t.get("artifact_texts"):
                 return t["artifact_texts"]
         return []
 
     def findings(self):
         return [f for t in self.data.get("turns", []) for f in t.get("findings", [])]
+
+    def findings_of_last(self, n):
+        """Findings of the n most recent recorded turns, oldest first."""
+        return [f for t in self.data.get("turns", [])[-n:] for f in t.get("findings", [])]
+
+    def last_findings(self, within):
+        """The findings of the most recent turn that had any, looking back `within` turns."""
+        for t in reversed(self.data.get("turns", [])[-within:]):
+            if t.get("findings"):
+                return list(t["findings"])
+        return []
 
 
 class EpisodeStore:

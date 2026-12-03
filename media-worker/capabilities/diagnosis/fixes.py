@@ -91,6 +91,7 @@ class Ref:
     depth: int
     excluded: set = field(default_factory=set)   # own key + enclosing keys
     declares: bool = False                       # `name: x` declares x rather than pointing at it
+    group: object = None                         # the list this item sits in (YAML/JSON sequences)
 
 
 @dataclass
@@ -99,6 +100,7 @@ class Model:
     names: dict = field(default_factory=dict)     # value of a `name:` field -> its line
     structural: set = field(default_factory=set)  # a YAML file's top-level keys: its shape, not things to point at
     refs: list = field(default_factory=list)
+    literal_lists: set = field(default_factory=set)  # lists holding a non-name item: values, not references
 
     def define(self, key, line):
         if key and key not in self.keys:
@@ -117,8 +119,11 @@ YAML_KEY_RE = re.compile(r"^(\s*)(-\s+)?([\w.\-/\"']+)\s*:(?:\s+(.*))?$")
 YAML_ITEM_RE = re.compile(r"""^(\s*)-\s+(["']?)([^\s:#"'{}\[\],]+)\2\s*(?:#.*)?$""")
 
 
+LIST_ITEM_RE = re.compile(r"^(\s*)-\s+(\S.*)$")
+
+
 def _yaml(model, text):
-    for doc in re.split(r"(?m)^---\s*$", text):
+    for d, doc in enumerate(re.split(r"(?m)^---\s*$", text)):
         stack = []   # (indent of the key, key)
         for line in doc.splitlines():
             if not line.strip() or line.lstrip().startswith("#"):
@@ -148,7 +153,17 @@ def _yaml(model, text):
                 while stack and stack[-1][0] >= indent:
                     stack.pop()
                 path = [k for _, k in stack]
-                model.refs.append(Ref(m.group(3), line.strip(), len(path), set(path)))
+                group = (d, tuple(path), indent)
+                model.refs.append(Ref(m.group(3), line.strip(), len(path), set(path), group=group))
+                if not is_identifier(m.group(3)):
+                    model.literal_lists.add(group)
+                continue
+            m = LIST_ITEM_RE.match(line)
+            if m:   # a scalar item the item pattern cannot read (quoted, `::1`, ...): not a name
+                indent = len(m.group(1)) + 2
+                while stack and stack[-1][0] >= indent:
+                    stack.pop()
+                model.literal_lists.add((d, tuple(k for _, k in stack), indent))
 
 
 def _json(model, obj, path=()):
@@ -161,9 +176,14 @@ def _json(model, obj, path=()):
             elif isinstance(v, str):
                 model.refs.append(Ref(v, f'"{k}": {json.dumps(v)}', len(path), set(path) | {str(k)}))
     elif isinstance(obj, list):
+        group = ("json", id(obj))
         for v in obj:
             if isinstance(v, str):
-                model.refs.append(Ref(v, json.dumps(v), len(path), set(path)))
+                model.refs.append(Ref(v, json.dumps(v), len(path), set(path), group=group))
+                if not is_identifier(v):
+                    model.literal_lists.add(group)
+            elif isinstance(v, (int, float, bool)) or v is None:
+                model.literal_lists.add(group)
             else:
                 _json(model, v, path)
 
@@ -321,6 +341,11 @@ def reference_fixes(model, state_text, error_lines):
     out, fixed_values = [], {}
     by_value = {}
     for r in model.refs:
+        # An item of a list that also holds non-names (`- localhost` next to `- 127.0.0.1`) is a
+        # value, not a pointer to something the file defines (kind upgrade lab: certSANs `localhost`
+        # was "fixed" to the nearby key `local`).
+        if r.group is not None and r.group in model.literal_lists:
+            continue
         if is_identifier(r.value) and (r.depth >= 2) and r.value.lower() not in lowered \
                 and not _mentioned(r.value, state_text):
             by_value.setdefault(r.value, []).append(r)
@@ -350,10 +375,15 @@ def reference_fixes(model, state_text, error_lines):
         recheck = (f"`{cand}` is defined in the learner's file (`{_short(defined[cand])}`); `{value}` is "
                    f"not defined in anything they showed" + (f", and their error names `{value}`" if named else ""))
         changes = "; ".join(f"`{o}` to `{n}`" for o, n in subs)
-        f = _finding("dangling_reference", recheck,
-                     f"`{value}` is referenced but never defined; the nearest defined name is `{cand}`. "
-                     f"In the learner's file, change {changes}.",
-                     {"old": value, "new": cand, "lines": [o for o, _ in subs]})
+        body = (f"`{value}` is referenced but never defined; the nearest defined name is `{cand}`. "
+                f"In the learner's file, change {changes}.")
+        f = _finding("dangling_reference", recheck, body, {"old": value, "new": cand, "lines": [o for o, _ in subs]})
+        if not named:
+            # Nothing the learner observed points at this: it is the file's shape alone. State it as
+            # a hypothesis to check, not as verified evidence (LAB-GAP-PROGRAM.md 5.2: a file shows
+            # what they wrote; whether it is wrong is for checks and docs to decide).
+            f["text"] = ("Possible fix (from the file's shape only; nothing the learner showed confirms it -- "
+                         f"check before stating it as the cause; {recheck}): {body}")
         f["refs"]["checks"] = checks
         out.append(f)
         fixed_values[value] = cand

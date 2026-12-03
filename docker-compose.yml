@@ -160,6 +160,8 @@ services:
       - DIAGNOSIS_EVIDENCE_PRECEDENCE=${DIAGNOSIS_EVIDENCE_PRECEDENCE:-0}
       - DIAGNOSIS_FIX_SIGNAL=${DIAGNOSIS_FIX_SIGNAL:-0}
       - DIAGNOSIS_CLI_CHECKS=${DIAGNOSIS_CLI_CHECKS:-0}
+      # Earlier-turn evidence only while it still bears on the turn (kind upgrade lab). 0=off (DD-3 behaviour).
+      - DIAGNOSIS_EVIDENCE_RECENCY=${DIAGNOSIS_EVIDENCE_RECENCY:-0}
       # Interpreter A (LAB-GAP-PROGRAM.md 11.2): POST /diagnosis/interpreter runs the
       # promoted interpret_paste capability on paste turns. 0=off (empty block, no run).
       - DIAGNOSIS_INTERPRETER=${DIAGNOSIS_INTERPRETER:-0}

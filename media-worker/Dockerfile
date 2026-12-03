@@ -66,7 +66,7 @@ COPY test_retrieval_units.py test_locator_units.py test_registry_units.py \
      test_manifest_validation_units.py test_capability_promotion_stale_units.py \
      test_decide_units.py test_diagnosis_units.py test_diagnosis_cli_units.py \
      test_correction_anchors_units.py test_correction_anchors_server_units.py \
-     test_visual_fallback_units.py test_interpret_paste_units.py /app/
+     test_visual_fallback_units.py test_interpret_paste_units.py test_diagnosis_recency_units.py /app/
 RUN python -c "import sqlite3, sqlite_vec; c=sqlite3.connect(':memory:'); \
     c.enable_load_extension(True); sqlite_vec.load(c); \
     c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')"     # FTS5 + vec both present

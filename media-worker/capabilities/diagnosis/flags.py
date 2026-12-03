@@ -16,6 +16,10 @@ test_diagnosis_fixes_units.py).
   DIAGNOSIS_CLI_CHECKS       generic command-line checks (cli.py): parser-error
                              token, flag shape, course-command diff; tool
                              knowledge only from optional vocab/cli/*.json packs
+  DIAGNOSIS_EVIDENCE_RECENCY  earlier-turn evidence only while it still bears on the
+                             turn: a follow-up gets the last paste turn's findings; a new
+                             paste gets earlier findings only if they name something in
+                             it; an episode file only from the previous paste turn
   DIAGNOSIS_INTERPRETER      POST /diagnosis/interpreter runs interpret_paste on
                              paste turns (interpreter A, LAB-GAP-PROGRAM.md 11.2);
                              also needs the capability promoted
@@ -28,6 +32,7 @@ EVIDENCE_PRECEDENCE = "DIAGNOSIS_EVIDENCE_PRECEDENCE"
 FIX_SIGNAL = "DIAGNOSIS_FIX_SIGNAL"
 CLI_CHECKS = "DIAGNOSIS_CLI_CHECKS"
 INTERPRETER = "DIAGNOSIS_INTERPRETER"
+EVIDENCE_RECENCY = "DIAGNOSIS_EVIDENCE_RECENCY"
 _ON = ("1", "true", "yes", "on")
 
 
