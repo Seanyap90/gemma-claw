@@ -1872,6 +1872,21 @@ def validate_manifest(doc):
     # ADR-CR4), never a manifest-supplied one.
     if scope not in ALLOWED_SCOPES:
         raise ManifestError("invalid_scope", str(scope))
+    # 2026-11-23 (one note generator): a `source`-scope manifest may also accept a document's text
+    # directly (uploads the CKO does not ingest: pasted text, docx read client-side, transcribed
+    # audio). `provides` names the stage output the text stands in for; the stages up to and
+    # including the one producing it are skipped for such a run. Not a new scope -- the scope
+    # taxonomy stays fixed (ADR-CR4); this is an alternative input to the same pipeline.
+    text_input = inp.get("text_input")
+    if text_input is not None:
+        stage_outputs = [s.get("output_as") for s in (doc.get("stages") or []) if isinstance(s, dict)]
+        if scope != "source" or not isinstance(text_input, dict):
+            raise ManifestError("invalid_text_input")
+        if not isinstance(text_input.get("provides"), str) or text_input["provides"] not in stage_outputs:
+            raise ManifestError("invalid_text_input_provides")
+        mc = text_input.get("max_chars")
+        if not isinstance(mc, int) or isinstance(mc, bool) or not (1 <= mc <= 2_000_000):
+            raise ManifestError("invalid_text_input_max_chars")
 
     out = doc.get("output")
     if not isinstance(out, dict) or not isinstance(out.get("type"), str) or not out.get("type"):
@@ -1952,6 +1967,25 @@ def validate_manifest(doc):
                 if not isinstance(schema_ref, str) or not schema_ref:
                     raise ManifestError("invalid_schema_ref", f"stage {i}")
                 _resolve_registry_ref(schema_ref)
+            mr = stage.get("map_reduce")
+            if mr is not None:
+                if not isinstance(mr, dict):
+                    raise ManifestError("invalid_map_reduce", f"stage {i}")
+                src = mr.get("source")
+                if not isinstance(src, str) or not src:
+                    raise ManifestError("missing_map_reduce_source", f"stage {i}")
+                for ref in ("single_prompt_ref", "section_prompt_ref", "frame_prompt_ref"):
+                    if not isinstance(mr.get(ref), str) or not mr.get(ref):
+                        raise ManifestError(f"missing_map_reduce_{ref}", f"stage {i}")
+                    _resolve_registry_ref(mr[ref])
+                for f, lo, hi in (("chunk_tokens", 500, 32000), ("overlap_tokens", 0, 2000),
+                                  ("section_max_tokens", 1, 32000), ("frame_max_tokens", 1, 32000),
+                                  ("frame_max_input_tokens", 1, 32000), ("call_timeout_sec", 1, 900),
+                                  ("seed", 0, 2 ** 31 - 1), ("retry_seed_offset", 1, 2 ** 20),
+                                  ("coverage_min_ts", 1, 1000)):
+                    v = mr.get(f)
+                    if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not (lo <= v <= hi)):
+                        raise ManifestError(f"invalid_map_reduce_{f}", f"stage {i}")
             for field, lo, hi in (("max_tokens", 1, 32000), ("temperature", 0, 2),
                                   ("dry_multiplier", 0, 10), ("repeat_penalty", 0, 10)):
                 v = stage.get(field)
@@ -2204,11 +2238,226 @@ def _run_stage_retrieve(stage, context, manifest, input_data, run_id):
     return {"results": results} if results else None
 
 
+def estimate_tokens(text):
+    """frontend/src/lib/generation/chunk.ts estimateTokens: ceil(chars / 4)."""
+    return -(-len(text) // 4)
+
+
+def _split_units(text, max_chars):
+    """Port of chunk.ts splitUnits: paragraphs, then sentences, then hard slices."""
+    out = []
+    for p in re.split(r"\n\s*\n", text):
+        if len(p) <= max_chars:
+            if p.strip():
+                out.append(p.strip())
+            continue
+        buf = ""
+        for s_ in re.split(r"(?<=[.!?])\s+", p):
+            if len(s_) > max_chars:
+                if buf.strip():
+                    out.append(buf.strip())
+                buf = ""
+                for i in range(0, len(s_), max_chars):
+                    out.append(s_[i:i + max_chars])
+                continue
+            if len(buf) + len(s_) + 1 > max_chars:
+                if buf.strip():
+                    out.append(buf.strip())
+                buf = ""
+            buf += (" " if buf else "") + s_
+        if buf.strip():
+            out.append(buf.strip())
+    return out
+
+
+def chunk_by_tokens(text, max_tokens, overlap_tokens=0):
+    """Chunks of at most max_tokens (chars/4), breaking on paragraphs, then sentences, then hard
+    slices, with `overlap_tokens` carried from the tail of the previous chunk. Originally a port of
+    the frontend's chunkByTokens (removed 2026-11-23 with the client note generator); the
+    testdata_chunk/ fixtures captured from it remain the parity reference."""
+    max_chars = max(200, max_tokens * 4)
+    if len(text) <= max_chars:
+        return [text] if text.strip() else []
+    chunks, cur = [], ""
+    for u in _split_units(text, max_chars):
+        if cur and len(cur) + len(u) + 2 > max_chars:
+            chunks.append(cur.strip())
+            ov = overlap_tokens * 4
+            cur = (cur[-ov:] + "\n\n") if ov > 0 else ""
+        cur += ("\n\n" if cur else "") + u
+    if cur.strip():
+        chunks.append(cur.strip())
+    return chunks
+
+
+def _strip_fence(md):
+    """Port of noteMarkdown.ts stripFence: unwrap a code fence that wraps the ENTIRE answer."""
+    m = re.match(r"^```[\w+-]*\r?\n([\s\S]*?)\r?\n```$", md.strip())
+    return m.group(1) if m else md
+
+
+def call_text_llm_plain(system, user, max_tokens, temperature, timeout=240, seed=None):
+    """Free-text completion (no response_format) with the production grounded-turn sampler
+    (dry_multiplier 0, repeat_penalty 1.0, thinking off -- commit c87a335: without it E4B
+    garbles identifiers). One blind retry, like call_text_llm. Returns text or None.
+    `seed` set -> repeatable call: the seed is sent AND the prompt cache is bypassed
+    (cache_prompt false). Probe 2026-11-23 (eval/runs/notes-rerun4-20261123): with a seed but a
+    warm cache, cold vs warm prefill diverged (26 vs 12 timestamps); seed + no cache was
+    bit-identical 3/3 at temp 0 and 0.2."""
+    req = {"model": LLAMA_MODEL_NAME, "temperature": temperature, "max_tokens": max_tokens,
+           "dry_multiplier": 0.0, "repeat_penalty": 1.0,
+           "chat_template_kwargs": {"enable_thinking": False},
+           "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    if seed is not None:
+        req["seed"] = int(seed)
+        req["cache_prompt"] = False
+    for _ in range(2):
+        try:
+            r = requests.post(f"{LLAMA_URL}/v1/chat/completions", json=req, timeout=timeout)
+            r.raise_for_status()
+            text = (r.json()["choices"][0]["message"]["content"] or "").strip()
+            if text:
+                return text
+        except Exception:  # noqa: BLE001 - blind retry, then None (degrade)
+            continue
+    return None
+
+
+_NOTE_TS_RE = re.compile(r"(\d{2,}):([0-5]\d)")
+_NOTE_ANCHOR_RE = re.compile(r"\[(\d{2,}:[0-5]\d(?:\s*,\s*\d{2,}:[0-5]\d)*)\]")   # [mm:ss] or [mm:ss, mm:ss, ...]
+_NOTE_WINDOW_RE = re.compile(r"^=== WINDOW \d+/\d+ — \[(\d{2,}):([0-5]\d)\]–\[(\d{2,}):([0-5]\d)\] ===$", re.M)
+
+
+def _note_ts_secs(text):
+    """Distinct [mm:ss] anchors in `text`, as seconds (mm is never wrapped at 60). A bracketed list
+    `[10:31, 10:40]` counts each member (the section notes write both forms)."""
+    return {int(m) * 60 + int(s) for grp in _NOTE_ANCHOR_RE.findall(text or "")
+            for m, s in _NOTE_TS_RE.findall(grp)}
+
+
+def _required_windows(chunk, min_ts):
+    """The WINDOW spans (lo, hi) whose header is in this chunk AND whose content inside this chunk
+    carries >= min_ts distinct anchors. A window that only starts at the chunk's tail, or one
+    marked "(no indexed content ...)", has fewer and is not required."""
+    heads = list(_NOTE_WINDOW_RE.finditer(chunk))
+    out = []
+    for k, h in enumerate(heads):
+        seg = chunk[h.end(): heads[k + 1].start() if k + 1 < len(heads) else len(chunk)]
+        if len(_note_ts_secs(seg)) >= min_ts:
+            lo = int(h.group(1)) * 60 + int(h.group(2))
+            hi = int(h.group(3)) * 60 + int(h.group(4))
+            out.append((lo, hi))
+    return out
+
+
+def _uncovered(windows, md):
+    """Required windows with no anchor of `md` inside [lo, hi)."""
+    secs = _note_ts_secs(md)
+    return [(lo, hi) for lo, hi in windows if not any(lo <= s < hi for s in secs)]
+
+
+_TAKEAWAYS_RE = re.compile(r"^#{1,6}\s*Key Takeaways\s*$", re.M | re.I)
+
+
+def _parse_frame(frame, allowed_secs):
+    """Split the frame call's answer into (overview, takeaway_lines). Headings are dropped from the
+    overview (the sections own the note's structure); a takeaway citing an anchor that is not in
+    the sections is dropped (it cannot be grounded -- AbsenceBench: models cannot be trusted to
+    check this themselves, so it is checked here)."""
+    if not frame:
+        return "", []
+    m = _TAKEAWAYS_RE.search(frame)
+    head, tail = (frame[:m.start()], frame[m.end():]) if m else (frame, "")
+    overview = "\n".join(l for l in head.strip().splitlines() if not l.lstrip().startswith("#")).strip()
+    take = []
+    for l in tail.strip().splitlines():
+        if not re.match(r"^\s*[-*]\s+\S", l):
+            continue
+        if _note_ts_secs(l) - allowed_secs:
+            continue
+        take.append(l.rstrip())
+    return overview, take
+
+
+def _run_llm_map_reduce(stage, context):
+    """generate_notes v3 (2026-11-23): whole-video notes, repeatable, and no call ever re-emits
+    the note. v2's REDUCE (a model call rewriting all section notes) is gone: it cut Day 33's
+    sections to ~half and lost 33-46 of 103 anchors 3/3 times (output plateaus regardless of
+    input -- eval/runs/notes-rerun4-20261123/REPORT.md).
+      1. One chunk -> single_prompt_ref; else each chunk -> section_prompt_ref (sequential).
+         Every call carries a fixed seed and bypasses the prompt cache (call_text_llm_plain).
+      2. Coverage: a chunk's required WINDOWs with no anchor in its notes -> that call is re-run
+         ONCE with seed + retry_seed_offset; the run covering more windows wins, ties keep the
+         first. Both seeds are fixed, so the result stays repeatable.
+      3. Sections are kept VERBATIM, joined in order (the shape v2 already shipped whenever the
+         sections exceeded the reduce budget).
+      4. frame_prompt_ref writes ONLY an overview paragraph + Key Takeaways from the sections; a
+         failed / unparseable frame call degrades to the sections alone.
+    A failed section fails the note (None). Output: {output_field: markdown}."""
+    mr = stage["map_reduce"]
+    name, _, field = mr["source"].partition(".")
+    src = context.get(name)
+    text = (src.get(field) if isinstance(src, dict) else src) or ""
+    if not text.strip():
+        return None
+    chunks = chunk_by_tokens(text, mr.get("chunk_tokens", 6000), mr.get("overlap_tokens", 150))
+    temp = stage.get("temperature", 0.2)
+    timeout = mr.get("call_timeout_sec", 240)
+    seed = mr.get("seed", 1123)
+    retry_off = mr.get("retry_seed_offset", 1000)
+    min_ts = mr.get("coverage_min_ts", 3)
+
+    def run(ref, ctx, max_tokens, s):
+        system_tpl, user_tpl = _load_prompt(ref)
+        out = call_text_llm_plain(_resolve_template(system_tpl, ctx), _resolve_template(user_tpl, ctx),
+                                  max_tokens, temp, timeout, seed=s)
+        return _strip_fence(out).strip() if out is not None else None
+
+    def covered_run(ref, ctx, max_tokens, chunk, i):
+        md = run(ref, ctx, max_tokens, seed + i)
+        if md is None:
+            return None
+        need = _required_windows(chunk, min_ts)
+        miss = _uncovered(need, md)
+        if miss:
+            alt = run(ref, ctx, max_tokens, seed + retry_off + i)
+            if alt is not None and len(_uncovered(need, alt)) < len(miss):
+                md = alt
+        return md
+
+    out_field = mr.get("output_field", "markdown")
+    if len(chunks) <= 1:
+        md = covered_run(mr["single_prompt_ref"], {"chunk": {"text": text}},
+                         stage.get("max_tokens", 16000), text, 0)
+        return {out_field: md} if md else None
+    parts = []
+    for i, c in enumerate(chunks):
+        md = covered_run(mr["section_prompt_ref"], {"section": {"index": i + 1, "total": len(chunks)},
+                                                    "chunk": {"text": c}},
+                         mr.get("section_max_tokens", 4000), c, i)
+        if md is None:
+            return None
+        parts.append(md)
+    sections = "\n\n".join(parts)
+    frame_in = sections
+    if estimate_tokens(frame_in) > mr.get("frame_max_input_tokens", 20000):
+        frame_in = "\n".join(l for l in sections.splitlines() if l.lstrip().startswith("#"))
+    frame = run(mr["frame_prompt_ref"], {"sections": {"text": frame_in}},
+                mr.get("frame_max_tokens", 1200), seed + len(chunks))
+    overview, take = _parse_frame(frame, _note_ts_secs(sections))
+    pieces = ([overview] if overview else []) + [sections]
+    if take:
+        pieces.append("## Key Takeaways\n" + "\n".join(take))
+    return {out_field: "\n\n".join(pieces)}
+
+
 def _run_stage_llm(stage, context, manifest, input_data, run_id):
     """Delegates to call_text_llm (P5-1) unmodified. The manifest's declared
     JSON schema IS the validate step (I-NC31: data, not code, can be a
     validator) -- llama.cpp's strict grammar already guarantees the shape,
     so no per-capability Python `valid` callback is needed or possible."""
+    if stage.get("map_reduce"):
+        return _run_llm_map_reduce(stage, context)
     system_tpl, user_tpl = _load_prompt(stage["prompt_ref"])
     system = _resolve_template(system_tpl, context)
     user = _resolve_template(user_tpl, context)
@@ -2257,6 +2506,18 @@ def vote_samples(samples, field, vote_min, fallback):
                     "counts": {str(k): v for k, v in counts.items()}, "agreed": agreed}
     out["_samples"] = samples
     return out
+
+
+def attach_answer_text(context, _source_id):
+    """claim_verify v2 (VT-X1, 2026-11-22): the model no longer echoes the whole answer back
+    (that echo grew with answer length and overflowed max_tokens on long answers -- measured:
+    4000 tokens x2 attempts > the 150 s stage budget -> degraded). The claims stage returns
+    only {claims, warnings}; this puts the caller's own answer_text back as `answer`, so the
+    capability's output keeps its annotated_answer shape. None in -> None out (degrade)."""
+    claims = context.get("claims")
+    if not isinstance(claims, dict):
+        return None
+    return {"answer": (context.get("input") or {}).get("answer_text") or "", **claims}
 
 
 def _run_stage_deterministic(stage, context, manifest, input_data, run_id):
@@ -2361,6 +2622,9 @@ def register_deterministic_fn(name, fn):
             f"deterministic fn {name!r} already registered with a different implementation"
         )
     DETERMINISTIC_FNS[name] = fn
+
+
+register_deterministic_fn("attach_answer_text", attach_answer_text)
 register_deterministic_fn("verbatim_quotes", verbatim_quotes)
 
 
@@ -2516,6 +2780,14 @@ def _execute_capability(run_id, manifest, input_data, ingest_lock=True):
     stage_records = []
     start = time.monotonic()
     run_state, run_error, lock = "succeeded", None, None
+    # text_input run: the text stands in for `provides`; stages up to and including the one that
+    # would produce it are recorded as skipped (they read a stored source this run does not have).
+    text_input = manifest["input"].get("text_input")
+    skip_through = -1
+    if text_input and "text" in input_data:
+        context[text_input["provides"]] = {"text": input_data["text"]}
+        skip_through = next(i for i, s in enumerate(manifest["stages"])
+                            if s.get("output_as") == text_input["provides"])
 
     try:
         # ingest_lock=False: a chat-path run (run_capability_inline) does not queue behind
@@ -2525,6 +2797,11 @@ def _execute_capability(run_id, manifest, input_data, ingest_lock=True):
             run_state, run_error = "cancelled", "ingest_lock_wait_exhausted"
         else:
             for i, stage in enumerate(manifest["stages"]):
+                if i <= skip_through:
+                    now_s = _now_iso()
+                    stage_records.append({"index": i, "kind": stage["kind"], "state": "skipped",
+                                          "started_at": now_s, "ended_at": now_s, "error": None})
+                    continue
                 elapsed = time.monotonic() - start
                 remaining = wall_clock - elapsed
                 if remaining <= 0:
@@ -5586,7 +5863,15 @@ def run_capability(name):
         return jsonify(error="not_runnable", reason="manifest is proposed, not active"), 409
 
     scope = manifest["input"]["scope"]
-    if scope == "source":
+    text_input = manifest["input"].get("text_input")
+    text = body.get("text")
+    if scope == "source" and text_input and not (body.get("source_id") or "").strip() \
+            and isinstance(text, str) and text.strip():
+        # A document the CKO does not hold, sent as text (see validate_manifest's text_input).
+        if len(text) > text_input["max_chars"]:
+            return jsonify(error="text_too_long", max_chars=text_input["max_chars"]), 400
+        input_data = {"text": text}
+    elif scope == "source":
         source_id = (body.get("source_id") or "").strip()
         if not source_id:
             return jsonify(error="missing source_id"), 400

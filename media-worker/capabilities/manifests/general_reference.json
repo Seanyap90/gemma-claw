@@ -1,6 +1,6 @@
 {
   "name": "general_reference",
-  "version": 1,
+  "version": 2,
   "status": "proposed",
   "input": {
     "type": "knowledge",
@@ -13,16 +13,16 @@
   "worker_context": [
     "gemma"
   ],
-  "wall_clock_sec": 120,
+  "wall_clock_sec": 180,
   "stages": [
     {
       "kind": "llm",
       "prompt_ref": "prompts/general_reference.md",
       "schema_ref": "schemas/general_reference.schema.json",
       "output_as": "result",
-      "max_tokens": 1200,
+      "max_tokens": 2500,
       "temperature": 0.2,
-      "timeout_sec": 90,
+      "timeout_sec": 150,
       "failure_policy": {
         "retry": 0,
         "on_exhaustion": "degrade"
