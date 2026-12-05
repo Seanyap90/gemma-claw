@@ -1,0 +1,97 @@
+{
+  "_comment": "Hand-written facts for the Day 26 turns where the learner pasted output or YAML. An upper bound for what a parser pack (fields) plus rules and interpretations (meanings) could supply. Measurement only. fields = values that appear literally in the learner's paste; meanings = fixed-rule results and interpretations of what the output means.",
+  "d26-c3-kind-cluster-exists": {
+    "fields": [
+      "command: kind create cluster --config=kind-cluster.yaml",
+      "error: node(s) already exist for a cluster with the name \"kind\"",
+      "kubectl get nodes: kind-control-plane, kind-worker, kind-worker2, kind-worker3 -- all STATUS Ready, AGE 47d"
+    ],
+    "meanings": [
+      "A cluster named \"kind\" already exists and is healthy; kind will not create a second cluster with the same name.",
+      "The two options are: remove the existing cluster, or create the new one under a different name."
+    ]
+  },
+  "d26-c9-nodeport-forbidden-clusterip": {
+    "fields": [
+      "rejected Services: frontend, backend, db",
+      "field: spec.ports[0].nodePort; values: frontend 300001, backend 300002, db 300002",
+      "reason: may not be used when `type` is 'ClusterIP'",
+      "the applied Service specs contain no `type` field"
+    ],
+    "meanings": [
+      "A Service without `type` defaults to ClusterIP, and nodePort is only allowed for type NodePort (or LoadBalancer).",
+      "Rule check: 300001 and 300002 are above 32767, outside the default nodePort range 30000-32767.",
+      "Rule check: 300002 is used by two Services (backend and db); nodePorts must be unique."
+    ]
+  },
+  "d26-c10-whats-wrong-yaml": {
+    "fields": [
+      "Service frontend: type NodePort, nodePort 300001, selector role: frontend",
+      "Service backend: type NodePort, nodePort 300002, selector role: backend",
+      "Service db: type NodePort, nodePort 300002, selector name: mysql",
+      "Pod labels: frontend role: frontend; backend role: backend; mysql name: mysql"
+    ],
+    "meanings": [
+      "Rule check: 300001 and 300002 are above 32767, outside the default nodePort range 30000-32767 (they have six digits).",
+      "Rule check: nodePort 300002 is used by both backend and db; two Services cannot share a nodePort.",
+      "Rule check: every Service selector matches the labels of one Pod."
+    ]
+  },
+  "d26-c11-nodeport-out-of-range-error": {
+    "fields": [
+      "rejected values: frontend 300001, backend 300002, db 300002",
+      "error states: The range of valid ports is 30000-32767",
+      "type: NodePort is now set on all three Services"
+    ],
+    "meanings": [
+      "Rule check: 300001 > 32767 and 300002 > 32767, so all three values are out of range; each has six digits where the range allows at most five.",
+      "Rule check: backend and db request the same value; after fixing the range they still need distinct nodePorts."
+    ]
+  },
+  "d26-c15-confirm-from-svc-list": {
+    "fields": [
+      "backend: type NodePort, CLUSTER-IP 10.96.100.119, PORT(S) 80:30002/TCP",
+      "db: type NodePort, CLUSTER-IP 10.96.223.103, PORT(S) 3306:30003/TCP",
+      "frontend: type NodePort, CLUSTER-IP 10.96.58.232, PORT(S) 80:30001/TCP"
+    ],
+    "meanings": [
+      "This output shows the Services exist with valid nodePorts; it shows nothing about whether pods can reach each other.",
+      "Pod-to-pod connectivity can only be confirmed by connecting from inside a pod (kubectl exec) to the other Service names."
+    ]
+  },
+  "d26-c16-curl-exit-23": {
+    "fields": [
+      "command: kubectl exec -it backend -- curl -m 3 telnet://db:3306",
+      "curl warning: Binary output can mess up your terminal. Use \"--output -\" ... or consider \"--output <FILE>\"",
+      "exit code: 23"
+    ],
+    "meanings": [
+      "curl exit code 23 means a local write error: curl received data from db:3306 but refused to write binary data to the terminal.",
+      "Because data was received, the TCP connection from backend to db:3306 was made; this is not a network block."
+    ]
+  },
+  "d26-c17-curl-73-bytes-timeout": {
+    "fields": [
+      "run inside the backend pod (prompt root@backend)",
+      "command: curl -m 3 telnet://db:3306 --output terminal",
+      "progress meter: % Total 100, Total 73, % Received 100, Received 73 (bytes)",
+      "result: curl: (28) Time-out, after about 3 seconds"
+    ],
+    "meanings": [
+      "73 bytes were received from db:3306, so the TCP connection succeeded and the MySQL server sent its greeting.",
+      "The telnet:// scheme keeps the session open waiting for input, so curl ran until its -m 3 limit; exit 28 here is curl waiting, not a block.",
+      "Conclusion: backend -> db on 3306 is ALLOWED. A blocked connection would show 0 bytes received and 'Connection timed out after ... milliseconds'."
+    ]
+  },
+  "d26-c18-curl-http09": {
+    "fields": [
+      "run inside the backend pod",
+      "command: curl http://db:3306",
+      "result: curl: (1) Received HTTP/0.9 when not allowed"
+    ],
+    "meanings": [
+      "curl connected to db:3306 and got a reply that is not HTTP (MySQL's own protocol); the connection works.",
+      "HTTP is the wrong protocol for port 3306; a raw TCP check (telnet, nc) is the right test."
+    ]
+  }
+}

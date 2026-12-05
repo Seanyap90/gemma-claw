@@ -1,0 +1,4 @@
+{
+ "key": "evalreplay-ablate-d7dad8",
+ "evidence": "Verified evidence from the learner's own attempt (computed by deterministic checks from what the learner pasted, not retrieved). You may cite and state it, even where the retrieved passages do not mention it.\n- Earlier in this conversation: `value: verysecure` in the learner's file also appears in a course example (source_id eVtnevr3Rao chunk 24), but `verysecure` appears nowhere in the output the learner showed: it was likely copied from the example and does not exist in their environment.\n- Earlier in this conversation: The learner's output contains: `Error from server (Invalid): error when applying patch:`."
+}
