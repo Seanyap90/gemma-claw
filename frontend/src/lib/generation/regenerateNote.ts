@@ -8,8 +8,8 @@
    P3-5 framing assumed the write path had to move server-side, but that was
    about ADR-1 (the CKO WRITE path), not the artifacts store -- and P3-3's
    HTTP store (with If-Match, P3-3b) already makes repo.putNote/putCards
-   safe over HTTP. A dedicated `/regenerate` endpoint would only duplicate
-   generation logic the client already has. */
+   safe over HTTP. Generation itself is server-side: the generate_notes
+   capability, the same single note generator every ingest path uses. */
 
 import type { Engine } from "../engine/types";
 import type { Repo } from "../db";

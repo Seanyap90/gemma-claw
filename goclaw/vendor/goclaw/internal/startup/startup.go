@@ -43,6 +43,7 @@ func ResolveProviderOpts(name string, cfg *config.Config) llm.ProviderOptions {
 		APIKey:  pcfg.APIKey,
 		BaseURL: pcfg.BaseURL,
 		Kind:    pcfg.Kind,
+		ExtraBody: pcfg.ExtraBody,
 	}
 
 	envPrefix := strings.ToUpper(name)

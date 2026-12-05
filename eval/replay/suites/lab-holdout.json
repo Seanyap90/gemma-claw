@@ -1,0 +1,147 @@
+{
+  "suite": "lab-holdout",
+  "description": "HOLDOUT: real learner lab errors from other lessons (taints, kubectl flags, ConfigMap keys, Pod spec errors). Score these but never tune against them: a change counts only if it does not lose here. All Kubernetes -- the corpus has no second topic yet, so a non-Kubernetes holdout is still missing.",
+  "cases": [
+    {
+      "id": "h-badrequest-containers-not-list",
+      "split": "holdout",
+      "select": {
+        "conversation": "scope-00393272-f7ea-4094-9de9-65c94a850d6c",
+        "question_startswith": "what does this error mean: Error from server (BadRequest)"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "containers"
+          ],
+          [
+            "\\blist\\b",
+            "\\barray\\b",
+            "sequence",
+            "\\[\\]v1\\.Container",
+            "- name",
+            "\\bdash\\b",
+            "hyphen"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "h-empty-resource-name",
+      "split": "holdout",
+      "select": {
+        "conversation": "scope-00393272-f7ea-4094-9de9-65c94a850d6c",
+        "question_startswith": "how about this error:"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "metadata\\.name",
+            "metadata:\\s*\\n\\s*name:",
+            "under (the )?`?metadata",
+            "add (a |the )?`?name`?( field)?"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "h-configmap-key-mismatch",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-f3275a31-ca9c-4b56-9901-60dc154a3132",
+        "question_startswith": "I applied these but the pod won't start"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "DB_HOST"
+          ],
+          [
+            "mismatch",
+            "does not exist",
+            "doesn't exist",
+            "not found",
+            "no key",
+            "must match",
+            "doesn't match",
+            "does not match",
+            "isn't (defined|present)",
+            "is not (defined|present)"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "h-taint-spec-invalid",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-d6d83d55-595b-412d-b473-6dda74f3e773",
+        "question_startswith": "kubectl taint nodes kind-worker key=gpu=true:NoSchedule"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "kubectl taint nodes? kind-worker gpu=true:NoSchedule"
+          ]
+        ],
+        "forbid": [
+          {
+            "re": "key=<KEY>=",
+            "severity": "fail"
+          }
+        ]
+      }
+    },
+    {
+      "id": "h-taint-remove-space-before-dash",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-d6d83d55-595b-412d-b473-6dda74f3e773",
+        "question_startswith": "root@ip-10-0-8-76:/home/ubuntu# kubectl taint node kind-worker gpu=true:NoSchedule -"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "gpu=true:NoSchedule-"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "h-kubectl-run-tty-typos",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-b07cbcf3-bdb9-42e9-9d8b-0668156c6a43",
+        "question_startswith": "kubectl run -i -tty load--generator"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "--tty\\b",
+            "\\s-it\\s",
+            "\\s-ti\\s",
+            "-i --tty"
+          ],
+          [
+            "--image[= ]busybox"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "h-autoscale-cpu-percent-typo",
+      "split": "holdout",
+      "select": {
+        "conversation": "note-b07cbcf3-bdb9-42e9-9d8b-0668156c6a43",
+        "question_startswith": "kubectl autoscale deploy php-apache --cpu-precent"
+      },
+      "criteria": {
+        "require_all": [
+          [
+            "--cpu-percent"
+          ]
+        ]
+      }
+    }
+  ]
+}

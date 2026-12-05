@@ -1,0 +1,73 @@
+{
+ "type": "object",
+ "properties": {
+  "reasoning": {
+   "type": "string"
+  },
+  "observations": {
+   "type": "array",
+   "maxItems": 8,
+   "items": {
+    "type": "object",
+    "properties": {
+     "quote": {
+      "type": "string"
+     },
+     "meaning": {
+      "type": "string"
+     },
+     "certainty": {
+      "type": "string",
+      "enum": [
+       "proves",
+       "suggests"
+      ]
+     }
+    },
+    "required": [
+     "quote",
+     "meaning",
+     "certainty"
+    ]
+   }
+  },
+  "reason": {
+   "type": "string"
+  },
+  "verdict": {
+   "type": "string",
+   "enum": [
+    "works",
+    "fails",
+    "partly",
+    "unknown"
+   ]
+  },
+  "uncertain": {
+   "type": "array",
+   "maxItems": 3,
+   "items": {
+    "type": "object",
+    "properties": {
+     "point": {
+      "type": "string"
+     },
+     "command_to_check": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "point",
+     "command_to_check"
+    ]
+   }
+  }
+ },
+ "required": [
+  "reasoning",
+  "observations",
+  "reason",
+  "verdict",
+  "uncertain"
+ ]
+}

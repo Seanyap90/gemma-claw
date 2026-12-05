@@ -45,9 +45,7 @@ src/            React app (UI + all generation/engine/ingest logic, TypeScript)
   lib/ingest/   text / url / youtube / pdf / docx / audio → normalized text
   lib/generation/  notes, flashcards, chat
 server/ytdlp.mjs  yt-dlp download + caption/audio extraction, used by the dev-mode
-                  YouTube helper (vite.youtube-plugin.ts) and scripts/playlist-ingest.ts
-scripts/playlist-ingest.ts  headless CLI: YouTube playlist -> notes bundle (JSON),
-                            importable from Settings -> Your data -> Import playlist notes
+                  YouTube helper (vite.youtube-plugin.ts)
 ```
 
 ## Tech

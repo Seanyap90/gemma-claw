@@ -12,10 +12,11 @@ contain the course's own example configs.
 Returns an empty evidence block (goclaw then injects nothing, I-DD5) unless
 the learner pasted something checkable. Pure CPU, no model, milliseconds.
 """
+import re
 import time
 from types import SimpleNamespace
 
-from . import checks, fixes, flags
+from . import checks, cli, fixes, flags
 from .parse import parse, summary
 
 EVIDENCE_HEADER = (
@@ -80,6 +81,52 @@ def _error_lines(parsed_list):
     return out
 
 
+# A name-shaped token in a finding's backticked quote: a path, dotted/hyphenated/underscored name,
+# or anything carrying a digit or an inner capital -- not a plain English word.
+_NAMEY_RE = re.compile(r"[\w./:-]{4,}")
+
+
+def _namey(tok):
+    return bool(re.search(r"[./_:-]|\d|[a-z][A-Z]", tok))
+
+
+def _relevant(finding, text):
+    """Does an earlier finding name something that appears in this turn's message?"""
+    for quote in re.findall(r"`([^`]+)`", finding):
+        for tok in _NAMEY_RE.findall(quote):
+            tok = tok.strip(".:-")
+            if len(tok) >= 4 and _namey(tok) and tok in text:
+                return True
+    return False
+
+
+def earlier_findings(episode, now_p, question, now_texts):
+    """'Earlier in this conversation' lines, limited to what still bears on this turn.
+    No paste this turn (a follow-up question): the most recent paste turn's findings.
+    A new paste this turn: earlier findings only when they name something in it -- otherwise
+    the learner has moved on, and repeating an old error as 'verified evidence' makes the model
+    treat it as a live blocker (kind upgrade lab: 'sed can't read kubernetes.list' was restated
+    on every turn for eight turns)."""
+    if not episode:
+        return []
+    if not flags.enabled(flags.EVIDENCE_RECENCY):   # DD-3 behaviour: the last two findings, always
+        return [f for f in episode.findings()[-2:] if f not in now_texts]
+    if pasted(now_p):
+        cands = [f for f in episode.findings_of_last(2) if _relevant(f, question)]
+    else:
+        cands = episode.last_findings(2)
+    return [f for f in cands if f not in now_texts][-2:]
+
+
+def pasted(p):
+    return bool(p.has_artifact or p.has_state or p.errors or p.tracebacks)
+
+
+def _latest_only(p):
+    """With EVIDENCE_RECENCY on, a new paste limits the episode's file to the previous paste turn."""
+    return flags.enabled(flags.EVIDENCE_RECENCY) and pasted(p)
+
+
 def _computed_fixes(question, now_p, earlier, episode, artifact_kv, observed_kv, observed_text):
     """DD-6-1 (flag DIAGNOSIS_COMPUTED_FIXES). The learner's files: this turn's,
     else the most recent earlier turn's, else the episode's recorded text
@@ -91,7 +138,7 @@ def _computed_fixes(question, now_p, earlier, episode, artifact_kv, observed_kv,
                 artifacts = p.artifacts
                 break
     if not artifacts and episode:
-        artifacts = [SimpleNamespace(**a) for a in episode.artifact_texts()]
+        artifacts = [SimpleNamespace(**a) for a in episode.artifact_texts(latest_only=_latest_only(now_p))]
     errors = _error_lines([now_p] + list(reversed(earlier)))
     errors += [e for e in fixes.loose_error_lines(question) if e not in errors]
     return fixes.compute(artifacts, artifact_kv, observed_kv, observed_text, errors)
@@ -120,7 +167,7 @@ def interpret(grounding, user_text, store=None, now=None):
                 artifact_kv = p.artifact_kv()
                 break
     if not artifact_kv and episode:
-        artifact_kv = episode.artifact_kv()
+        artifact_kv = episode.artifact_kv(latest_only=_latest_only(now_p))
     observed_kv = list(now_p.observed_kv())
     observed_text = now_p.observed_text()
     for p in reversed(earlier):
@@ -135,15 +182,14 @@ def interpret(grounding, user_text, store=None, now=None):
     computed = flags.enabled(flags.COMPUTED_FIXES)
     if computed:
         findings += _computed_fixes(question, now_p, earlier, episode, artifact_kv, observed_kv, observed_text)
+    if flags.enabled(flags.CLI_CHECKS):
+        findings += cli.check(question, passages)
 
     lines = [f"- {middle_out(f['text'], MAX_LINE_CHARS)}" for f in findings]
     if now_p.has_artifact and not has_state:
         lines.append(f"- {ASK_FOR_STATE}")
-    if episode:
-        now_texts = {f["text"] for f in findings}
-        for prior in episode.findings()[-2:]:
-            if prior not in now_texts:
-                lines.append(f"- Earlier in this conversation: {middle_out(prior, MAX_LINE_CHARS)}")
+    for prior in earlier_findings(episode, now_p, question, {f["text"] for f in findings}):
+        lines.append(f"- Earlier in this conversation: {middle_out(prior, MAX_LINE_CHARS)}")
 
     block = ""
     if lines:
@@ -159,8 +205,13 @@ def interpret(grounding, user_text, store=None, now=None):
     if fresh_fix and flags.enabled(flags.EVIDENCE_PRECEDENCE):  # after the clamp: must survive it
         block += "\n\n" + PRECEDENCE_LINE
 
-    if store is not None and key and (now_p.has_artifact or now_p.has_state):
-        store.record(key, now_p, findings, now=now, keep_artifact_text=computed)
+    recency = flags.enabled(flags.EVIDENCE_RECENCY)
+    if store is not None and key and (now_p.has_artifact or now_p.has_state or recency):
+        # With EVIDENCE_RECENCY every turn is recorded -- a turn with nothing pasted as an empty
+        # marker -- so "the previous turn" is the previous turn, and an unrecorded paste (a success
+        # log with no error or table) still separates an old file from the next paste.
+        store.record(key, now_p, findings if pasted(now_p) or not recency else [], now=now,
+                     keep_artifact_text=computed)
 
     result = {
         "evidence_block": block,

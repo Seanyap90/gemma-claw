@@ -1,10 +1,18 @@
 {
   "name": "claim_verify",
-  "version": 1,
+  "version": 2,
   "status": "proposed",
-  "input": { "type": "answer", "scope": "answer" },
-  "output": { "type": "annotated_answer", "schema": "schemas/annotated_answer.schema.json" },
-  "worker_context": ["gemma"],
+  "input": {
+    "type": "answer",
+    "scope": "answer"
+  },
+  "output": {
+    "type": "annotated_answer",
+    "schema": "schemas/annotated_answer.schema.json"
+  },
+  "worker_context": [
+    "gemma"
+  ],
   "wall_clock_sec": 180,
   "stages": [
     {
@@ -12,17 +20,32 @@
       "op": "format_passages",
       "source": "input",
       "output_as": "formatted",
-      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "fail"
+      }
     },
     {
       "kind": "llm",
       "prompt_ref": "prompts/claim_verify.md",
-      "schema_ref": "schemas/annotated_answer.schema.json",
-      "output_as": "annotated",
+      "schema_ref": "schemas/claim_annotations.schema.json",
+      "output_as": "claims",
       "max_tokens": 4000,
       "temperature": 0.1,
       "timeout_sec": 150,
-      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      }
+    },
+    {
+      "kind": "deterministic",
+      "fn": "attach_answer_text",
+      "output_as": "annotated",
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "fail"
+      }
     }
   ]
 }

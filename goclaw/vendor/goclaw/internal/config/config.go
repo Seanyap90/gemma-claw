@@ -33,6 +33,11 @@ type ProviderConfig struct {
 	Kind    string `json:"kind"`     // "openai", "anthropic", "openai-compatible"
 	BaseURL string `json:"base_url"` // custom API endpoint (e.g. LiteLLM)
 	APIKey  string `json:"api_key"`  // API key or auth token
+	// ExtraBody is merged into every chat-completions request body sent to an
+	// openai-compatible provider (keys the request already sets win). Used to
+	// pass llama-server sampler fields go-openai has no struct field for,
+	// e.g. {"dry_multiplier": 0, "repeat_penalty": 1.0}.
+	ExtraBody map[string]any `json:"extra_body,omitempty"`
 }
 
 type GatewayConfig struct {

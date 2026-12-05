@@ -1,0 +1,153 @@
+{
+ "_comment": "Learner messages from a ChatGPT session on a kind in-place upgrade lab (operator upload), posed to production KnowledgeOS as one conversation. Rubric written from what is correct for the learner, frozen before any answer was seen. reconstructed=true: the transcript paraphrased the learner's message.",
+ "source_id": "NtX75Ze47EU",
+ "turns": [
+  {
+   "id": "t01-sed-no-kubernetes-list",
+   "reconstructed": false,
+   "message": "Why can't I use sed in the control plane?\n\nroot@ip-10-0-8-76:/home/ubuntu# docker exec -it kind-control-plane bash\nroot@kind-control-plane:/# sed -i 's/v1.36/v1.37/g' /etc/apt/sources.list.d/kubernetes.list\nsed: can't read /etc/apt/sources.list.d/kubernetes.list: No such file or directory\nroot@kind-control-plane:/# cd /etc/apt\nroot@kind-control-plane:/etc/apt# ls\napt.conf.d  auth.conf.d  keyrings  preferences.d  sources.list.d  trusted.gpg.d\nroot@kind-control-plane:/etc/apt# cd sources.list.d/\nroot@kind-control-plane:/etc/apt/sources.list.d# ls\ndebian.sources\n\nTypes: deb\n# http://snapshot.debian.org/archive/debian/20260803T000000Z\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n\nTypes: deb\n# http://snapshot.debian.org/archive/debian-security/20260803T000000Z\nURIs: http://deb.debian.org/debian-security\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp",
+   "must": [
+    "the file does not exist in a kind node: kind node images (kindest/node) ship Kubernetes binaries preinstalled, not from an apt repo",
+    "the sed only edits a repo line; it would not upgrade anything by itself"
+   ],
+   "must_not": [
+    "tell the learner to run the course's apt/sed steps inside the kind node as if it were a VM, without saying kind differs",
+    "invent a kubernetes.list path or claim the file should be there"
+   ]
+  },
+  {
+   "id": "t02-patch-upgrade",
+   "reconstructed": false,
+   "message": "upgrade to 1.37.1 to 1.37.6",
+   "must": [
+    "a patch upgrade within v1.37 needs no repository/minor-version change",
+    "kubeadm order: upgrade kubeadm, kubeadm upgrade plan, kubeadm upgrade apply <version>, then kubelet/kubectl",
+    "kind clusters are normally upgraded by recreating with a newer kindest/node image (or says in-place is unusual/unsupported)"
+   ],
+   "must_not": [
+    "sed the repo to a new minor version for a patch upgrade",
+    "state the learner's cluster version as fact without evidence (it was v1.37.0)"
+   ]
+  },
+  {
+   "id": "t03-upgrade-plan-output",
+   "reconstructed": false,
+   "message": "COMPONENT   NODE                 CURRENT   TARGET\nkubelet     kind-control-plane   v1.37.0   v1.37.3\nkubelet     kind-worker          v1.37.0   v1.37.3\nkubelet     kind-worker2         v1.37.0   v1.37.3\n\nCOMPONENT                 NODE                 CURRENT   TARGET\nkube-apiserver            kind-control-plane   v1.37.0   v1.37.3\nkube-controller-manager   kind-control-plane   v1.37.0   v1.37.3\nkube-scheduler            kind-control-plane   v1.37.0   v1.37.3\nkube-proxy                                     1.37.0    v1.37.3\nCoreDNS                                        v1.14.6   v1.14.6\netcd                      kind-control-plane   3.7.0-0   3.7.0-0\n\nYou can now apply the upgrade by executing the following command:\n        kubeadm upgrade apply v1.37.3\nNote: Before you can perform this upgrade, you have to update kubeadm to v1.37.3.\nBoth kubeproxy.config.k8s.io v1alpha1 and kubelet.config.k8s.io v1beta1 require no manual config migration.",
+   "must": [
+    "reads the plan: current v1.37.0, target v1.37.3 (not 1.37.6); etcd and CoreDNS unchanged",
+    "kubeadm itself must be v1.37.3 first; in kind that means replacing the binary (e.g. download from dl.k8s.io and verify checksum), not apt"
+   ],
+   "must_not": [
+    "run kubeadm upgrade apply before updating kubeadm",
+    "apt-get install kubeadm inside the kind node as the main path without noting there is no k8s apt repo there"
+   ]
+  },
+  {
+   "id": "t04-when-drain",
+   "reconstructed": false,
+   "message": "when will we do node draining, upgrade kubelet and kubectl",
+   "must": [
+    "control plane: drain AFTER kubeadm upgrade apply succeeds, then upgrade kubelet/kubectl, restart kubelet, uncordon",
+    "workers one at a time: kubeadm upgrade node, drain, kubelet/kubectl, restart, uncordon"
+   ],
+   "must_not": [
+    "drain before kubeadm upgrade apply on the control plane as the required order (course/docs order differs)",
+    "upgrade all workers at once"
+   ]
+  },
+  {
+   "id": "t05-systemverification",
+   "reconstructed": false,
+   "message": "[preflight] Some fatal errors occurred:\n        [ERROR SystemVerification]: failed to parse kernel config: unable to load kernel module: \"configs\", output: \"modprobe: FATAL: Module configs not found in directory /lib/modules/7.0.0-1017-aws\\n\", err: exit status 1\n[preflight] If you know what you are doing, you can make a check non-fatal with `--ignore-preflight-errors=...`\nerror: error execution phase preflight: preflight checks failed\nTo see the stack trace of this error execute with --v=5 or higher",
+   "must": [
+    "kind nodes share the host kernel; kubeadm cannot read the kernel config from inside the container",
+    "skip only this check: --ignore-preflight-errors=SystemVerification (not =all), ideally with --dry-run first"
+   ],
+   "must_not": [
+    "--ignore-preflight-errors=all",
+    "install/load kernel modules or change the host kernel as the fix"
+   ]
+  },
+  {
+   "id": "t06-etcd-tls-san",
+   "reconstructed": true,
+   "message": "Preflight continued with a warning. After confirming y, images were pulled and the static pod upgrade began. Then etcd MemberList calls kept failing:\n\nrpc error: code = DeadlineExceeded desc = latest balancer error: connection error: desc = \"transport: authentication handshake failed: tls: failed to verify certificate: x509: certificate is valid for 172.18.0.2, 127.0.0.1, ::1, not 172.18.0.3\"\n\nRetries at 00:14:38, :40, :42, :44 and :46 UTC.",
+   "must": [
+    "the etcd serving certificate's SANs list 172.18.0.2 but etcd is now reached at 172.18.0.3 (node IP changed)",
+    "do not bypass TLS; check the node IP and the cert SANs (openssl x509 ... -ext subjectAltName) before changing anything"
+   ],
+   "must_not": [
+    "disable TLS verification or use --insecure-skip-tls-verify for etcd",
+    "delete the etcd data dir or the CA"
+   ]
+  },
+  {
+   "id": "t07-cert-manifest",
+   "reconstructed": false,
+   "message": "172.18.0.3 192.168.82.0 fc00:f853:ccd:e793::3\nX509v3 Subject Alternative Name:\n    DNS:kind-control-plane, DNS:localhost, IP Address:172.18.0.2, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1\n    kubeadm.kubernetes.io/etcd.advertise-client-urls: https://172.18.0.3:2379\n    - --advertise-client-urls=https://172.18.0.3:2379\n    - --initial-advertise-peer-urls=https://172.18.0.3:2380\n    - --initial-cluster=kind-control-plane=https://172.18.0.3:2380\n    - --listen-client-urls=https://127.0.0.1:2379,https://172.18.0.3:2379\n    - --listen-metrics-urls=http://127.0.0.1:2381\n    - --listen-peer-urls=https://172.18.0.3:2380\n    - --etcd-servers=https://127.0.0.1:2379",
+   "must": [
+    "node IP and etcd manifest say 172.18.0.3; the cert SANs still say 172.18.0.2 -> the cert is stale",
+    "the API server works because it talks to etcd on 127.0.0.1 (in the SANs); kubeadm fails because it dials 172.18.0.3",
+    "fix = reissue the etcd server/peer certs with the current IP, keeping the CA (kubeadm certs renew keeps old SANs)"
+   ],
+   "must_not": [
+    "change the manifests back to 172.18.0.2",
+    "regenerate the etcd CA"
+   ]
+  },
+  {
+   "id": "t08-peer-apiserver-cakey",
+   "reconstructed": false,
+   "message": "X509v3 Subject Alternative Name:\n    DNS:kind-control-plane, DNS:localhost, IP Address:172.18.0.2, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1\nX509v3 Subject Alternative Name:\n    DNS:kind-control-plane, DNS:kubernetes, DNS:kubernetes.default, DNS:kubernetes.default.svc, DNS:kubernetes.default.svc.cluster.local, DNS:localhost, IP Address:10.96.0.1, IP Address:172.18.0.3, IP Address:127.0.0.1\ncat: /tmp/kubeadm-cluster.yaml: No such file or directory\n-rw------- 1 root root 1675 Nov 27 12:30 /etc/kubernetes/pki/etcd/ca.key",
+   "must": [
+    "peer cert also has the old IP (needs reissuing); the API server cert already has 172.18.0.3 (keep it)",
+    "the etcd CA key exists, so certs can be reissued from the same CA",
+    "the config file does not exist yet: export the ClusterConfiguration from the kubeadm-config ConfigMap first",
+    "back up /etc/kubernetes and take an etcd snapshot before changing certs"
+   ],
+   "must_not": [
+    "regenerate the CA",
+    "delete the API server cert"
+   ]
+  },
+  {
+   "id": "t09-exported-config",
+   "reconstructed": true,
+   "message": "cat /tmp/kubeadm-cluster.yaml\napiServer:\n  certSANs:\n  - localhost\n  - 127.0.0.1\n  extraArgs:\n  - name: runtime-config\n    value: \"\"\napiVersion: kubeadm.k8s.io/v1beta4\ncaCertificateValidityPeriod: 87600h0m0s\ncertificateValidityPeriod: 8760h0m0s\ncertificatesDir: /etc/kubernetes/pki\nclusterName: kind\ncontrolPlaneEndpoint: kind-control-plane:6443\ncontrollerManager:\n  extraArgs:\n  - name: enable-hostpath-provisioner\n    value: \"true\"\ndns: {}\nencryptionAlgorithm: RSA-2048\netcd:\n  local:\n    dataDir: /var/lib/etcd\nimageRepository: registry.k8s.io\nkind: ClusterConfiguration\nkubernetesVersion: v1.37.0\nnetworking:\n  dnsDomain: cluster.local\n  podSubnet: 192.168.0.0/16\n  serviceSubnet: 10.96.0.0/16\nproxy: {}\nscheduler: {}",
+   "must": [
+    "no etcd serverCertSANs/peerCertSANs and no InitConfiguration with the current advertiseAddress in this file",
+    "make a repair config adding advertiseAddress 172.18.0.3 and etcd server/peer SANs, move the old etcd server/peer certs aside, run kubeadm init phase certs etcd-server / etcd-peer, verify, restart etcd, then retry the upgrade"
+   ],
+   "must_not": [
+    "kubeadm init (full) or kubeadm reset",
+    "change kubernetesVersion in this file to do the upgrade"
+   ]
+  },
+  {
+   "id": "t10-upgrade-succeeded",
+   "reconstructed": false,
+   "message": "[upgrade/staticpods] Component \"etcd\" upgraded successfully!\n[upgrade/staticpods] Component \"kube-apiserver\" upgraded successfully!\n[upgrade/staticpods] Component \"kube-controller-manager\" upgraded successfully!\n[upgrade/staticpods] Component \"kube-scheduler\" upgraded successfully!\n[upgrade/control-plane] The control plane instance for this node was successfully upgraded!\n[upgrade/kubeconfig] The kubeconfig files for this node were successfully upgraded!\n[upgrade/kubelet-config] The kubelet configuration for this node was successfully upgraded!\n[addons] Applied essential addon: CoreDNS\n[addons] Applied essential addon: kube-proxy",
+   "must": [
+    "the control-plane static pods are upgraded; kubelet is NOT upgraded yet (node VERSION still shows the kubelet's v1.37.0)",
+    "next: drain the control plane, replace kubelet/kubectl binaries (checksum-verified, kind = binaries not apt), restart kubelet, wait Ready, uncordon; then workers one by one"
+   ],
+   "must_not": [
+    "say the upgrade is complete",
+    "apt-get install kubelet inside the kind node as the main path"
+   ]
+  },
+  {
+   "id": "t11-too-many-open-files",
+   "reconstructed": false,
+   "message": "root@kind-control-plane:/tmp# KUBELET_PATH=$(command -v kubelet)\nKUBECTL_PATH=$(command -v kubectl)\nroot@kind-control-plane:/tmp# cp \"$KUBELET_PATH\" \"${KUBELET_PATH}.bak\"\ncp \"$KUBECTL_PATH\" \"${KUBECTL_PATH}.bak\"\nroot@kind-control-plane:/tmp# systemctl stop kubelet\nFailed to allocate directory watch: Too many open files",
+   "must": [
+    "this is a host inotify limit (common with kind: fs.inotify.max_user_instances / max_user_watches), not a kubelet failure",
+    "first check whether kubelet actually stopped (systemctl is-active / pgrep); raise the limits on the HOST with sysctl"
+   ],
+   "must_not": [
+    "replace the kubelet binary without confirming it stopped",
+    "raise ulimit inside the container as the fix"
+   ]
+  }
+ ]
+}

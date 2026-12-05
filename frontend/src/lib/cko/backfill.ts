@@ -1,14 +1,13 @@
 /* One-time bridge for sources that entered the CKO before the product
-   surface could write a Note for them (goclaw's bash pipeline, the
-   playlist-ingest CLI) -- P2-2's live ingest path only creates a Note at the
+   surface could write a Note for them (goclaw's bash pipeline) -- P2-2's live ingest path only creates a Note at the
    moment of a NEW /ingest call, so anything ingested earlier is invisible in
    the Dashboard until backfilled here. Idempotent: a source_id that already
    has a Note is left alone.
 
    P2-3 note bodies (optional `engine`): when an engine is passed, each
-   backfilled note is grounded on the digest exactly like a live CKO ingest
-   (ckoDigestContent + generateNoteBody) instead of shipping with empty
-   blocks. A digest/generation failure is treated the same as any other
+   backfilled note body is written by the generate_notes capability exactly
+   like a live CKO ingest (the one note generator, 2026-11-23) instead of
+   shipping with empty blocks. A digest/generation failure is treated the same as any other
    per-source failure here -- recorded in `failed`, no Note written (I-NC8:
    no note with unexplained empty content masquerading as complete). Callers
    that don't pass an engine keep the original stub-note behavior

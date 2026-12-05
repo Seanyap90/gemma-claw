@@ -1,0 +1,2009 @@
+{
+  "d26-c3-kind-cluster-exists": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The learner is attempting to create a new Kind cluster but is encountering an error because a cluster already exists, and they are confirming the state of the existing cluster.",
+      "observations": [
+        {
+          "quote": "ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"kind\"",
+          "meaning": "The attempt to create a new cluster failed because a cluster named \"kind\" already exists.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "kind-control-plane   Ready    control-plane   47d   v1.37.0",
+          "meaning": "The control plane node is in the Ready state and is running version v1.37.0.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "kind-worker          Ready    <none>          47d   v1.37.0",
+          "meaning": "A worker node is in the Ready state and is running version v1.37.0.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "kind-worker2         Ready    <none>          47d   v1.37.0",
+          "meaning": "A second worker node is in the Ready state and is running version v1.37.0.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "kind-worker3         Ready    <none>          47d   v1.37.0",
+          "meaning": "A third worker node is in the Ready state and is running version v1.37.0.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The first command, `kind create cluster --config=kind-cluster.yaml`, attempted to create a cluster. This operation failed immediately with an error indicating that nodes for a cluster named \"kind\" already exist. The subsequent command, `kubectl get nodes`, successfully listed existing nodes. The furthest stage proven by the output is the successful listing of nodes.\n\nPass 2: The final status lines are the error from the first command and the successful output from the second command. The first command failed due to pre-existing cluster resources.\n\nComparisons and Checks: The output shows nodes named `kind-control-plane`, `kind-worker`, `kind-worker2`, and `kind-worker3`. These names are consistent with a default Kind cluster setup. The version listed for these nodes is `v1.37.0`.",
+        "observations": [
+          {
+            "quote": "ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"kind\"",
+            "meaning": "The attempt to create a new cluster failed because a cluster named \"kind\" already exists.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-control-plane   Ready    control-plane   47d   v1.37.0",
+            "meaning": "The control plane node is in the Ready state and is running version v1.37.0.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker          Ready    <none>          47d   v1.37.0",
+            "meaning": "A worker node is in the Ready state and is running version v1.37.0.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker2         Ready    <none>          47d   v1.37.0",
+            "meaning": "A second worker node is in the Ready state and is running version v1.37.0.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker3         Ready    <none>          47d   v1.37.0",
+            "meaning": "A third worker node is in the Ready state and is running version v1.37.0.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is attempting to create a new Kind cluster but is encountering an error because a cluster already exists, and they are confirming the state of the existing cluster.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command `kind create cluster --config=kind-cluster.yaml` failed immediately, as indicated by the first line of output. No stages of cluster creation were successfully reached beyond the initial check/attempt, because the error states that nodes already exist for a cluster named \"kind\". The subsequent command, `kubectl get nodes`, successfully listed the nodes, showing 4 nodes in total. The furthest successful stage is listing existing cluster nodes.\n\nPass 2: The final status is an error from `kind create cluster` indicating a conflict, and a successful listing of nodes from `kubectl get nodes`.\n\nExplicit comparisons: The node versions listed are v1.37.0. No explicit limits or allowed ranges are provided for comparison in the output.",
+        "observations": [
+          {
+            "quote": "ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"kind\"",
+            "meaning": "The attempt to create a new cluster failed because a cluster named 'kind' already exists.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "NAME                 STATUS   ROLES           AGE   VERSION\nkind-control-plane   Ready    control-plane   47d   v1.37.0\nkind-worker          Ready    <none>          47d   v1.37.0\nkind-worker2         Ready    <none>          47d   v1.37.0\nkind-worker3         Ready    <none>          47d   v1.37.0",
+            "meaning": "The cluster currently has 4 nodes: one control plane and three workers, all in 'Ready' status, running version v1.37.0.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is trying to understand why the command to create a new Kind cluster failed.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command `kind create cluster --config=kind-cluster.yaml` failed immediately with the error \"ERROR: failed to create cluster: node(s) already exist for a cluster with the name \\\"kind\\\"\". This indicates the operation failed before it could proceed to any subsequent stages of cluster creation based on the provided output. The subsequent command `kubectl get nodes` successfully listed nodes, showing the cluster state after the failed creation attempt.\n\nPass 2: The operation stopped with the error message \"ERROR: failed to create cluster: node(s) already exist for a cluster with the name \\\"kind\\\"\". This error indicates the cluster creation failed because a cluster with the name \"kind\" already exists.",
+        "observations": [
+          {
+            "quote": "root@ip-10-0-8-76:~# kind create cluster --config=kind-cluster.yaml",
+            "meaning": "Attempt to create a Kind cluster using a configuration file.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"kind\"",
+            "meaning": "The creation command failed because a cluster named \"kind\" already exists.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "NAME                 STATUS   ROLES           AGE   VERSION\nkind-control-plane   Ready    control-plane   47d   v1.37.0\nkind-worker          Ready    <none>          47d   v1.37.0\nkind-worker2         Ready    <none>          47d   v1.37.0\nkind-worker3         Ready    <none>          47d   v1.37.0",
+            "meaning": "The existing cluster contains a control-plane node and three worker nodes, all reported as 'Ready'. The Kubernetes version is v1.37.0.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is attempting to create a new Kind cluster but is encountering an error because a cluster with the name 'kind' already exists, though subsequent commands confirm the existence and status of this existing cluster.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "d26-c9-nodeport-forbidden-clusterip": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The operation fails because the service manifests being patched still define the service type as 'ClusterIP' while attempting to set a 'nodePort'.",
+      "observations": [
+        {
+          "quote": "Service \"frontend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+          "meaning": "Shows that the 'frontend' service configuration is invalid because `nodePort` is specified while the service type is 'ClusterIP'.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "Service \"backend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+          "meaning": "Shows that the 'backend' service configuration is invalid because `nodePort` is specified while the service type is 'ClusterIP'.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "Service \"db\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+          "meaning": "Shows that the 'db' service configuration is invalid because `nodePort` is specified while the service type is 'ClusterIP'.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The operation attempted to apply patches to three services: 'frontend', 'backend', and 'db'. The attempt to apply a patch to 'frontend' (line 1) was reached, showing an attempt to set `nodePort: 300001`. The attempt to apply a patch to 'backend' (line 2) was reached, showing an attempt to set `nodePort: 300002`. The attempt to apply a patch to 'db' (line 3) was reached, showing an attempt to set `nodePort: 300002`. The furthest stage reached is the attempted patching/application of all three services.\n\nPass 2: All three attempts terminated with an 'Error from server (Invalid): error when applying patch' message. The specific error for all three is: \"Service [name] is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'\" This indicates the operation failed because the service type was not correctly configured to allow `nodePort` specification.",
+        "observations": [
+          {
+            "quote": "Service \"frontend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "Shows that the 'frontend' service configuration is invalid because `nodePort` is specified while the service type is 'ClusterIP'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"backend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "Shows that the 'backend' service configuration is invalid because `nodePort` is specified while the service type is 'ClusterIP'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"db\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "Shows that the 'db' service configuration is invalid because `nodePort` is specified while the service type is 'ClusterIP'.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The operation fails because the service manifests being patched still define the service type as 'ClusterIP' while attempting to set a 'nodePort'.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The operation attempted to apply patches for three services ('frontend', 'backend', and 'db'). The patching process reached the point of validation and application for all three services, as evidenced by the three distinct error blocks. The furthest successful stage is the attempt to apply the patch, but the operation fails at the validation/application stage for all three.\n\nPass 2: The operation failed because the Kubernetes API server returned an 'Invalid' error for all three patch attempts. The specific error message is consistent across all three: \"Service \"[service name]\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'\".",
+        "observations": [
+          {
+            "quote": "Error from server (Invalid): error when applying patch:",
+            "meaning": "Indicates the API server rejected the patch request.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"frontend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "This error explicitly states that `nodePort` cannot be configured if the Service `type` is `ClusterIP` for the 'frontend' service.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"backend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "This error explicitly states that `nodePort` cannot be configured if the Service `type` is `ClusterIP` for the 'backend' service.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"db\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "This error explicitly states that `nodePort` cannot be configured if the Service `type` is `ClusterIP` for the 'db' service.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The operation fails because the manifests being applied attempt to set a `nodePort` on services that are currently configured with `type: ClusterIP`.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The operation reached the stage of applying patches to existing service resources. Evidence of this is provided by the repeated 'Error from server (Invalid): error when applying patch' messages for 'frontend', 'backend', and 'db'. The furthest stage reached is the attempt to apply the configuration changes.\n\nPass 2: The operation ended in failure, as indicated by the consistent 'Error from server (Invalid)' messages across all three service updates.",
+        "observations": [
+          {
+            "quote": "Service \"frontend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "This indicates that the attempt to set a `nodePort` on the 'frontend' service failed because the service's type is still set to 'ClusterIP'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"backend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "This indicates that the attempt to set a `nodePort` on the 'backend' service failed because the service's type is still set to 'ClusterIP'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"db\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'",
+            "meaning": "This indicates that the attempt to set a `nodePort` on the 'db' service failed because the service's type is still set to 'ClusterIP'.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The operation failed because the YAML patch attempts to assign a `nodePort` to services whose type remains 'ClusterIP'.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "d26-c10-whats-wrong-yaml": {
+    "vote": {
+      "verdict": "partly",
+      "agreement": "2/3",
+      "verdicts": {
+        "partly": 2,
+        "unknown": 1
+      },
+      "reason": "The provided manifests define resources for exposing services via NodePort, but there is a conflict in port assignments between the services and the intended use cases.",
+      "observations": [
+        {
+          "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: frontend\n  labels:\n    role: frontend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - name: http\n      containerPort: 80\n      protocol: TCP",
+          "meaning": "Defines a Pod named 'frontend' running nginx on containerPort 80.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "apiVersion: v1\nkind: Service\nmetadata:\n  name: frontend\n  labels:\n    role: frontend\nspec:\n  selector:\n    role: frontend\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 80\n    targetPort: 80\n    nodePort: 300001",
+          "meaning": "Defines a NodePort Service named 'frontend' selecting pods with label 'role: frontend', exposing port 80 externally on nodePort 300001.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: backend\n  labels:\n    role: backend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - name: http\n      containerPort: 80\n      protocol: TCP",
+          "meaning": "Defines a Pod named 'backend' running nginx on containerPort 80.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "apiVersion: v1\nkind: Service\nmetadata:\n  name: backend\n  labels:\n    role: backend\nspec:\n  selector:\n    role: backend\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 80\n    targetPort: 80\n    nodePort: 300002",
+          "meaning": "Defines a NodePort Service named 'backend' selecting pods with label 'role: backend', exposing port 80 externally on nodePort 300002.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "apiVersion: v1\nkind: Service\nmetadata:\n  name: db\n  labels:\n    name: mysql\nspec:\n  selector:\n    name: mysql\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 3306\n    targetPort: 3306\n    nodePort: 300002",
+          "meaning": "Defines a NodePort Service named 'db' selecting pods with label 'name: mysql', exposing port 3306 externally on nodePort 300002.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: mysql\n  labels:\n    name: mysql\nspec:\n  containers:\n    - name: mysql\n      image: mysql:8.4\n      env:\n        - name: \"MYSQL_USER\"\n          value: \"mysql\"\n        - name: \"MYSQL_PASSWORD\"\n          value: \"mysql\"\n        - name: \"MYSQL_DATABASE\"\n          value: \"testdb\"\n        - name: \"MYSQL_ROOT_PASSWORD\"\n          value: \"verysecure\"\n      ports:\n        - name: mysql\n          containerPort: 3306\n          protocol: TCP",
+          "meaning": "Defines a Pod named 'mysql' running mysql:8.4 on containerPort 3306.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [
+        {
+          "point": "The database service (`db`) and the backend service (`backend`) both use `nodePort: 300002`.",
+          "command_to_check": "kubectl get svc db frontend backend -o yaml"
+        }
+      ],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The configuration includes definitions for two Pods (frontend, mysql) and three Services (frontend, backend, db). All resources appear to be fully defined syntactically as YAML manifests, suggesting the configuration stage was completed for all defined objects. The successful definition of these objects suggests the process reached the point of resource definition/application, assuming they are applied correctly.\nPass 2: There are no execution outputs or error messages provided, so the final status of applying these manifests is unknown.",
+        "observations": [
+          {
+            "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: frontend\n  labels:\n    role: frontend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - name: http\n      containerPort: 80\n      protocol: TCP",
+            "meaning": "Defines a Pod named 'frontend' running nginx on containerPort 80.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Service\nmetadata:\n  name: frontend\n  labels:\n    role: frontend\nspec:\n  selector:\n    role: frontend\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 80\n    targetPort: 80\n    nodePort: 300001",
+            "meaning": "Defines a NodePort Service named 'frontend' selecting pods with label 'role: frontend', exposing port 80 externally on nodePort 300001.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: backend\n  labels:\n    role: backend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - name: http\n      containerPort: 80\n      protocol: TCP",
+            "meaning": "Defines a Pod named 'backend' running nginx on containerPort 80.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Service\nmetadata:\n  name: backend\n  labels:\n    role: backend\nspec:\n  selector:\n    role: backend\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 80\n    targetPort: 80\n    nodePort: 300002",
+            "meaning": "Defines a NodePort Service named 'backend' selecting pods with label 'role: backend', exposing port 80 externally on nodePort 300002.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Service\nmetadata:\n  name: db\n  labels:\n    name: mysql\nspec:\n  selector:\n    name: mysql\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 3306\n    targetPort: 3306\n    nodePort: 300002",
+            "meaning": "Defines a NodePort Service named 'db' selecting pods with label 'name: mysql', exposing port 3306 externally on nodePort 300002.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: mysql\n  labels:\n    name: mysql\nspec:\n  containers:\n    - name: mysql\n      image: mysql:8.4\n      env:\n        - name: \"MYSQL_USER\"\n          value: \"mysql\"\n        - name: \"MYSQL_PASSWORD\"\n          value: \"mysql\"\n        - name: \"MYSQL_DATABASE\"\n          value: \"testdb\"\n        - name: \"MYSQL_ROOT_PASSWORD\"\n          value: \"verysecure\"\n      ports:\n        - name: mysql\n          containerPort: 3306\n          protocol: TCP",
+            "meaning": "Defines a Pod named 'mysql' running mysql:8.4 on containerPort 3306.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The provided manifests define resources for exposing services via NodePort, but there is a conflict in port assignments between the services and the intended use cases.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "The database service (`db`) and the backend service (`backend`) both use `nodePort: 300002`.",
+            "command_to_check": "kubectl get svc db frontend backend -o yaml"
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The paste contains definitions for five resources (three Pods, two Services). The Pods define containers and ports, and the Services define port mappings and types. The frontend Service specifies `nodePort: 300001`. The backend Service specifies `nodePort: 300002`. The db Service also specifies `nodePort: 300002`. The Pod definitions show container ports 80 for frontend/backend and 3306 for mysql. The Service definitions attempt to map these ports.\n\nPass 2: No execution output or final status/error lines are present; only configuration definitions are provided.",
+        "observations": [
+          {
+            "quote": "frontend",
+            "meaning": "Shows the name of the frontend Pod.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "role: frontend",
+            "meaning": "Shows the label applied to the frontend Pod.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "containerPort: 80",
+            "meaning": "Shows the port the nginx container in the frontend Pod is listening on.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "frontend",
+            "meaning": "Shows the name of the frontend Service.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "type: NodePort",
+            "meaning": "Shows the frontend Service is configured to use NodePort.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "nodePort: 300001",
+            "meaning": "Shows the frontend Service is configured to expose port 80 on node port 300001.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "backend",
+            "meaning": "Shows the name of the backend Pod.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "role: backend",
+            "meaning": "Shows the label applied to the backend Pod.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The configuration appears syntactically correct for defining Pods and NodePort Services, but there is a potential conflict in the port mapping for the database service.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "Database Port Conflict",
+            "command_to_check": "kubectl get svc db"
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The input contains five distinct resource definitions (three Pods, two Services). The Pod definitions seem complete in terms of specifying containers and ports. The Service definitions for 'frontend' and 'backend' include `nodePort` (300001 and 300002, respectively), indicating the attempt to expose them externally. The 'db' Service also specifies `nodePort` (300002). The Pod definition for 'mysql' specifies `containerPort: 3306`. All defined components appear to have reached a state where configuration is present, suggesting the stages of definition were completed for all resources.\n\nPass 2: There is no output from applying these manifests (like `kubectl apply -f ...`) or any final error messages provided. The input is only the configuration YAML itself, so the final status of deployment cannot be determined.",
+        "observations": [
+          {
+            "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: frontend\n  labels:\n    role: frontend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - name: http\n      containerPort: 80\n      protocol: TCP",
+            "meaning": "Defines a Pod named 'frontend' running Nginx listening on container port 80.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "---",
+            "meaning": "Separator between resources.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Service\nmetadata:\n  name: frontend\n  labels:\n    role: frontend\nspec:\n  selector:\n    role: frontend\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 80\n    targetPort: 80\n    nodePort: 300001",
+            "meaning": "Defines a NodePort Service named 'frontend' targeting pods with label 'role: frontend', exposing port 80 on the service, mapped to nodePort 300001 on nodes.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "---",
+            "meaning": "Separator between resources.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: backend\n  labels:\n    role: backend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - name: http\n      containerPort: 80\n      protocol: TCP",
+            "meaning": "Defines a Pod named 'backend' running Nginx listening on container port 80.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "---",
+            "meaning": "Separator between resources.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Service\nmetadata:\n  name: backend\n  labels:\n    role: backend\nspec:\n  selector:\n    role: backend\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 80\n    targetPort: 80\n    nodePort: 300002",
+            "meaning": "Defines a NodePort Service named 'backend' targeting pods with label 'role: backend', exposing port 80 on the service, mapped to nodePort 300002 on nodes.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "---",
+            "meaning": "Separator between resources.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The configuration appears syntactically correct for deploying Pods and NodePort Services in Kubernetes.",
+        "verdict": "unknown",
+        "uncertain": [
+          {
+            "point": "Database Port Mapping",
+            "command_to_check": "Verify that the selector in the 'db' Service matches the labels in the 'mysql' Pod. The Service uses `selector: {name: mysql}`, while the Pod uses `labels: {name: mysql}`. This appears consistent, but confirmation is needed."
+          }
+        ]
+      }
+    ]
+  },
+  "d26-c11-nodeport-out-of-range-error": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The learner is trying to find out why their updated Service manifests are failing to apply to the Kubernetes cluster.",
+      "observations": [
+        {
+          "quote": "Service \"frontend\" is invalid: spec.ports[0].nodePort: Invalid value: 300001: provided port is not in the valid range. The range of valid ports is 30000-32767",
+          "meaning": "The frontend service failed validation because nodePort 300001 is outside the allowed range.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "Service \"backend\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not in the valid range. The range of valid ports is 30000-32767",
+          "meaning": "The backend service failed validation because nodePort 300002 is outside the allowed range.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "Service \"db\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not in the valid range. The range of valid ports is 30000-32767",
+          "meaning": "The db service failed validation because nodePort 300002 is outside the allowed range.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The operation reached the point where the API server received the request to patch the services for frontend, backend, and db. The evidence shows the patch request was processed up to the point of validation by the server. The furthest stage proven is the validation stage, as the server returned an error stating the specific port value was invalid.\n\nPass 2: The final status for all three service patches is an `Error from server (Invalid)`, indicating the operation failed during validation.",
+        "observations": [
+          {
+            "quote": "Service \"frontend\" is invalid: spec.ports[0].nodePort: Invalid value: 300001: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "The frontend service failed validation because nodePort 300001 is outside the allowed range.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"backend\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "The backend service failed validation because nodePort 300002 is outside the allowed range.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Service \"db\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "The db service failed validation because nodePort 300002 is outside the allowed range.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is trying to find out why their updated Service manifests are failing to apply to the Kubernetes cluster.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The operation reached the stage of attempting to apply the service configuration to the Kubernetes API server. The evidence shows three distinct errors for the 'frontend', 'backend', and 'db' services, indicating that the API server received and processed the request but rejected it during validation. The furthest stage reached is the final validation/application attempt for all three resources.\n\nPass 2: The operation ended with an error for all three services. The final error message for each service is: \"Service \"[service_name]\" is invalid: spec.ports[0].nodePort: Invalid value: [port_number]: provided port is not in the valid range. The range of valid ports is 30000-32767\".",
+        "observations": [
+          {
+            "quote": "Error from server (Invalid): error when applying patch: ... Name: \"frontend\", Namespace: \"default\" for: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"frontend\" is invalid: spec.ports[0].nodePort: Invalid value: 300001: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "The frontend service failed validation because nodePort 300001 is outside the allowed range.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Error from server (Invalid): error when applying patch: ... Name: \"backend\", Namespace: \"default\" for: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"backend\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "The backend service failed validation because nodePort 300002 is outside the allowed range.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Error from server (Invalid): error when applying patch: ... Name: \"db\", Namespace: \"default\" for: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"db\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "The db service failed validation because nodePort 300002 is outside the allowed range.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is trying to apply a configuration file containing multiple Kubernetes resources (Pods and Services) to the cluster.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The operation attempted to apply patches for three services: 'frontend', 'backend', and 'db'. All three operations reached the stage of presenting the final validation error message, as evidenced by the structure of the output which shows the 'to:' state after the patch attempt. The evidence proves that the patch application stage was reached for all three services.\n\nPass 2: The operation failed for all three services. The final status lines are all explicit errors stating: \"Service \"[name]\" is invalid: spec.ports[0].nodePort: Invalid value: [port]: provided port is not in the valid range. The range of valid ports is 30000-32767\".",
+        "observations": [
+          {
+            "quote": "Resource: \"/v1, Resource=services\", GroupVersionKind: \"/v1, Kind=Service\"\nName: \"frontend\", Namespace: \"default\"",
+            "meaning": "Shows the target resource for the frontend service.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error when patching \"app-manifest.yaml\": Service \"frontend\" is invalid: spec.ports[0].nodePort: Invalid value: 300001: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "Indicates that for the frontend service, the nodePort 300001 is outside the allowed range of 30000-32767.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Resource: \"/v1, Resource=services\", GroupVersionKind: \"/v1, Kind=Service\"\nName: \"backend\", Namespace: \"default\"",
+            "meaning": "Shows the target resource for the backend service.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error when patching \"app-manifest.yaml\": Service \"backend\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "Indicates that for the backend service, the nodePort 300002 is outside the allowed range of 30000-32767.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Resource: \"/v1, Resource=services\", GroupVersionKind: \"/v1, Kind=Service\"\nName: \"db\", Namespace: \"default\"",
+            "meaning": "Shows the target resource for the db service.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error when patching \"app-manifest.yaml\": Service \"db\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not in the valid range. The range of valid ports is 30000-32767",
+            "meaning": "Indicates that for the db service, the nodePort 300002 is outside the allowed range of 30000-32767.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The services are failing because the specified `nodePort` values (300001, 300002) are reported by the API server to be outside the valid range of 30000-32767.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "d26-c15-confirm-from-svc-list": {
+    "vote": {
+      "verdict": "partly",
+      "agreement": "2/3",
+      "verdicts": {
+        "partly": 2,
+        "unknown": 1
+      },
+      "reason": "The provided output confirms the existence and configuration of four services within the cluster, including their respective ClusterIPs, but it does not contain any active connectivity test results.",
+      "observations": [
+        {
+          "quote": "NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE",
+          "meaning": "This is the header row of the service list.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m",
+          "meaning": "The 'backend' service has a ClusterIP of 10.96.100.119 and is exposed via NodePort.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m",
+          "meaning": "The 'db' service has a ClusterIP of 10.96.223.103 and is exposed via NodePort.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m",
+          "meaning": "The 'frontend' service has a ClusterIP of 10.96.58.232 and is exposed via NodePort.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m",
+          "meaning": "The 'kubernetes' service (likely the control plane service) has a ClusterIP of 10.96.0.1.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [
+        {
+          "point": "How to test connectivity between pods using Service Names",
+          "command_to_check": "kubectl exec -it <pod-name> -- curl <service-name>:<port>"
+        }
+      ],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The input shows a list of Kubernetes services (`NAME`, `TYPE`, `CLUSTER-IP`, etc.). This structure completes the listing of service definitions, which is the furthest stage shown. The listing itself implies the services have been created and are present in the cluster state.\n\nPass 2: The input ends with a table of service definitions, presenting the current state of the services, not a final success or failure message from an operation.",
+        "observations": [
+          {
+            "quote": "NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE",
+            "meaning": "This is the header row of the service list.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m",
+            "meaning": "The 'backend' service has a ClusterIP of 10.96.100.119 and is exposed via NodePort.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m",
+            "meaning": "The 'db' service has a ClusterIP of 10.96.223.103 and is exposed via NodePort.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m",
+            "meaning": "The 'frontend' service has a ClusterIP of 10.96.58.232 and is exposed via NodePort.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m",
+            "meaning": "The 'kubernetes' service (likely the control plane service) has a ClusterIP of 10.96.0.1.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The provided output confirms the existence and configuration of four services within the cluster, including their respective ClusterIPs, but it does not contain any active connectivity test results.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "How to test connectivity between pods using Service Names",
+            "command_to_check": "kubectl exec -it <pod-name> -- curl <service-name>:<port>"
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The paste shows the output of `kubectl get svc`, which displays the status of four services: backend, db, frontend, and kubernetes. The service `backend` shows a `NodePort` type, and its port mapping is `80:30002/TCP`. Similarly, `db` shows `3306:30003/TCP`, and `frontend` shows `80:30001/TCP`. The `kubernetes` service shows `443/TCP`. The furthest stage proven is the listing/verification of service configurations.\n\nPass 2: The output is a static list of service definitions and does not contain any final error or success status for a connectivity test. It only shows the current state of the services.",
+        "observations": [
+          {
+            "quote": "NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\nbackend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m",
+            "meaning": "Shows the backend service configuration, including its ClusterIP and NodePort mapping.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m",
+            "meaning": "Shows the database service configuration, including its ClusterIP and NodePort mapping.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m",
+            "meaning": "Shows the frontend service configuration, including its ClusterIP and NodePort mapping.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m",
+            "meaning": "Shows the Kubernetes service configuration.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The provided output confirms the configuration of several services, but it does not contain any live connectivity test results.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "The current output only shows service definitions; it does not confirm if the pods behind these services are actually communicating.",
+            "command_to_check": "kubectl exec -it <pod-name> -- curl <service-name>:<port>"
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The user provided the output of `kubectl get svc`, which shows the names, types, ClusterIPs, and ports for several services (`backend`, `db`, `frontend`, `kubernetes`). This output is a static list of service configurations, not a record of a connectivity test execution. The furthest stage shown is the successful retrieval and display of the service list.\n\nPass 2: The output is a static snapshot and does not contain a final status or error from a connectivity test command.",
+        "observations": [
+          {
+            "quote": "NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE",
+            "meaning": "This is the header row for the service list output.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m",
+            "meaning": "The 'backend' service has a ClusterIP of 10.96.100.119.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m",
+            "meaning": "The 'db' service has a ClusterIP of 10.96.223.103.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m",
+            "meaning": "The 'frontend' service has a ClusterIP of 10.96.58.232.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m",
+            "meaning": "The 'kubernetes' service has a ClusterIP of 10.96.0.1.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The provided output confirms the existence and configuration of several Kubernetes Services, including their assigned ClusterIPs, but it does not contain any evidence of connectivity tests being run.",
+        "verdict": "unknown",
+        "uncertain": [
+          {
+            "point": "The user asks for a command to test connectivity between pods.",
+            "command_to_check": "kubectl exec -it <pod-name> -- curl http://<service-name>:<port>"
+          }
+        ]
+      }
+    ]
+  },
+  "d26-c16-curl-exit-23": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The connectivity test failed, as indicated by the non-zero exit code.",
+      "observations": [
+        {
+          "quote": "kubectl exec -it backend -- curl -m 3 telnet://db:3306",
+          "meaning": "This shows an attempt to run the curl command inside a pod named 'backend', targeting the service 'db' on port 3306, with a timeout of 3 minutes.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "command terminated with exit code 23",
+          "meaning": "This indicates that the command execution failed with exit code 23.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [
+        {
+          "point": "Exit Code 23",
+          "command_to_check": "Check Kubernetes documentation or run 'man exit' to determine the specific meaning of exit code 23 in the context of the curl/telnet command execution."
+        }
+      ],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The operation reached the stage of execution via `kubectl exec -it backend -- curl -m 3 telnet://db:3306`. The execution completed, as evidenced by the final status line, even though it was not successful. The furthest stage reached is the execution of the command within the target pod.\n\nPass 2: The operation terminated with an error, indicated by the final line: \"command terminated with exit code 23.\"",
+        "observations": [
+          {
+            "quote": "kubectl exec -it backend -- curl -m 3 telnet://db:3306",
+            "meaning": "This shows an attempt to run the curl command inside a pod named 'backend', targeting the service 'db' on port 3306, with a timeout of 3 minutes.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "command terminated with exit code 23",
+            "meaning": "This indicates that the command execution failed with exit code 23.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The connectivity test failed, as indicated by the non-zero exit code.",
+        "verdict": "fails",
+        "uncertain": [
+          {
+            "point": "Exit Code 23",
+            "command_to_check": "Check Kubernetes documentation or run 'man exit' to determine the specific meaning of exit code 23 in the context of the curl/telnet command execution."
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The operation reached the stage of executing the command within the 'backend' pod, as evidenced by the use of `kubectl exec -it backend`. The command itself is `curl -m 3 telnet://db:3306`. The process terminated immediately after the command was executed, showing the final status line. No progress counters or intermediate success messages were shown beyond the initial warning.\n\nPass 2: The operation terminated with the final status line: `command terminated with exit code 23`.",
+        "observations": [
+          {
+            "quote": "kubectl exec -it backend -- curl -m 3 telnet://db:3306",
+            "meaning": "This shows an attempt to execute a command inside the 'backend' pod.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Warning: Binary output can mess up your terminal. Use \"--output -\" to tell curl to output it to your terminal anyway, or consider \"--output <FILE>\" to save to a file.",
+            "meaning": "This is a warning issued by `curl` regarding the expected output format of the target command.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "command terminated with exit code 23",
+            "meaning": "This is the final status indicating the command failed.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The connectivity test failed as indicated by the non-zero exit code.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command executed successfully up to the point of attempting to execute `curl -m 3 telnet://db:3306` inside the `backend` pod, as indicated by the initial command execution and the subsequent warning message. The evidence suggests the command reached the point of attempting the network operation, as the output shows a warning from `curl` before the termination. The furthest stage evidenced is the execution attempt of the full command.\n\nPass 2: The operation terminated with an exit code 23, as stated in the final line.",
+        "observations": [
+          {
+            "quote": "command terminated with exit code 23",
+            "meaning": "The command failed to complete successfully.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The connectivity test failed when attempting to run `curl` inside the `backend` pod to reach the `db` service on port 3306.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "d26-c17-curl-73-bytes-timeout": {
+    "vote": {
+      "verdict": "partly",
+      "agreement": "2/3",
+      "verdicts": {
+        "fails": 1,
+        "partly": 2
+      },
+      "reason": "The command partially succeeded by showing data transfer completion, but it ultimately failed due to a timeout.",
+      "observations": [
+        {
+          "quote": "root@backend:/# curl -m 3 telnet://db:3306 --output terminal",
+          "meaning": "The command executed from inside the backend pod attempting to connect to the db service on port 3306 with a 3-second timeout.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "100    73    0    73    0     0     24      0 --:--:--  0:00:03 --:--:--    24",
+          "meaning": "The transfer reached 100% completion, indicating the initial stages of the operation (connection attempt and data exchange start) were reached.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "curl: (28) Time-out",
+          "meaning": "The operation stopped because the connection timed out.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [
+        {
+          "point": "Exit code 28",
+          "command_to_check": "man curl"
+        }
+      ],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The command execution reached the point where `curl` attempted to complete the transfer, indicated by the progress bar filling up to 100% for the received data (73 bytes) and the final reported time. The evidence proves the stage of data transfer completion, although the subsequent error indicates the overall operation did not finish cleanly.\n\nPass 2: The operation ended with a specific error reported by `curl`: \"curl: (28) Time-out\". This indicates the process stopped due to a timeout, despite receiving some initial data.",
+        "observations": [
+          {
+            "quote": "root@backend:/# curl -m 3 telnet://db:3306 --output terminal",
+            "meaning": "The user is executing a curl command from inside the 'backend' pod, attempting to connect to the 'db' service on port 3306, with a maximum wait time of 3 minutes.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "100    73    0    73    0     0     24      0 --:--:--  0:00:03 --:--:--    24",
+            "meaning": "This shows that 73 bytes were successfully received during the transfer.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "curl: (28) Time-out",
+            "meaning": "The operation failed because the connection timed out.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command partially succeeded by receiving 73 bytes of data, but the overall operation ultimately failed due to a timeout.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command executed successfully through the initial stages, as evidence of data transfer is present in the progress meter (100% received).\nPass 2: The operation terminated with a specific error message: \"curl: (28) Time-out\".\n\nComparison: The learner used a timeout of '-m 3' (3 seconds). The output shows the transfer completed within 3 seconds, but the final error indicates a timeout occurred, suggesting the connection attempt timed out before a successful exchange could be confirmed, despite the progress bar finishing.\n\nPairwise Check: The command attempts to connect from the `backend` pod to the `db` service on port 3306. The service definition shows `db` uses port 3306.\n\nUncertainty: The specific meaning of exit code 28 is not provided in the input.",
+        "observations": [
+          {
+            "quote": "root@backend:/# curl -m 3 telnet://db:3306 --output terminal",
+            "meaning": "The command executed from inside the backend pod attempting to connect to the db service on port 3306 with a 3-second timeout.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "100    73    0    73    0     0     24      0 --:--:--  0:00:03 --:--:--    24",
+            "meaning": "The transfer reached 100% completion, indicating the initial stages of the operation (connection attempt and data exchange start) were reached.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "curl: (28) Time-out",
+            "meaning": "The operation stopped because the connection timed out.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command partially succeeded by showing data transfer completion, but it ultimately failed due to a timeout.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "Exit code 28",
+            "command_to_check": "man curl"
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The operation reached the point where `curl` completed its transfer, indicated by the line `100 73 0 73 0 0 24 0 --:--:-- 0:00:03 --:--:-- 24`. This shows successful data transfer (73 bytes received). Pass 2: The operation terminated with the final status line `curl: (28) Time-out`.\n\nComparison: The command used `curl -m 3`, setting a maximum time of 3 seconds. The output shows the transfer completed in 3 seconds (`0:00:03`), which is inside the allowed range set by `-m 3` (i.e., it reached the limit but didn't necessarily fail *because* of the time limit, as data was transferred).",
+        "observations": [
+          {
+            "quote": "root@backend:/# curl -m 3 telnet://db:3306 --output terminal",
+            "meaning": "The user executed a command to curl a telnet connection to the 'db' service on port 3306, with a maximum time of 3 minutes (though the output shows it was 3 seconds).",
+            "certainty": "proves"
+          },
+          {
+            "quote": "100    73    0    73    0     0     24      0 --:--:--  0:00:03 --:--:--    24",
+            "meaning": "The transfer completed successfully, receiving 73 bytes in 3 seconds.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "curl: (28) Time-out",
+            "meaning": "The operation ultimately terminated with error code 28, which is labeled as a Time-out.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The operation partially succeeded, as data was transferred (73 bytes), but it ultimately failed due to a reported time-out error.",
+        "verdict": "partly",
+        "uncertain": []
+      }
+    ]
+  },
+  "d26-c18-curl-http09": {
+    "vote": {
+      "verdict": "partly",
+      "agreement": "2/3",
+      "verdicts": {
+        "partly": 2,
+        "fails": 1
+      },
+      "reason": "The command partially succeeded in receiving data (73 bytes) but failed because the server responded with an unexpected HTTP protocol version.",
+      "observations": [
+        {
+          "quote": "curl: (1) Received HTTP/0.9 when not allowed",
+          "meaning": "The operation terminated with an error indicating that HTTP/0.9 was received when it was not allowed.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [
+        {
+          "point": "The specific configuration that prohibits HTTP/0.9.",
+          "command_to_check": "Check the configuration of the service running at db:3306 to see which HTTP protocol versions are accepted."
+        }
+      ],
+      "quotes_dropped": 1
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The command `curl http://db:3306` was executed. The progress indicator shows the full transfer: `100    73    0    73    0     0     24      0 --:--:--  0:00:03 --:--:--    24` (This indicates the transfer reached 100% completion in terms of data received, 73 bytes). The furthest stage reached is data reception.\nPass 2: The operation ended with the error message `curl: (1) Received HTTP/0.9 when not allowed`.",
+        "observations": [
+          {
+            "quote": "100    73    0    73    0     0     24      0 --:--:--  0:00:03 --:--:--    24",
+            "meaning": "Shows 100% data transfer completion, receiving 73 bytes.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "curl: (1) Received HTTP/0.9 when not allowed",
+            "meaning": "The operation terminated with an error indicating that HTTP/0.9 was received when it was not allowed.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command partially succeeded in receiving data (73 bytes) but failed because the server responded with an unexpected HTTP protocol version.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "The specific configuration that prohibits HTTP/0.9.",
+            "command_to_check": "Check the configuration of the service running at db:3306 to see which HTTP protocol versions are accepted."
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The command `curl http://db:3306` completed successfully in terms of execution, as it returned an HTTP error code. The progress line shows the request was made and a response was received, indicated by the error message itself. The furthest stage proven is the reception of a response/error from the target.\n\nPass 2: The operation stopped with the specific error: `curl: (1) Received HTTP/0.9 when not allowed`.\n\nComparison: The command used `http://db:3306`. The port 3306 is typically associated with MySQL/MariaDB, which usually runs on TCP, not HTTP. The error indicates that the server responded with HTTP/0.9, which suggests the service running at `db:3306` is not serving standard HTTP traffic, or it is responding with a very minimal protocol version that curl interpreted as an error based on its expected protocol handling.",
+        "observations": [
+          {
+            "quote": "root@backend:/# curl http://db:3306",
+            "meaning": "Initiation of the curl command to connect to the service at db:3306.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "curl: (1) Received HTTP/0.9 when not allowed",
+            "meaning": "The command terminated with an error indicating that the received protocol (HTTP/0.9) was not allowed by curl's configuration or expectations.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command partially succeeded by reaching the target and receiving a response, but it failed because the received protocol (HTTP/0.9) was unexpected for the intended service.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "The service running at db:3306 is responding with HTTP/0.9 instead of the expected database protocol.",
+            "command_to_check": "Try using the raw TCP connection test again: `kubectl exec -it backend -- nc -zv db 3306`"
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The operation attempted to execute `curl http://db:3306` and reached the point where curl received a response, as indicated by the line `curl: (1) Received HTTP/0.9 when not allowed`. The progress indicator shows the command completed its execution cycle.\n\nPass 2: The operation ended with the error message `curl: (1) Received HTTP/0.9 when not allowed`.",
+        "observations": [
+          {
+            "quote": "root@backend:/# curl http://db:3306",
+            "meaning": "Shows the command being executed.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "curl: (1) Received HTTP/0.9 when not allowed",
+            "meaning": "Shows the final error received by curl.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command failed because curl received an HTTP/0.9 response when it was expecting something different, as indicated by the error code (1).",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "d33-s1-kind-node-ips": {
+    "vote": {
+      "verdict": "works",
+      "agreement": "3/3",
+      "verdicts": {
+        "works": 3
+      },
+      "reason": "The learner is gathering necessary network addresses (Node IPs and Service NodePorts) required to manually test an Ingress configuration by bypassing DNS.",
+      "observations": [
+        {
+          "quote": "NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\nbackend      NodePort    10.96.100.119   <none>        80:30002/TCP     20h",
+          "meaning": "Shows the 'backend' service has a NodePort of 30002.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "db           NodePort    10.96.223.103   <none>        3306:30003/TCP   20h",
+          "meaning": "Shows the 'db' service has a NodePort of 30003.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     20h",
+          "meaning": "Shows the 'frontend' service has a NodePort of 30001.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "web          ClusterIP   10.96.19.117    <none>        80/TCP           3h44m",
+          "meaning": "Shows the 'web' service is a ClusterIP service listening on port 80.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "kind-control-plane   Ready    control-plane   21h   v1.37.0   172.18.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+          "meaning": "Shows the control-plane node is Ready and has internal IP 172.18.0.3.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "kind-worker          Ready    <none>          21h   v1.37.0   172.18.0.4    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+          "meaning": "Shows the worker node is Ready and has internal IP 172.18.0.4.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "kind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+          "meaning": "Shows the worker node 2 is Ready and has internal IP 172.18.0.2.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The first command, `kubectl get service`, successfully listed three services (`backend`, `db`, `frontend`) and one `kubernetes` service, showing their types, internal/external IPs, ports, and age. The furthest stage evidenced is the successful listing of services. The second command, `kubectl get nodes -o wide`, successfully listed three nodes (`kind-control-plane`, `kind-worker`, `kind-worker2`), showing their status, roles, IP addresses, and OS information. The furthest stage evidenced is the successful listing of nodes.\n\nPass 2: Both commands completed without reporting any errors, indicating a successful retrieval of the current state of services and nodes.",
+        "observations": [
+          {
+            "quote": "NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\nbackend      NodePort    10.96.100.119   <none>        80:30002/TCP     20h",
+            "meaning": "Shows the 'backend' service has a NodePort of 30002.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "db           NodePort    10.96.223.103   <none>        3306:30003/TCP   20h",
+            "meaning": "Shows the 'db' service has a NodePort of 30003.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     20h",
+            "meaning": "Shows the 'frontend' service has a NodePort of 30001.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "web          ClusterIP   10.96.19.117    <none>        80/TCP           3h44m",
+            "meaning": "Shows the 'web' service is a ClusterIP service listening on port 80.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-control-plane   Ready    control-plane   21h   v1.37.0   172.18.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows the control-plane node is Ready and has internal IP 172.18.0.3.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker          Ready    <none>          21h   v1.37.0   172.18.0.4    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows the worker node is Ready and has internal IP 172.18.0.4.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows the worker node 2 is Ready and has internal IP 172.18.0.2.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is gathering necessary network addresses (Node IPs and Service NodePorts) required to manually test an Ingress configuration by bypassing DNS.",
+        "verdict": "works",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The first command, `kubectl get service`, successfully listed four services: `backend`, `db`, `frontend`, `kubernetes`, and `web`. It shows that the `backend` service has a `NodePort` of `30002/TCP`, and the `frontend` service has a `NodePort` of `30001/TCP`. The second command, `kubectl get nodes -o wide`, successfully listed three nodes: `kind-control-plane`, `kind-worker`, and `kind-worker2`, showing their statuses and internal IP addresses. The furthest stage confirmed is the successful retrieval of service and node information.\n\nPass 2: Both commands executed without reporting any explicit errors, indicating a successful completion of the listing operations.",
+        "observations": [
+          {
+            "quote": "NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\nbackend      NodePort    10.96.100.119   <none>        80:30002/TCP     20h",
+            "meaning": "Shows the 'backend' service is of type NodePort and exposes port 80 on NodePort 30002/TCP.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "db           NodePort    10.96.223.103   <none>        3306:30003/TCP   20h",
+            "meaning": "Shows the 'db' service is of type NodePort and exposes port 3306 on NodePort 30003/TCP.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     20h",
+            "meaning": "Shows the 'frontend' service is of type NodePort and exposes port 80 on NodePort 30001/TCP.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "web          ClusterIP   10.96.19.117    <none>        80/TCP           3h44m",
+            "meaning": "Shows the 'web' service is of type ClusterIP and exposes port 80/TCP.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-control-plane   Ready    control-plane   21h   v1.37.0   172.18.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows the control plane node is Ready with internal IP 172.18.0.3.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker          Ready    <none>          21h   v1.37.0   172.18.0.4    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows the worker node is Ready with internal IP 172.18.0.4.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows the worker node 2 is Ready with internal IP 172.18.0.2.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner has successfully retrieved the list of running services and the details of the cluster nodes.",
+        "verdict": "works",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The first command, `kubectl get service`, completed successfully, listing four services. The second command, `kubectl get nodes -o wide`, also completed successfully, listing three nodes. The furthest stage proven is the successful execution and output of both `kubectl get service` and `kubectl get nodes -o wide`.\n\nPass 2: The output shows the current state of the services and nodes, indicating the commands ran without error.",
+        "observations": [
+          {
+            "quote": "NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\nbackend      NodePort    10.96.100.119   <none>        80:30002/TCP     20h\ndb           NodePort    10.96.223.103   <none>        3306:30003/TCP   20h\nfrontend     NodePort    10.96.58.232    <none>        80:30001/TCP     20h\nkubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          21h",
+            "meaning": "Shows the current state of services, including port mappings.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-control-plane   Ready    control-plane   21h   v1.37.0   172.18.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows one of the nodes is ready and its internal IP is 172.18.0.3.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker          Ready    <none>          21h   v1.37.0   172.18.0.4    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows another node is ready and its internal IP is 172.18.0.4.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "kind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4",
+            "meaning": "Shows the third node is ready and its internal IP is 172.18.0.2.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is attempting to gather networking information (Service ports and Node IPs) necessary to manually test the Ingress configuration described in the previous conversation steps.",
+        "verdict": "works",
+        "uncertain": []
+      }
+    ]
+  },
+  "d33-s2-timeout-vs-404": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "2/3",
+      "verdicts": {
+        "fails": 2,
+        "partly": 1
+      },
+      "reason": "The test failed to produce the expected 'Hello World!' message, instead receiving a 404 Not Found error from the Nginx Ingress Controller.",
+      "observations": [
+        {
+          "quote": "NAME                       TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)                      AGE\nnginx-ingress-controller   NodePort   10.96.149.236   <none>        80:30080/TCP,443:30443/TCP   7h4m",
+          "meaning": "Shows the Ingress Controller Service is of type NodePort, exposing ports 30080 and 30443.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.4 hello-world.exposed\" >> /etc/hosts",
+          "meaning": "Shows a manual entry was added to /etc/hosts mapping 'hello-world.exposed' to '172.18.0.4'.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "* Trying 172.18.0.4:30080...",
+          "meaning": "Shows the first attempt to connect to the mapped IP and port was made.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "^C",
+          "meaning": "Shows the first curl command was interrupted by the user.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "NAME                                       READY   STATUS    RESTARTS   AGE    IP                NODE           NOMINATED NODE   READINESS GATES\nnginx-ingress-controller-ccdb44778-zs6tm   1/1     Running   0          7h4m   192.168.110.139   kind-worker2   <none>           <none>",
+          "meaning": "Shows the Ingress controller pod is running.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.2 hello-world.exposed\" >> /etc/hosts",
+          "meaning": "Shows a second manual entry was added to /etc/hosts mapping 'hello-world.exposed' to '172.18.0.2'.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "< HTTP/1.1 404 Not Found",
+          "meaning": "Shows the request to the Ingress controller received a 404 Not Found response.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 1
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The sequence of operations reached the point where `curl` successfully connected to the target host/port pair, receiving an HTTP response (Line 18). The successful connection and receipt of a response (even an error) proves the stage of 'Make a request to http://hello-world.exposed:<nodeport-of-the-ingress-controller>/' was completed. The subsequent command to echo a second entry into `/etc/hosts` was executed, but the final state is determined by the last `curl` command.\n\nPass 2: The final command executed was `curl -v http://hello-world.exposed:30080/`, which returned an HTTP/1.1 404 Not Found status code. This indicates the operation stopped with an error/unsuccessful result, even though the connection itself succeeded.",
+        "observations": [
+          {
+            "quote": "NAME                       TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)                      AGE\nnginx-ingress-controller   NodePort   10.96.149.236   <none>        80:30080/TCP,443:30443/TCP   7h4m",
+            "meaning": "Shows the Ingress Controller Service is of type NodePort, exposing ports 30080 and 30443.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.4 hello-world.exposed\" >> /etc/hosts",
+            "meaning": "Shows a manual entry was added to /etc/hosts mapping 'hello-world.exposed' to '172.18.0.4'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "* Trying 172.18.0.4:30080...",
+            "meaning": "Shows the first attempt to connect to the mapped IP and port was made.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "^C",
+            "meaning": "Shows the first curl command was interrupted by the user.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "NAME                                       READY   STATUS    RESTARTS   AGE    IP                NODE           NOMINATED NODE   READINESS GATES\nnginx-ingress-controller-ccdb44778-zs6tm   1/1     Running   0          7h4m   192.168.110.139   kind-worker2   <none>           <none>",
+            "meaning": "Shows the Ingress controller pod is running.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.2 hello-world.exposed\" >> /etc/hosts",
+            "meaning": "Shows a second manual entry was added to /etc/hosts mapping 'hello-world.exposed' to '172.18.0.2'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "* Host hello-world.exposed:30080 was resolved.\n* IPv4: 172.18.0.2, 172.18.0.4",
+            "meaning": "Shows that both manually added IPs (172.18.0.2 and 172.18.0.4) are being used for resolution.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "< HTTP/1.1 404 Not Found",
+            "meaning": "Shows the request to the Ingress controller received a 404 Not Found response.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The test failed to produce the expected 'Hello World!' message, instead receiving a 404 Not Found error from the Nginx Ingress Controller.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The output shows several stages. First, `kubectl get svc -n nginx-ingress` successfully lists the service, indicating the Ingress controller service exists (Stage 1 complete). Then, the user modifies `/etc/hosts` twice (Stage 2 complete). The first `curl` command is interrupted (`^C`) before a final status is reached (Stage 3 interrupted). The second `curl` command successfully connects and receives an HTTP response (Stage 3 complete, yielding a result). Finally, `kubectl get pods -n nginx-ingress -o wide` successfully lists the pods (Stage 4 complete). The furthest stage evidenced by a completed operation is the successful receipt of an HTTP response from the second `curl` command.\n\nPass 2: The final status line is the output of the second `curl` command, which shows an HTTP/1.1 404 Not Found response.",
+        "observations": [
+          {
+            "quote": "NAME                       TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)                      AGE\nnginx-ingress-controller   NodePort   10.96.149.236   <none>        80:30080/TCP,443:30443/TCP   7h4m",
+            "meaning": "Shows the nginx-ingress-controller service is running as a NodePort service, exposing ports 30080 and 30443.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.4 hello-world.exposed\" >> /etc/hosts",
+            "meaning": "The user added an entry mapping the IP 172.18.0.4 to the host hello-world.exposed in /etc/hosts.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/",
+            "meaning": "The first attempt to curl the host/port was interrupted by the user (^C).",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.2 hello-world.exposed\" >> /etc/hosts",
+            "meaning": "The user added a second entry mapping the IP 172.18.0.2 to the host hello-world.exposed in /etc/hosts.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/",
+            "meaning": "The second curl command successfully connected to the host and received an HTTP 404 Not Found response.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "< HTTP/1.1 404 Not Found\n< Server: nginx/1.31.10",
+            "meaning": "The response from the Ingress controller (Nginx) indicates the request was received but no matching path was found for the host/request.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "NAME                                       READY   STATUS    RESTARTS   AGE    IP                NODE           NOMINATED NODE   READINESS GATES\nnginx-ingress-controller-ccdb44778-zs6tm   1/1     Running   0          7h4m   192.168.110.139   kind-worker2   <none>           <none>",
+            "meaning": "The nginx-ingress-controller pod is running successfully on node kind-worker2.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The setup partially works because the client successfully connected to the Ingress controller service (as evidenced by the successful HTTP response), but the expected content was not returned, indicating a configuration issue (404 Not Found).",
+        "verdict": "partly",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The process reached the stage of making a request to `http://hello-world.exposed:30080/` twice. The first attempt was interrupted (`^C`) before a final status was received. The second attempt successfully connected to the host and received an HTTP response. The furthest stage evidenced is receiving the HTTP response from the Ingress controller.\n\nPass 2: The operation ended with an HTTP/1.1 404 Not Found response on the second attempt. This indicates the connection succeeded, but the path requested (/), or the routing configuration, did not match any available endpoint.",
+        "observations": [
+          {
+            "quote": "nginx-ingress-controller   NodePort   10.96.149.236   <none>        80:30080/TCP,443:30443/TCP   7h4m",
+            "meaning": "Shows the Nginx Ingress Controller Service is running with NodePort 30080/TCP.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.4 hello-world.exposed\" >> /etc/hosts",
+            "meaning": "Records adding a host entry mapping `hello-world.exposed` to IP `172.18.0.4` in `/etc/hosts`.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/",
+            "meaning": "Shows an initial attempt to connect to the host, which was interrupted.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get pods -n nginx-ingress -o wide",
+            "meaning": "Shows the Nginx ingress controller pod is running on node `kind-worker2` with IP `192.168.110.139`.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.2 hello-world.exposed\" >> /etc/hosts",
+            "meaning": "Records adding a second host entry mapping `hello-world.exposed` to IP `172.18.0.2` in `/etc/hosts`.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "root@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/",
+            "meaning": "Shows a successful connection to host `hello-world.exposed` which resolved to both `172.18.0.2` and `172.18.0.4`, resulting in an HTTP 404 Not Found.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The test failed because the Ingress controller returned an HTTP 404 Not Found error when accessing the host via the NodePort.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "d33-s3-host-mismatch-traffic-policy": {
+    "vote": {
+      "verdict": "partly",
+      "agreement": "3/3",
+      "verdicts": {
+        "partly": 3
+      },
+      "reason": "The learner has successfully listed and described an existing Ingress ('web') configured for 'example.com', and they have successfully queried the externalTrafficPolicy of the ingress controller service. However, the pasted output does not contain any steps or results related to creating or testing the Ingress for the specified host 'hello-world.exposed'.",
+      "observations": [
+        {
+          "quote": "NAMESPACE   NAME   CLASS   HOSTS         ADDRESS   PORTS   AGE\ndefault     web    nginx   example.com             80      3h25m",
+          "meaning": "Shows an existing Ingress named 'web' configured for host 'example.com' with an address of '80' and port '80'.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "Name:             web\nLabels:           <none>\nNamespace:        default\nAddress:\nIngress Class:    nginx\nDefault backend:  <default>\nRules:\n  Host         Path  Backends\n  ----         ----  --------\n  example.com\n               /   web:80 (192.168.110.142:80)",
+          "meaning": "Confirms the 'web' ingress routes traffic for 'example.com' to 'web:80' on the backend, showing an associated IP address of 192.168.110.142.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "NAME    CONTROLLER                     PARAMETERS   AGE\nnginx   nginx.org/ingress-controller   <none>       7h6m",
+          "meaning": "Confirms the 'nginx' ingress class is present.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "Local",
+          "meaning": "This is the partial output from the final command, suggesting the externalTrafficPolicy is set to 'Local' for the nginx-ingress-controller service.",
+          "certainty": "suggests"
+        }
+      ],
+      "uncertain": [
+        {
+          "point": "The specific IP address or NodePort required to test the Ingress for 'hello-world.exposed'.",
+          "command_to_check": "kubectl get svc nginx-ingress-controller -n nginx-ingress -o jsonpath='{.spec.type}'"
+        }
+      ],
+      "quotes_dropped": 1
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The command `kubectl get ingress -A` shows one ingress named 'web' in the 'default' namespace, which is configured for the host 'example.com' and has an Address of '80' (likely a NodePort or LoadBalancer IP, though the specific IP is not listed in the ADDRESS column). The command `kubectl describe ingress web` confirms this ingress is for 'example.com' and routes traffic for '/' to service 'web:80' on the backend. The command `kubectl get ingressclass -o wide` confirms the 'nginx' ingress class exists. The attempt to use `ubectl` failed, but the subsequent command `kubectl get svc nginx-ingress-controller -n nginx-ingress -o jsonpath='{.spec.externalTrafficPolicy}{\"\\n\"}'` was executed, and its output is truncated, showing only 'Local'. This suggests the process successfully reached the stage of querying service details, but the output is incomplete.\n\nPass 2: The final output is a partial result from `kubectl get svc ...`, which does not indicate a definitive success or failure for the overall goal of testing the Ingress configuration for `hello-world.exposed`. The earlier commands executed without fatal errors, but the last command is incomplete.",
+        "observations": [
+          {
+            "quote": "NAMESPACE   NAME   CLASS   HOSTS         ADDRESS   PORTS   AGE\ndefault     web    nginx   example.com             80      3h25m",
+            "meaning": "Shows an existing Ingress named 'web' configured for host 'example.com' with an address of '80' and port '80'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Name:             web\nLabels:           <none>\nNamespace:        default\nAddress:\nIngress Class:    nginx\nDefault backend:  <default>\nRules:\n  Host         Path  Backends\n  ----         ----  --------\n  example.com\n               /   web:80 (192.168.110.142:80)",
+            "meaning": "Confirms the 'web' ingress routes traffic for 'example.com' to 'web:80' on the backend, showing an associated IP address of 192.168.110.142.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "NAME    CONTROLLER                     PARAMETERS   AGE\nnginx   nginx.org/ingress-controller   <none>       7h6m",
+            "meaning": "Confirms the 'nginx' ingress class is present.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Command 'ubectl' not found, did you mean: ...",
+            "meaning": "Indicates a typo in the command execution ('ubectl' instead of 'kubectl').",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Local",
+            "meaning": "This is the partial output from the final command, suggesting the externalTrafficPolicy is set to 'Local' for the nginx-ingress-controller service.",
+            "certainty": "suggests"
+          }
+        ],
+        "reason": "The learner has successfully listed and described an existing Ingress ('web') configured for 'example.com', and they have successfully queried the externalTrafficPolicy of the ingress controller service. However, the pasted output does not contain any steps or results related to creating or testing the Ingress for the specified host 'hello-world.exposed'.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "The specific IP address or NodePort required to test the Ingress for 'hello-world.exposed'.",
+            "command_to_check": "kubectl get svc nginx-ingress-controller -n nginx-ingress -o jsonpath='{.spec.type}'"
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The process reached the stage of listing Ingress resources (`kubectl get ingress -A`), which succeeded (showing one object). It then proceeded to describe the `web` Ingress object, which also succeeded, showing its rules. It then listed the IngressClass objects, which succeeded. The subsequent attempt to query the Service using a typo (`ubectl`) failed immediately, but the corrected command to query the Service succeeded in retrieving the externalTrafficPolicy, although the output was truncated/incomplete in the paste. The furthest successful stage shown is retrieving the `externalTrafficPolicy` of the `nginx-ingress-controller` service.\n\nPass 2: The final status is indicated by the output of the last successful command, which is the retrieval of the service details, although the actual policy value is not fully visible, it does not show a definitive error state for the final command executed.",
+        "observations": [
+          {
+            "quote": "NAMESPACE   NAME   CLASS   HOSTS         ADDRESS   PORTS   AGE\ndefault     web    nginx   example.com             80      3h25m",
+            "meaning": "Shows the Ingress object 'web' exists in the 'default' namespace, is managed by the 'nginx' IngressClass, and is configured for the host 'example.com'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Name:             web\nLabels:           <none>\nNamespace:        default\nAddress:\nIngress Class:    nginx\nDefault backend:  <default>\nRules:\n  Host         Path  Backends\n  ----         ----  --------\n  example.com\n               /   web:80 (192.168.110.142:80)",
+            "meaning": "Shows the detailed configuration for the 'web' Ingress, including that it routes traffic for 'example.com' path '/' to service 'web' on port 80, and notes the cluster IP address for the backend service is 192.168.110.142:80.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "NAME    CONTROLLER                     PARAMETERS   AGE\nnginx   nginx.org/ingress-controller   <none>       7h6m",
+            "meaning": "Shows that the IngressClass 'nginx' is configured to use the controller 'nginx.org/ingress-controller'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Command 'ubectl' not found, did you mean:  command 'usectl' from snap usectl (2.12.0)  command 'kubectl' from snap kubectl (1.35.9)",
+            "meaning": "Indicates a typo in the command, showing the user attempted to run 'ubectl' instead of 'kubectl'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Local",
+            "meaning": "This is the final visible output segment for the last command executed, suggesting the command execution was interrupted or truncated.",
+            "certainty": "suggests"
+          }
+        ],
+        "reason": "The learner is attempting to verify the configuration of an existing Ingress object and inspect the networking details of the associated Ingress Controller Service.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "The value of `{.spec.externalTrafficPolicy}` retrieved from the `nginx-ingress-controller` service.",
+            "command_to_check": "kubectl get svc nginx-ingress-controller -n nginx-ingress -o jsonpath='{.spec.externalTrafficPolicy}'"
+          }
+        ]
+      },
+      {
+        "reasoning": "Pass 1: The first command, `kubectl get ingress -A`, shows one Ingress object named `web` in the `default` namespace, which has the host `example.com` and an assigned `ADDRESS` of `80`. The second command, `kubectl describe ingress web`, confirms this Ingress object and its rule for `example.com`, showing the backend service `web:80` and an associated IP `192.168.110.142:80`. The third command, `kubectl get ingressclass -o wide`, shows one IngressClass named `nginx` controlled by `nginx.org/ingress-controller`. The fourth command, `ubectl get svc nginx-ingress-controller...`, fails immediately with a 'Command not found' error. The fifth command, `kubectl get svc nginx-ingress-controller...`, was executed after the failure, but the output is truncated, showing only `Local`.\n\nPass 2: The last output is truncated, preventing a full assessment of the service details, but the preceding commands executed successfully to retrieve information about the Ingress and IngressClass.",
+        "observations": [
+          {
+            "quote": "NAMESPACE   NAME   CLASS   HOSTS         ADDRESS   PORTS   AGE\ndefault     web    nginx   example.com             80      3h25m",
+            "meaning": "Shows an existing Ingress named 'web' in the 'default' namespace for the host 'example.com' with an assigned address of '80'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Name:             web\n... \nRules:\n  Host         Path  Backends\n  ----         ----  --------\n  example.com\n               /   web:80 (192.168.110.142:80)",
+            "meaning": "Confirms the Ingress 'web' routes traffic for 'example.com' to service 'web' on port 80, associated with IP 192.168.110.142.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "NAME    CONTROLLER                     PARAMETERS   AGE\nnginx   nginx.org/ingress-controller   <none>       7h6m",
+            "meaning": "Confirms the 'nginx' IngressClass is configured using the 'nginx.org/ingress-controller'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Command 'ubectl' not found, did you mean:  command 'usectl' from snap usectl (2.12.0)  command 'kubectl' from snap kubectl (1.35.9)",
+            "meaning": "The command 'ubectl' is not recognized by the system.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Local",
+            "meaning": "This is a partial output from the final command, suggesting the service is local, but it is incomplete.",
+            "certainty": "suggests"
+          }
+        ],
+        "reason": "The learner successfully queried information about an existing Ingress resource ('web') using the correct Kubernetes commands.",
+        "verdict": "partly",
+        "uncertain": [
+          {
+            "point": "The actual value of the `externalTrafficPolicy` for the `nginx-ingress-controller` service.",
+            "command_to_check": "kubectl get svc nginx-ingress-controller -n nginx-ingress -o jsonpath='{.spec.externalTrafficPolicy}'"
+          }
+        ]
+      }
+    ]
+  },
+  "h-badrequest-containers-not-list": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The learner is trying to figure out why their Kubernetes Pod definition file (redis.yaml) is failing to apply to the cluster.",
+      "observations": [
+        {
+          "quote": "Error from server (BadRequest): error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v1.Container",
+          "meaning": "The Kubernetes API server rejected the creation of the resource defined in redis.yaml because the structure of the Pod definition is invalid according to the Go struct definition for PodSpec.spec.containers.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The output shows an error from the server, specifically an 'Error from server (BadRequest)' when attempting to create \"redis.yaml\". The error message indicates a validation failure during the creation process, suggesting the object was submitted to the API server. The evidence points to the validation stage failing, as the server rejected the request before it could proceed with resource creation.\n\nPass 2: The final status is the explicit error: \"Error from server (BadRequest): error when creating \\\"redis.yaml\\\": Pod in version \\\"v1\\\" cannot be handled as a Pod: json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v1.Container\".",
+        "observations": [
+          {
+            "quote": "Error from server (BadRequest): error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v1.Container",
+            "meaning": "The Kubernetes API server rejected the creation of the resource defined in redis.yaml because the structure of the Pod definition is invalid according to the Go struct definition for PodSpec.spec.containers.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is trying to figure out why their Kubernetes Pod definition file (redis.yaml) is failing to apply to the cluster.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The output indicates an error during the creation of a resource named \"redis.yaml\". The error message mentions \"error when creating \"redis.yaml\"\", suggesting the initial attempt to submit the resource to the server was made. The specific error, \"json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v1.Container\", points directly to a structural validation failure within the Pod definition, specifically related to how the container list is defined in the YAML.\n\nPass 2: The operation ended with a definitive error: \"Error from server (BadRequest): ...\". This is a validation error returned by the Kubernetes API server, indicating the submitted configuration was syntactically or semantically incorrect according to the schema.",
+        "observations": [
+          {
+            "quote": "Error from server (BadRequest): error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v1.Container",
+            "meaning": "The Kubernetes API server rejected the creation of the Pod defined in redis.yaml because the structure provided for the containers list does not match the expected Go struct type ([]v1.Container).",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is trying to understand a specific Kubernetes API validation error encountered while deploying a Pod.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The output indicates a failure during the creation process, specifically when the API server attempted to process the 'redis.yaml' file. The error message points directly to a structural issue within the YAML content related to the Pod specification, specifically where the containers are defined. The evidence shows the failure occurred at the point of validation/parsing of the Pod definition.\n\nPass 2: The final status is an explicit error: 'Error from server (BadRequest): ... json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v1.Container'. This indicates the operation failed due to a data format mismatch during creation.",
+        "observations": [
+          {
+            "quote": "Error from server (BadRequest): error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v1.Container",
+            "meaning": "The Kubernetes API server rejected the YAML file because the structure provided for the containers does not match the expected Go struct type ([]v1.Container).",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The learner is trying to find out why their attempt to create a Kubernetes Pod definition ('redis.yaml') is failing.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "h-empty-resource-name": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The operation failed because the requested resource name was empty.",
+      "observations": [
+        {
+          "quote": "Resource: \"/v1, Resource=pods\"",
+          "meaning": "Shows the API resource being targeted is Pods in API version v1.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "GroupVersionKind: \"/v1, Kind=Pod\"",
+          "meaning": "Confirms the object type is a Pod.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "Name: \"\"",
+          "meaning": "Shows that the 'Name' field was empty during the operation.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "Namespace: \"default\"",
+          "meaning": "Shows the operation was targeting the 'default' namespace.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "from server for: \"redis.yaml\": resource name may not be empty",
+          "meaning": "Indicates the failure occurred when communicating with the server regarding 'redis.yaml' because the resource name was missing.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The operation reached the stage of attempting to retrieve the current configuration of a resource. Evidence is shown by the lines specifying the Resource, GroupVersionKind, Name, and Namespace, and the subsequent 'from server for: \"redis.yaml\"'.\n\nPass 2: The operation ended with the error message: \"resource name may not be empty\".",
+        "observations": [
+          {
+            "quote": "Resource: \"/v1, Resource=pods\"",
+            "meaning": "Shows the API resource being targeted is Pods in API version v1.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "GroupVersionKind: \"/v1, Kind=Pod\"",
+            "meaning": "Confirms the object type is a Pod.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Name: \"\"",
+            "meaning": "Shows that the 'Name' field was empty during the operation.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Namespace: \"default\"",
+            "meaning": "Shows the operation was targeting the 'default' namespace.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "from server for: \"redis.yaml\": resource name may not be empty",
+            "meaning": "Indicates the failure occurred when communicating with the server regarding 'redis.yaml' because the resource name was missing.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The operation failed because the requested resource name was empty.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command successfully identified the resource type and group version kind ('/v1, Kind=Pod') and the namespace ('default'), suggesting the initial steps of addressing the resource were reached. However, the process failed before completion because the name field was empty, as indicated by the final error message.\n\nPass 2: The operation ended with a clear error stating that the 'resource name may not be empty'.",
+        "observations": [
+          {
+            "quote": "Resource: \"/v1, Resource=pods\", GroupVersionKind: \"/v1, Kind=Pod\"",
+            "meaning": "Shows the command is targeting Pod resources in the v1 API group.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Namespace: \"default\"",
+            "meaning": "Shows the command is targeting the 'default' namespace.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Name: \"\"",
+            "meaning": "Shows the resource name being provided is an empty string.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "from server for: \"redis.yaml\": resource name may not be empty",
+            "meaning": "Indicates the API server rejected the request because the resource name was missing.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The operation fails because the resource name being used in the request is empty.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command seems to have successfully reached the stage of attempting to retrieve the current configuration of a Pod resource, as evidenced by the lines detailing the resource, group version kind, and namespace.\nPass 2: The operation ended with the error message: \"resource name may not be empty\", indicating a failure in the final step of the retrieval attempt.",
+        "observations": [
+          {
+            "quote": "Resource: \"/v1, Resource=pods\", GroupVersionKind: \"/v1, Kind=Pod\"",
+            "meaning": "Shows the type of resource being targeted (Pods in API version v1).",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Name: \"\"",
+            "meaning": "Shows that the name field for the resource is empty.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "Namespace: \"default\"",
+            "meaning": "Shows the target namespace is 'default'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "from server for: \"redis.yaml\": resource name may not be empty",
+            "meaning": "Indicates the final failure reason: the resource name provided was empty.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The operation fails because the resource name provided in the request is empty, even though the target resource type and namespace are specified.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "h-configmap-key-mismatch": {
+    "vote": {
+      "verdict": "unknown",
+      "agreement": "3/3",
+      "verdicts": {
+        "unknown": 3
+      },
+      "reason": "unknown",
+      "observations": [],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The provided text only contains YAML manifests and no output from applying them or checking the pod status. Therefore, no operational stages can be identified or proven.\n\nPass 2: Since there is no output, there is no final status or error line to analyze.",
+        "observations": [],
+        "reason": "unknown",
+        "verdict": "unknown",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The provided input consists only of YAML definitions for a ConfigMap and a Pod. No terminal output showing operations (like 'kubectl apply' or 'kubectl get') was provided, so no stages of an operation can be observed.\n\nPass 2: No final status or error line is present in the input.",
+        "observations": [],
+        "reason": "unknown",
+        "verdict": "unknown",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The pasted content is a YAML definition for a ConfigMap and a Pod. No command output was provided, so no stages of operation (like creation or deployment) can be observed. The evidence proves no stages of operation have been shown.\n\nPass 2: No final status or error line was provided, as only the configuration manifests were pasted.",
+        "observations": [
+          {
+            "quote": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app-config\ndata:\n  DB_HOST: postgres",
+            "meaning": "Defines a ConfigMap named 'app-config' with a key 'DB_HOST' set to 'postgres'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers:\n  - name: web\n    image: nginx:1.25\n    env:\n    - name: DATABASE_HOST\n      valueFrom:\n        configMapKeyRef:\n          name: app-config\n          key: DATABASE_HOST",
+            "meaning": "Defines a Pod named 'web' which uses the nginx:1.25 image and attempts to inject the value from the 'app-config' ConfigMap under the key 'DATABASE_HOST' into the container environment.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "unknown",
+        "verdict": "unknown",
+        "uncertain": []
+      }
+    ]
+  },
+  "h-taint-spec-invalid": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The command failed because the syntax or structure of the taint specification provided to `kubectl` is incorrect.",
+      "observations": [
+        {
+          "quote": "error: invalid taint spec: key=gpu=true:NoSchedule",
+          "meaning": "The Kubernetes API rejected the taint specification provided.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The command execution failed immediately upon input validation, as evidenced by the error message starting with \"error: invalid taint spec:\". No stages of applying a taint were reached.\n\nPass 2: The operation stopped with an explicit error message: \"error: invalid taint spec: key=gpu=true:NoSchedule\".",
+        "observations": [
+          {
+            "quote": "error: invalid taint spec: key=gpu=true:NoSchedule",
+            "meaning": "The Kubernetes API rejected the taint specification provided.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command failed because the syntax or structure of the taint specification provided to `kubectl` is incorrect.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command execution failed immediately upon parsing the arguments. The error message suggests the 'taint spec' provided is invalid. No stages of the operation could be confirmed as successful because the initial validation failed. The furthest stage reached is essentially the command invocation stage, which failed validation.\n\nPass 2: The operation terminated with a clear error message: 'error: invalid taint spec: key=gpu=true:NoSchedule'.",
+        "observations": [
+          {
+            "quote": "kubectl taint nodes kind-worker key=gpu=true:NoSchedule",
+            "meaning": "The user attempted to apply a taint to the node 'kind-worker'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error: invalid taint spec: key=gpu=true:NoSchedule",
+            "meaning": "Kubectl rejected the provided taint specification.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command fails because the syntax used for the taint specification is incorrect according to kubectl's requirements.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command execution failed immediately. The output shows an error message immediately following the command, indicating that no stages of the operation completed successfully.\n\nPass 2: The final line is an error message: \"error: invalid taint spec: key=gpu=true:NoSchedule\". This indicates the operation failed due to an invalid specification.",
+        "observations": [
+          {
+            "quote": "kubectl taint nodes kind-worker key=gpu=true:NoSchedule",
+            "meaning": "The command executed by the user.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error: invalid taint spec: key=gpu=true:NoSchedule",
+            "meaning": "The command failed because the taint specification is invalid.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command fails because the format of the taint spec provided is incorrect according to Kubernetes rules.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "h-taint-remove-space-before-dash": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The command failed because the syntax used for the taint specification was invalid.",
+      "observations": [
+        {
+          "quote": "root@ip-10-0-8-76:/home/ubuntu# kubectl taint node kind-worker gpu=true:NoSchedule -",
+          "meaning": "The user attempted to remove the taint `gpu=true:NoSchedule` from the node `kind-worker`.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 1
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The command execution immediately failed upon parsing the taint specification, as indicated by the error message referencing an 'invalid taint spec'. No progress beyond initial command interpretation is shown.\n\nPass 2: The operation ended with a clear error message: 'error: invalid taint spec: , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_', or '.', and must start and end with an alphanumeric character (e.g. 'MyName', or 'my.name', or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')'.",
+        "observations": [
+          {
+            "quote": "root@ip-10-0-8-76:/home/ubuntu# kubectl taint node kind-worker gpu=true:NoSchedule -",
+            "meaning": "The user attempted to remove the taint `gpu=true:NoSchedule` from the node `kind-worker`.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error: invalid taint spec: , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_', or '.', and must start and end with an alphanumeric character (e.g. 'MyName', or 'my.name', or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
+            "meaning": "The input provided to the taint spec was syntactically incorrect according to Kubernetes validation rules.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command failed because the syntax used for the taint specification was invalid.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command execution failed immediately upon parsing the arguments. The error message itself points to the failure in the input specification rather than any operational stages within `kubectl` succeeding.\n\nPass 2: The operation ended with an explicit error: \"error: invalid taint spec: , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')\".",
+        "observations": [
+          {
+            "quote": "root@ip-10-0-8-76:/home/ubuntu# kubectl taint node kind-worker gpu=true:NoSchedule -",
+            "meaning": "The command being executed to remove the taint 'gpu=true:NoSchedule' from the node 'kind-worker'.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error: invalid taint spec: , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
+            "meaning": "The Kubernetes API rejected the taint specification due to invalid characters or structure in the specified taint key/value.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command fails because the syntax provided for the taint specification is invalid according to Kubernetes validation rules.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command execution failed immediately upon parsing the input arguments, as evidenced by the error message itself. No stages of the Kubernetes operation (like finding the node or applying the taint) were reached.\n\nPass 2: The operation ended with a clear validation error from `kubectl` regarding the taint specification.",
+        "observations": [
+          {
+            "quote": "error: invalid taint spec: , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
+            "meaning": "Shows the specific validation error encountered by kubectl.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command failed because the taint specification provided was syntactically incorrect according to Kubernetes rules.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "h-kubectl-run-tty-typos": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The command failed due to a flag syntax error.",
+      "observations": [
+        {
+          "quote": "error: unknown shorthand flag: 'y' in -y",
+          "meaning": "Indicates a syntax error in the command being executed by kubectl or the shell.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The command execution failed immediately as the error message appears before any substantive output from the `kubectl` command. Therefore, the furthest stage reached is the initial command parsing/validation stage.\n\nPass 2: The operation stopped because of the error: \"error: unknown shorthand flag: 'y' in -y\".",
+        "observations": [
+          {
+            "quote": "error: unknown shorthand flag: 'y' in -y",
+            "meaning": "Indicates a syntax error in the command being executed by kubectl or the shell.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command failed due to a flag syntax error.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command execution failed before any significant operation could complete, as evidenced by the immediate error message. The furthest stage proven is the initial parsing of arguments by `kubectl`.\n\nPass 2: The operation stopped immediately due to an error: `error: unknown shorthand flag: 'y' in -y`.",
+        "observations": [
+          {
+            "quote": "kubectl run -i -tty load--generator --rm=image=busy-box:1.28 --restart=Never \\\n -- /bin/sh -c \"while sleep 0.01; do \\\n wget -q -O- http://php-apache; \\\n done\"",
+            "meaning": "The user attempted to run a pod using `kubectl run` with various flags.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error: unknown shorthand flag: 'y' in -y",
+            "meaning": "A specific error occurred during command execution related to an unknown flag '-y'.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command failed immediately due to an invalid flag syntax provided to `kubectl`.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command execution was attempted, but the error occurred before any substantive operation could complete, as indicated by the error message itself. No stages of the intended operation (running the container, executing the shell loop) are shown to have progressed.\n\nPass 2: The operation failed immediately due to a parsing error related to flags.",
+        "observations": [
+          {
+            "quote": "error: unknown shorthand flag: 'y' in -y",
+            "meaning": "Indicates a command-line argument parsing error.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command failed immediately due to an invalid flag provided to one of the commands being executed.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  },
+  "h-autoscale-cpu-percent-typo": {
+    "vote": {
+      "verdict": "fails",
+      "agreement": "3/3",
+      "verdicts": {
+        "fails": 3
+      },
+      "reason": "The operation fails because the syntax used for specifying the CPU percentage flag is incorrect according to the tool's expected arguments.",
+      "observations": [
+        {
+          "quote": "kubectl autoscale deploy php-apache --cpu-precent=50 --min=1 --max=10",
+          "meaning": "The user attempted to scale a deployment named 'php-apache' using CPU percentage, minimum, and maximum values.",
+          "certainty": "proves"
+        },
+        {
+          "quote": "error: unknown flag: --cpu-precent",
+          "meaning": "The Kubernetes command-line tool recognized the command structure but reported that the flag `--cpu-precent` is not valid.",
+          "certainty": "proves"
+        }
+      ],
+      "uncertain": [],
+      "quotes_dropped": 0
+    },
+    "samples": [
+      {
+        "reasoning": "Pass 1: The command execution failed before any discernible progress stage could be completed, as the error is returned immediately upon command invocation.\nPass 2: The command terminated with an explicit error message: \"error: unknown flag: --cpu-precent\".",
+        "observations": [
+          {
+            "quote": "kubectl autoscale deploy php-apache --cpu-precent=50 --min=1 --max=10",
+            "meaning": "The user attempted to scale a deployment named 'php-apache' using CPU percentage, minimum, and maximum values.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error: unknown flag: --cpu-precent",
+            "meaning": "The Kubernetes command-line tool recognized the command structure but reported that the flag `--cpu-precent` is not valid.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The operation fails because the syntax used for specifying the CPU percentage flag is incorrect according to the tool's expected arguments.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command execution failed immediately as the first argument was processed, evidenced by the error message starting on line 1.\nPass 2: The command terminated with an explicit error message regarding an unknown flag.",
+        "observations": [
+          {
+            "quote": "kubectl autoscale deploy php-apache --cpu-precent=50 --min=1 --max=10",
+            "meaning": "The user attempted to scale the deployment 'php-apache' using kubectl autoscale with specified CPU percentage, minimum, and maximum values.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error: unknown flag: --cpu-precent",
+            "meaning": "The command execution failed because the flag '--cpu-precent' was not recognized by kubectl.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command fails because it uses an incorrect flag name for CPU percentage scaling.",
+        "verdict": "fails",
+        "uncertain": []
+      },
+      {
+        "reasoning": "Pass 1: The command execution immediately failed because of an unknown flag. No stages of scaling could be reached.\nPass 2: The error message explicitly states 'error: unknown flag: --cpu-precent', indicating the operation failed immediately upon parsing arguments.",
+        "observations": [
+          {
+            "quote": "kubectl autoscale deploy php-apache --cpu-precent=50 --min=1 --max=10",
+            "meaning": "The user attempted to scale a deployment named 'php-apache' using CPU percentage, minimum, and maximum replica counts.",
+            "certainty": "proves"
+          },
+          {
+            "quote": "error: unknown flag: --cpu-precent",
+            "meaning": "The Kubernetes CLI reported that the flag '--cpu-precent' is unrecognized.",
+            "certainty": "proves"
+          }
+        ],
+        "reason": "The command fails because the flag `--cpu-precent` is syntactically incorrect for `kubectl autoscale`.",
+        "verdict": "fails",
+        "uncertain": []
+      }
+    ]
+  }
+}

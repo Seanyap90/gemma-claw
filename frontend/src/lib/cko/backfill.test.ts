@@ -26,8 +26,8 @@ import type {
   TranscriptResult,
 } from "../engine/types";
 
-/* Minimal fake engine (mirrors generation.test.ts's FakeEngine) -- only
-   `complete` is exercised by generateNoteBody. */
+/* Minimal fake engine (mirrors generation.test.ts's FakeEngine). Note bodies
+   come from the mocked generate_notes capability, not from this engine. */
 class FakeEngine implements Engine {
   readonly mode = "cloud" as const;
   completeCalls = 0;

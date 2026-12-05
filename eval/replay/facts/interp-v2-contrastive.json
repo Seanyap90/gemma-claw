@@ -1,0 +1,222 @@
+{
+  "_comment": "Interpreter facts (E4B, no course passages, voted). Measurement only.",
+  "d26-c3-kind-cluster-exists": {
+    "fields": [
+      "\"root@ip-10-0-8-76:~# kind create cluster --config=kind-cluster.yaml\"",
+      "\"ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"kind\"\"",
+      "\"root@ip-10-0-8-76:~# kubectl get nodes\"",
+      "\"kind-control-plane   Ready    control-plane   47d   v1.37.0\nkind-worker          Ready    <none>          47d   v1.37.0\nkind-worker2         Ready    <none>          47d   v1.37.0\nkind-worker3        \""
+    ],
+    "meanings": [
+      "The user attempted to create a new Kind cluster using a specified configuration file. (proves)",
+      "The cluster creation failed because nodes already exist for a cluster named 'kind'. (proves)",
+      "The user queried the existing nodes in the cluster context. (proves)",
+      "The cluster has four nodes (one control-plane and three workers) that are all in the Ready state, indicating an existing, operational cluster. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The output shows a clear failure when attempting to create a new cluster due to the existence of a cluster named 'kind'."
+    ]
+  },
+  "d26-c9-nodeport-forbidden-clusterip": {
+    "fields": [
+      "\"Error from server (Invalid): error when applying patch:\"",
+      "\"Service \"frontend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'\"",
+      "\"Service \"backend\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'\"",
+      "\"Service \"db\" is invalid: spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP'\""
+    ],
+    "meanings": [
+      "Indicates the Kubernetes API server rejected the patch operation. (proves)",
+      "The service definition for 'frontend' is invalid because `nodePort` is specified while the service type is still 'ClusterIP'. (proves)",
+      "The service definition for 'backend' is invalid because `nodePort` is specified while the service type is still 'ClusterIP'. (proves)",
+      "The service definition for 'db' is invalid because `nodePort` is specified while the service type is still 'ClusterIP'. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The paste shows repeated errors from the Kubernetes API server stating that `nodePort` cannot be used when the service type is 'ClusterIP'."
+    ]
+  },
+  "d26-c10-whats-wrong-yaml": {
+    "fields": [
+      "\"apiVersion: v1\nkind: Pod\nmetadata:\n  name: frontend\n  labels:\n    role: frontend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - name: http\n      containerPort: 80\n      protocol\"",
+      "\"apiVersion: v1\nkind: Service\nmetadata:\n  name: frontend\n  labels:\n    role: frontend\nspec:\n  selector:\n    role: frontend\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 80\n    targetPort: 80\n  \"",
+      "\"apiVersion: v1\nkind: Pod\nmetadata:\n  name: backend\n  labels:\n    role: backend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - name: http\n      containerPort: 80\n      protocol: \"",
+      "\"apiVersion: v1\nkind: Service\nmetadata:\n  name: backend\n  labels:\n    role: backend\nspec:\n  selector:\n    role: backend\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 80\n    targetPort: 80\n    n\"",
+      "\"apiVersion: v1\nkind: Service\nmetadata:\n  name: db\n  labels:\n    name: mysql\nspec:\n  selector:\n    name: mysql\n  type: NodePort\n  ports:\n  - protocol: TCP\n    port: 3306\n    targetPort: 3306\n    nodePo\"",
+      "\"apiVersion: v1\nkind: Pod\nmetadata:\n  name: mysql\n  labels:\n    name: mysql\nspec:\n  containers:\n    - name: mysql\n      image: mysql:8.4\n      env:\n        - name: \"MYSQL_USER\"\n          value: \"mysql\"\""
+    ],
+    "meanings": [
+      "Defines the frontend Pod with label role: frontend. (proves)",
+      "Defines the frontend Service, correctly set to NodePort, selecting pods with role: frontend, and exposing port 80 on nodePort 300001. (proves)",
+      "Defines the backend Pod with label role: backend. (proves)",
+      "Defines the backend Service, correctly set to NodePort, selecting pods with role: backend, and exposing port 80 on nodePort 300002. (proves)",
+      "Defines the db Service, correctly set to NodePort, selecting pods with label name: mysql, and exposing port 3306 on nodePort 300002. (proves)",
+      "Defines the mysql Pod with label name: mysql, listening on containerPort 3306. (proves)",
+      "Interpreter verdict: partly (agreement 2/3). The configuration is largely correct, but the database service and backend service both attempt to use NodePort 300002, which will cause a conflict.",
+      "Uncertain: Port Conflict Check with: kubectl describe service frontend"
+    ]
+  },
+  "d26-c11-nodeport-out-of-range-error": {
+    "fields": [
+      "\"to: Resource: \"/v1, Resource=services\", GroupVersionKind: \"/v1, Kind=Service\"\nName: \"frontend\", Namespace: \"default\"\nfor: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"fronten\"",
+      "\"to: Resource: \"/v1, Resource=services\", GroupVersionKind: \"/v1, Kind=Service\"\nName: \"backend\", Namespace: \"default\"\nfor: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"backend\"\"",
+      "\"to: Resource: \"/v1, Resource=services\", GroupVersionKind: \"/v1, Kind=Service\"\nName: \"db\", Namespace: \"default\"\nfor: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"db\" is invali\""
+    ],
+    "meanings": [
+      "This is the validation error for the 'frontend' service, indicating that the nodePort 300001 is outside the allowed range (30000-32767). (proves)",
+      "This is the validation error for the 'backend' service, indicating that the nodePort 300002 is outside the allowed range (30000-32767). (proves)",
+      "This is the validation error for the 'db' service, indicating that the nodePort 300002 is outside the allowed range (30000-32767). (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The provided output shows three distinct validation errors confirming that the specified `nodePort` values (300001, 300002) are outside the valid range of 30000-32767."
+    ]
+  },
+  "d26-c15-confirm-from-svc-list": {
+    "fields": [
+      "\"NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\nbackend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m\ndb           NodePort    10.96.223.103   <none>\""
+    ],
+    "meanings": [
+      "This output shows the list of services and their assigned ClusterIPs. (proves)",
+      "Interpreter verdict: unknown (agreement 3/3). The output provided is a listing of services and their IPs, not an actual test of connectivity.",
+      "Uncertain: How to test connectivity between pods using the service name. Check with: kubectl exec -it <target-pod-name> -- curl http://<service-name>:<port>"
+    ]
+  },
+  "d26-c16-curl-exit-23": {
+    "fields": [
+      "\"command terminated with exit code 23\""
+    ],
+    "meanings": [
+      "The entire command execution failed with an exit code of 23. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The command failed because it terminated with exit code 23."
+    ]
+  },
+  "d26-c17-curl-73-bytes-timeout": {
+    "fields": [
+      "\"root@backend:/# curl -m 3 telnet://db:3306 --output terminal\"",
+      "\"% Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload   Total   Spent    Left  Speed\n100    73    0    73    0     0     24      \"",
+      "\"curl: (28) Time-out\""
+    ],
+    "meanings": [
+      "The command executed to test connectivity from the 'backend' pod to the 'db' service on port 3306. (proves)",
+      "The progress bar shows the transfer reached 100% completion, suggesting the connection attempt was active for 3 seconds. (proves)",
+      "The command explicitly failed with an exit code 28, indicating a timeout occurred during the operation. (proves)",
+      "Interpreter verdict: fails (agreement 2/3). The output shows the connection attempt reaching 100% progress but ultimately failing with a 'Time-out' error."
+    ]
+  },
+  "d26-c18-curl-http09": {
+    "fields": [
+      "\"root@backend:/# curl http://db:3306\"",
+      "\"curl: (1) Received HTTP/0.9 when not allowed\""
+    ],
+    "meanings": [
+      "The learner is executing a curl command targeting the host/service 'db' on port 3306 using HTTP protocol. (proves)",
+      "Curl encountered an error where the server responded with HTTP/0.9, but the client was expecting a different protocol version (implied by the error message 'when not allowed'). (proves)",
+      "Interpreter verdict: fails (agreement 2/3). The output shows a specific protocol error from curl, indicating a failure in the connection handshake."
+    ]
+  },
+  "d33-s1-kind-node-ips": {
+    "fields": [
+      "\"NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\nbackend      NodePort    10.96.100.119   <none>        80:30002/TCP     20h\ndb           NodePort    10.96.223.103   <none> \"",
+      "\"kind-control-plane   Ready    control-plane   21h   v1.37.0   172.18.0.3    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2.3.4\nkind-worker          Ready    <none\""
+    ],
+    "meanings": [
+      "This shows the current services running in the cluster, including `backend`, `db`, `frontend`, and `web` services, some of which are exposed via NodePort. (proves)",
+      "This shows the nodes are all in the 'Ready' state, and provides their internal IP addresses (e.g., 172.18.0.3, 172.18.0.4, 172.18.0.2). (proves)",
+      "Interpreter verdict: works (agreement 3/3). works"
+    ]
+  },
+  "d33-s2-timeout-vs-404": {
+    "fields": [
+      "\"root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get svc -n nginx-ingress\nNAME                       TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)                      AGE\nnginx-ingress-controller   No\"",
+      "\"root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.4 hello-world.exposed\" >> /etc/hosts\"",
+      "\"root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get pods -n nginx-ingress -o wide\nNAME                                       READY   STATUS    RESTARTS   AGE    IP                NODE           NOMINATED\"",
+      "\"root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.2 hello-world.exposed\" >> /etc/hosts\""
+    ],
+    "meanings": [
+      "Shows the nginx-ingress-controller service is running as a NodePort service, exposing ports 30080 and 30443. (proves)",
+      "The learner manually added an entry mapping 'hello-world.exposed' to IP '172.18.0.4' in /etc/hosts. (proves)",
+      "Shows the nginx-ingress-controller pod is running correctly on a node. (proves)",
+      "The learner updated or added a second entry mapping 'hello-world.exposed' to IP '172.18.0.2' in /etc/hosts. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). fails"
+    ]
+  },
+  "d33-s3-host-mismatch-traffic-policy": {
+    "fields": [
+      "\"NAMESPACE   NAME   CLASS   HOSTS         ADDRESS   PORTS   AGE\ndefault     web    nginx   example.com             80      3h25m\"",
+      "\"Rules:\n  Host         Path  Backends\n  ----         ----  --------\n  example.com\"",
+      "\"NAME    CONTROLLER                     PARAMETERS   AGE\nnginx   nginx.org/ingress-controller   <none>       7h6m\"",
+      "\"Command 'ubectl' not found, did you mean: \n  command 'usectl' from snap usectl (2.12.0)\n  command 'kubectl' from snap kubectl (1.35.9)\""
+    ],
+    "meanings": [
+      "Shows the existing Ingress object named 'web' is configured for the host 'example.com', not 'hello-world.exposed'. (proves)",
+      "Confirms that the rules for the 'web' Ingress only define the host 'example.com'. (proves)",
+      "Confirms the IngressClass 'nginx' is present. (proves)",
+      "Shows a typo ('ubectl') was made during an attempt to check the service policy. (proves)",
+      "Interpreter verdict: partly (agreement 2/3). The setup is partly correct as the Ingress object exists and the IngressClass is present, but the existing Ingress is configured for 'example.com' instead of the required 'hello-world.exposed'.",
+      "Uncertain: Whether the Ingress object for 'hello-world.exposed' was successfully created or if the existing 'web' Ingress was the only one created. Check with: kubectl get ingress -A"
+    ]
+  },
+  "h-badrequest-containers-not-list": {
+    "fields": [
+      "\"Error from server (BadRequest): error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v\""
+    ],
+    "meanings": [
+      "This shows the Kubernetes API server rejected the YAML file because the structure provided for the `spec.containers` field does not match the expected structure (a list/array of container definitions). (proves)",
+      "Interpreter verdict: fails (agreement 2/3). The error message explicitly indicates a structural mismatch in the YAML file being used to create the Pod."
+    ]
+  },
+  "h-empty-resource-name": {
+    "fields": [
+      "\"error: error when retrieving current configuration of:\"",
+      "\"Resource: \"/v1, Resource=pods\", GroupVersionKind: \"/v1, Kind=Pod\"\"",
+      "\"Name: \"\", Namespace: \"default\"\"",
+      "\"from server for: \"redis.yaml\": resource name may not be empty\""
+    ],
+    "meanings": [
+      "This indicates an issue while the system was trying to fetch the existing state of a resource. (proves)",
+      "The operation was targeting the Pod resource within the v1 API group. (proves)",
+      "The resource name being used is empty (\" \"), and the namespace is 'default'. (proves)",
+      "The Kubernetes server rejected the request because the resource name field was empty. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The output clearly shows that the Kubernetes API server rejected the request because the resource name field was empty."
+    ]
+  },
+  "h-configmap-key-mismatch": {
+    "fields": [
+      "(no verbatim observations)"
+    ],
+    "meanings": [
+      "Interpreter verdict: unknown (agreement 3/3). The input provided is only the YAML configuration, not the output from any command that would indicate the pod's status or failure.",
+      "Uncertain: To check the status of the Pod and diagnose why it won't start, the command `kubectl get pods web` or `kubectl describe pod web` is needed. Check with: kubectl get pods web"
+    ]
+  },
+  "h-taint-spec-invalid": {
+    "fields": [
+      "\"error: invalid taint spec: key=gpu=true:NoSchedule\""
+    ],
+    "meanings": [
+      "The command failed because Kubernetes interpreted the taint specification as invalid. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The command failed because the taint specification syntax provided is incorrect according to Kubernetes validation rules."
+    ]
+  },
+  "h-taint-remove-space-before-dash": {
+    "fields": [
+      "\"root@ip-10-0-8-76:/home/ubuntu# kubectl taint node kind-worker gpu=true:NoSchedule -\"",
+      "\"error: invalid taint spec: , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or \""
+    ],
+    "meanings": [
+      "The user executed the command to taint the node 'kind-worker' with the key 'gpu', value 'true', and effect 'NoSchedule', followed by a dash (-), which typically signifies removal, but here seems to be part of the invalid spec. (proves)",
+      "The Kubernetes API rejected the taint specification due to an invalid format, specifically related to an empty or improperly formatted 'name part' within the spec. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The output shows a clear validation error from kubectl indicating an invalid taint specification."
+    ]
+  },
+  "h-kubectl-run-tty-typos": {
+    "fields": [
+      "\"error: unknown shorthand flag: 'y' in -y\""
+    ],
+    "meanings": [
+      "The command failed because `kubectl` or the shell interpreted a flag `-y` incorrectly. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The output shows a clear command parsing error, indicating the command failed."
+    ]
+  },
+  "h-autoscale-cpu-percent-typo": {
+    "fields": [
+      "\"error: unknown flag: --cpu-precent\""
+    ],
+    "meanings": [
+      "The command execution failed because `kubectl` did not recognize the flag `--cpu-precent`. (proves)",
+      "Interpreter verdict: fails (agreement 3/3). The command failed because the flag `--cpu-precent` is misspelled and is not recognized by `kubectl`."
+    ]
+  }
+}

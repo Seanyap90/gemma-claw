@@ -26,7 +26,7 @@ from test_diagnosis_units import (COMPOSE, DAY9, DESCRIBE, DJANGO_DOCS, LAB_STAT
 GOLDEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "capabilities", "diagnosis", "testdata", "golden_flags_off.json")
 FLAGS = ("DIAGNOSIS_COMPUTED_FIXES", "DIAGNOSIS_STATUS_NEGATIVE",
-         "DIAGNOSIS_EVIDENCE_PRECEDENCE", "DIAGNOSIS_FIX_SIGNAL")
+         "DIAGNOSIS_EVIDENCE_PRECEDENCE", "DIAGNOSIS_FIX_SIGNAL", "DIAGNOSIS_EVIDENCE_RECENCY")
 
 # --- fixtures -------------------------------------------------------------------
 

@@ -1,0 +1,72 @@
+{
+ "sources_scanned": 60,
+ "pairs_flagged": 6,
+ "flags": [
+  {
+   "source_id": "tHAQWLKMTB0",
+   "caption": "30001",
+   "screen": "3000",
+   "caption_at": 1238,
+   "screen_at": 1235,
+   "caption_file": "tHAQWLKMTB0-017.md",
+   "screen_file": "tHAQWLKMTB0-visual-019.md",
+   "caption_line": "now, 30001 is what we need.",
+   "screen_line": "Kubernetes EXPLORER KUBERNETES > Day07 \u25b8 day08-rs-depl... \u25b8 Day08-RS-De... \u25b8 Day08-task.md ! deploy.yaml ! rc.yaml \u25bc day09-services \u25b8 day09-"
+  },
+  {
+   "source_id": "tHAQWLKMTB0",
+   "caption": "3001",
+   "screen": "30001",
+   "caption_at": 1546,
+   "screen_at": 1515,
+   "caption_file": "tHAQWLKMTB0-021.md",
+   "screen_file": "tHAQWLKMTB0-visual-024.md",
+   "caption_line": "colon 3001",
+   "screen_line": "Kubernetes ! pod-newyaml U ! nodeport.yaml U ! kind.yaml U day09-services > nodeport.yaml spec: nodePort: 30001 targetPort: 80 Piyush\u2192kubect"
+  },
+  {
+   "source_id": "tHAQWLKMTB0",
+   "caption": "3000",
+   "screen": "30001",
+   "caption_at": 2312,
+   "screen_at": 2357,
+   "caption_file": "tHAQWLKMTB0-031.md",
+   "screen_file": "tHAQWLKMTB0-visual-037.md",
+   "caption_line": "and it's exposed on port 3000, 3001 to",
+   "screen_line": "The diagram on the screen shows a Kubernetes cluster architecture with the following labeled components: - Frontend layer: Three pods labele"
+  },
+  {
+   "source_id": "2lcx74HUz1U",
+   "caption": "300080",
+   "screen": "30080",
+   "caption_at": 2693,
+   "screen_at": 2698,
+   "caption_file": "2lcx74HUz1U-032.md",
+   "screen_file": "2lcx74HUz1U-visual-027.md",
+   "caption_line": "Yeah note port on HTTP 300080 and note",
+   "screen_line": "A new pod named frontend-app and a service called frontend-svc have been deployed in the default namespace. Expose the service on the / path"
+  },
+  {
+   "source_id": "roc8gzDeSmE",
+   "caption": "300080",
+   "screen": "30080",
+   "caption_at": 1690,
+   "screen_at": 1723,
+   "caption_file": "roc8gzDeSmE-024.md",
+   "screen_file": "roc8gzDeSmE-visual-032.md",
+   "caption_line": "on 300080 and 300081 port. Um so you can",
+   "screen_line": "\"Welcome to the Kubernetes Playground. Here we provide the latest kubernetes version provisioned using the kubeadm tool. This playground inc"
+  },
+  {
+   "source_id": "roc8gzDeSmE",
+   "caption": "3082",
+   "screen": "30082",
+   "caption_at": 711,
+   "screen_at": 721,
+   "caption_file": "roc8gzDeSmE-011.md",
+   "screen_file": "roc8gzDeSmE-visual-012.md",
+   "caption_line": "this 3082 30443. We'll change these",
+   "screen_line": "\"Welcome to the Kubernetes Playground. Here we provide the latest kubernetes version provisioned using the kubeadm tool. This playground inc"
+  }
+ ]
+}

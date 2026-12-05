@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { youtubeExtractPlugin } from "./vite.youtube-plugin";
-import { cliKeyBridgePlugin } from "./vite.cli-key-plugin";
 
 /* Same-origin path the app talks to instead of media-worker's port directly.
  * Mirrors the /api/cko/* shape SPEC §2.1 gives the (still-deferred, P0-5)
@@ -46,7 +45,7 @@ const GOCLAW_PREFIX = "/agent";
  *
  * Exposure note: under `--host` anyone who can reach the dev server can reach
  * /cko/* and so borrows the key -- the same exposure the rest of the
- * un-authenticated app already has under --host (see vite.cli-key-plugin.ts).
+ * un-authenticated app already has under --host.
  */
 function ckoProxy(mode: string): Record<string, ProxyOptions> {
   /* The root .env is shared with docker-compose, so the key has one home.
@@ -99,7 +98,7 @@ function ckoProxy(mode: string): Record<string, ProxyOptions> {
 export default defineConfig(async ({ mode }) => {
   const proxy = ckoProxy(mode);
   return {
-    plugins: [react(), tailwindcss(), youtubeExtractPlugin(), cliKeyBridgePlugin()],
+    plugins: [react(), tailwindcss(), youtubeExtractPlugin()],
     // `npm start` serves the built app with `vite preview`, which needs the
     // same proxy or frames break in exactly the way they did before it.
     server: { proxy, allowedHosts: "all" },

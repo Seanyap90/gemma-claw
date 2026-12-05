@@ -1,34 +1,71 @@
 {
   "name": "generate_notes",
-  "version": 1,
+  "version": 4,
   "status": "proposed",
-  "input": { "type": "cko_source", "scope": "source" },
-  "output": { "type": "note_markdown", "schema": "schemas/note_output.schema.json" },
-  "worker_context": ["gemma"],
-  "wall_clock_sec": 300,
+  "input": {
+    "type": "cko_source",
+    "scope": "source",
+    "text_input": {
+      "provides": "windowed",
+      "max_chars": 160000
+    }
+  },
+  "output": {
+    "type": "note_markdown",
+    "schema": "schemas/note_output.schema.json"
+  },
+  "worker_context": [
+    "gemma"
+  ],
+  "wall_clock_sec": 900,
   "stages": [
     {
       "kind": "retrieve",
       "op": "digest",
       "output_as": "digest",
       "timeout_sec": 30,
-      "failure_policy": { "retry": 1, "on_exhaustion": "fail" }
+      "failure_policy": {
+        "retry": 1,
+        "on_exhaustion": "fail"
+      }
     },
     {
       "kind": "render",
       "op": "window",
       "source": "digest",
       "output_as": "windowed",
-      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "fail"
+      }
     },
     {
       "kind": "llm",
-      "prompt_ref": "prompts/note_generate.md",
+      "prompt_ref": "prompts/note_single.md",
       "output_as": "notes",
       "max_tokens": 16000,
       "temperature": 0.2,
-      "timeout_sec": 240,
-      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
+      "timeout_sec": 840,
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      },
+      "map_reduce": {
+        "source": "windowed.text",
+        "chunk_tokens": 6000,
+        "overlap_tokens": 150,
+        "single_prompt_ref": "prompts/note_single.md",
+        "section_prompt_ref": "prompts/note_section.md",
+        "frame_prompt_ref": "prompts/note_frame.md",
+        "section_max_tokens": 4000,
+        "frame_max_tokens": 1200,
+        "frame_max_input_tokens": 20000,
+        "seed": 1123,
+        "retry_seed_offset": 1000,
+        "coverage_min_ts": 3,
+        "call_timeout_sec": 300,
+        "output_field": "markdown"
+      }
     }
   ]
 }

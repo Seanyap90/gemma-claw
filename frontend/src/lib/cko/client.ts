@@ -385,6 +385,23 @@ export async function ckoRunCapability(
   return res.json() as Promise<{ run_id: string }>;
 }
 
+/* One note generator (2026-11-23): a document the CKO does not hold -- pasted
+   text, a docx read in the browser, transcribed audio -- runs the SAME source-
+   scope capability by sending its text instead of a source_id (manifest
+   input.text_input; the server skips the digest stages). A text over the
+   manifest's max_chars is rejected by the server with `text_too_long`. */
+export async function ckoRunCapabilityOnText(
+  name: string,
+  text: string,
+  opts: { trial?: boolean } = {},
+): Promise<{ run_id: string }> {
+  const res = await ckoFetch(`/capabilities/${encodeURIComponent(name)}/run`, {
+    method: "POST",
+    body: JSON.stringify({ text, trial: opts.trial ?? false }),
+  });
+  return res.json() as Promise<{ run_id: string }>;
+}
+
 /* C-2 (CR-SPEC §5.1/ADR-CR4): the passage_set/answer-scope counterpart of
    ckoRunCapability above. Distinct function rather than an overload -- the
    two scopes' bodies share no fields with `source` scope's (no source_id),
@@ -419,7 +436,7 @@ export async function ckoGetCapabilityRun(runId: string): Promise<CapabilityRun>
 }
 
 const CAPABILITY_POLL_INTERVAL_MS = 3_000;
-const CAPABILITY_POLL_MAX_MS = 300_000;
+const CAPABILITY_POLL_MAX_MS = 900_000; // generate_notes v2 writes the note section by section (several model calls): 2-5 min on long videos
 
 export async function ckoPollCapabilityRun(
   runId: string,

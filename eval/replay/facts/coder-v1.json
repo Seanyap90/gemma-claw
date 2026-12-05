@@ -1,0 +1,227 @@
+{
+  "_comment": "Coding-agent facts (E4B-written parser, sandbox-run, validated). Measurement only.",
+  "d26-c3-kind-cluster-exists": {
+    "fields": [
+      "command = kind create cluster --config=kind-cluster.yaml  (line: \"root@ip-10-0-8-76:~# kind create cluster --config=kind-cluster.yaml\")",
+      "output_line = ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"kind\"  (line: \"ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"kind\"\")",
+      "command = kubectl get nodes  (line: \"root@ip-10-0-8-76:~# kubectl get nodes\")"
+    ],
+    "meanings": [
+      "No nodes were listed, suggesting the cluster might not be fully initialized or accessible via kubectl.",
+      "The cluster status is indeterminate based on the provided output; creation failed or nodes are not listed."
+    ]
+  },
+  "d26-c10-whats-wrong-yaml": {
+    "fields": [
+      "(no validated facts)"
+    ],
+    "meanings": [
+      "None of the defined services are explicitly set to NodePort, meaning they are only accessible internally within the cluster.",
+      "There is a mismatch between the frontend Pod labels and the Service selector, which may prevent traffic from reaching the frontend pods.",
+      "There is a mismatch between the database Pod labels and the Service selector, which may prevent traffic from reaching the database pods."
+    ]
+  },
+  "d26-c11-nodeport-out-of-range-error": {
+    "fields": [
+      "frontend_nodePort = 300001  (line: \"for: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"frontend\" is invalid: spec.ports[0].nodePort: Invalid value: 300001: provided port i\")",
+      "backend_nodePort = 300002  (line: \"for: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"backend\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is\")",
+      "db_nodePort = 300002  (line: \"for: \"app-manifest.yaml\": error when patching \"app-manifest.yaml\": Service \"db\" is invalid: spec.ports[0].nodePort: Invalid value: 300002: provided port is not \")"
+    ],
+    "meanings": [
+      "The nodePort '300001' for service 'frontend' is outside the valid range (30000-32767).",
+      "The nodePort '300002' for service 'backend' is outside the valid range (30000-32767).",
+      "The nodePort '300002' for service 'db' is outside the valid range (30000-32767)."
+    ]
+  },
+  "d26-c15-confirm-from-svc-list": {
+    "fields": [
+      "Text_Snippet_0 = confirm  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = from  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = this  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = that  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = pods  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = talk  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = each  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = other  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = least  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = send  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = command  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = test  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = connectivity  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = where  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = this  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_0 = command:  (line: \"can we confirm from this that all pods can talk to each other or at least send me the command to test the connectivity and where to run this command:\")",
+      "Text_Snippet_1 = NAME  (line: \"NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\")",
+      "Text_Snippet_1 = TYPE  (line: \"NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\")",
+      "Text_Snippet_1 = CLUSTER-IP  (line: \"NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\")",
+      "Text_Snippet_1 = EXTERNAL-IP  (line: \"NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\")",
+      "Text_Snippet_1 = PORT(S)  (line: \"NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE\")",
+      "Text_Snippet_2 = backend  (line: \"backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m\")",
+      "Text_Snippet_2 = NodePort  (line: \"backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m\")",
+      "Text_Snippet_2 = 10.96.100.119  (line: \"backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m\")",
+      "Text_Snippet_2 = <none>  (line: \"backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m\")",
+      "Text_Snippet_2 = 80:30002/TCP  (line: \"backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m\")",
+      "Text_Snippet_2 = 128m  (line: \"backend      NodePort    10.96.100.119   <none>        80:30002/TCP     128m\")",
+      "Text_Snippet_3 = NodePort  (line: \"db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m\")",
+      "Text_Snippet_3 = 10.96.223.103  (line: \"db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m\")",
+      "Text_Snippet_3 = <none>  (line: \"db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m\")",
+      "Text_Snippet_3 = 3306:30003/TCP  (line: \"db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m\")",
+      "Text_Snippet_3 = 128m  (line: \"db           NodePort    10.96.223.103   <none>        3306:30003/TCP   128m\")",
+      "Text_Snippet_4 = frontend  (line: \"frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m\")",
+      "Text_Snippet_4 = NodePort  (line: \"frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m\")",
+      "Text_Snippet_4 = 10.96.58.232  (line: \"frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m\")",
+      "Text_Snippet_4 = <none>  (line: \"frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m\")",
+      "Text_Snippet_4 = 80:30001/TCP  (line: \"frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m\")",
+      "Text_Snippet_4 = 128m  (line: \"frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     128m\")",
+      "Text_Snippet_5 = kubernetes  (line: \"kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m\")",
+      "Text_Snippet_5 = ClusterIP  (line: \"kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m\")",
+      "Text_Snippet_5 = 10.96.0.1  (line: \"kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m\")",
+      "Text_Snippet_5 = <none>  (line: \"kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m\")",
+      "Text_Snippet_5 = 443/TCP  (line: \"kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m\")",
+      "Text_Snippet_5 = 3h36m  (line: \"kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          3h36m\")"
+    ],
+    "meanings": [
+      "(no validated conclusions)"
+    ]
+  },
+  "d26-c16-curl-exit-23": {
+    "fields": [
+      "executed_command = kubectl exec  (line: \"kubectl exec -it backend -- curl -m 3 telnet://db:3306\")",
+      "command_exit_code = 23  (line: \"command terminated with exit code 23\")"
+    ],
+    "meanings": [
+      "The executed command failed according to the reported exit code."
+    ]
+  },
+  "d26-c17-curl-73-bytes-timeout": {
+    "fields": [
+      "curl_error_code_28 =   (line: \"curl: (28) Time-out\")"
+    ],
+    "meanings": [
+      "The connection timed out, indicating a potential blockage (firewall, network policy) or the target service is not responding within the allotted time.",
+      "The command failed to complete successfully, suggesting a configuration issue with the target service or network path."
+    ]
+  },
+  "d26-c18-curl-http09": {
+    "fields": [
+      "shell_prompt = root@backend:/# curl http://db:3306  (line: \"root@backend:/# curl http://db:3306\")",
+      "curl_error_code = 1  (line: \"curl: (1) Received HTTP/0.9 when not allowed\")",
+      "curl_error_message = curl: (1) Received HTTP/0.9 when not allowed  (line: \"curl: (1) Received HTTP/0.9 when not allowed\")"
+    ],
+    "meanings": [
+      "The connection attempt returned a non-standard HTTP status or protocol error (code 1), indicating the service responded but in an unexpected format or refused the request at the HTTP layer."
+    ]
+  },
+  "d33-s1-kind-node-ips": {
+    "fields": [
+      "kind-control-plane_status = Ready  (line: \"kind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2\")",
+      "kind-worker_status = Ready  (line: \"kind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2\")",
+      "kind-worker2_status = Ready  (line: \"kind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2\")",
+      "kind-worker2_internal_ip = 172.18.0.2  (line: \"kind-worker2         Ready    <none>          21h   v1.37.0   172.18.0.2    <none>        Debian GNU/Linux 13 (trixie)   7.0.0-1017-aws (amd64)   containerd://2\")"
+    ],
+    "meanings": [
+      "All nodes in the cluster are reported as Ready.",
+      "No services are currently exposed with an external IP address."
+    ]
+  },
+  "d33-s2-timeout-vs-404": {
+    "fields": [
+      "command_line = root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get svc -n nginx-ingress  (line: \"root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get svc -n nginx-ingress\")",
+      "command_line = root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.4 hello-world.exposed\" >> /etc/hosts  (line: \"root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.4 hello-world.exposed\" >> /etc/hosts\")",
+      "command_line = root@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/  (line: \"root@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/\")",
+      "command_line = root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get pods -n nginx-ingress -o wide  (line: \"root@ip-10-0-8-76:~/day33/Flask/k8s# kubectl get pods -n nginx-ingress -o wide\")",
+      "command_line = root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.2 hello-world.exposed\" >> /etc/hosts  (line: \"root@ip-10-0-8-76:~/day33/Flask/k8s# echo \"172.18.0.2 hello-world.exposed\" >> /etc/hosts\")",
+      "command_line = root@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/  (line: \"root@ip-10-0-8-76:~/day33/Flask/k8s# curl -v http://hello-world.exposed:30080/\")"
+    ],
+    "meanings": [
+      "(no validated conclusions)"
+    ]
+  },
+  "d33-s3-host-mismatch-traffic-policy": {
+    "fields": [
+      "Ingress_Name = web  (line: \"kubectl describe ingress web\")",
+      "Ingress_Class =   (line: \"kubectl describe ingress web\")",
+      "Backend_Service =   (line: \"kubectl describe ingress web\")",
+      "Backend_Port =   (line: \"kubectl describe ingress web\")",
+      "IngressClass_Name =   (line: \"kubectl get ingressclass -o wide\")"
+    ],
+    "meanings": [
+      "The Ingress object does not explicitly expose a host in the provided output.",
+      "An IngressClass controller is defined in the cluster."
+    ]
+  },
+  "h-badrequest-containers-not-list": {
+    "fields": [
+      "server_error_type = BadRequest  (line: \"what does this error mean: Error from server (BadRequest): error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmars\")",
+      "resource_name = redis.yaml  (line: \"what does this error mean: Error from server (BadRequest): error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmars\")",
+      "validation_error_message = error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmarshal object into Go struct field PodSpec.spec.containers of type []v1.Container  (line: \"what does this error mean: Error from server (BadRequest): error when creating \"redis.yaml\": Pod in version \"v1\" cannot be handled as a Pod: json: cannot unmars\")"
+    ],
+    "meanings": [
+      "The setup is failing because the provided YAML/JSON configuration violates the Kubernetes API schema (a data structure mismatch).",
+      "The primary issue is likely an incorrect data type or structure within the 'containers' definition in your Pod specification (e.g., defining a single container instead of a list, or using an incorrect field name)."
+    ]
+  },
+  "h-empty-resource-name": {
+    "fields": [
+      "Pod = Pod  (line: \"Resource: \"/v1, Resource=pods\", GroupVersionKind: \"/v1, Kind=Pod\"\")",
+      "ConfigurationFile = redis.yaml  (line: \"from server for: \"redis.yaml\": resource name may not be empty\")",
+      "ErrorReason = resource name may not be empty  (line: \"from server for: \"redis.yaml\": resource name may not be empty\")"
+    ],
+    "meanings": [
+      "The observed error indicates that a required resource name was not provided or is empty during the API interaction.",
+      "The learner is attempting to interact with Kubernetes Pod resources using a configuration file (redis.yaml)."
+    ]
+  },
+  "h-configmap-key-mismatch": {
+    "fields": [
+      "cm_data_name = app-config  (line: \"data:\n  name: app-config\")",
+      "cm_data_DB_HOST = postgres  (line: \"data:\n  DB_HOST: postgres\")",
+      "cm_data_name = web  (line: \"data:\n  name: web\")",
+      "pod_image = nginx:1.25  (line: \"image: nginx:1.25\")",
+      "pod_cm_ref_name = app-config  (line: \"name: app-config\")",
+      "pod_cm_ref_key = DATABASE_HOST  (line: \"key: DATABASE_HOST\")"
+    ],
+    "meanings": [
+      "The Pod references ConfigMap 'app-config', but this ConfigMap does not appear to define all necessary data keys in the provided snippet.",
+      "The Pod references ConfigMap key 'DATABASE_HOST', but this key is not defined in the ConfigMap's data section."
+    ]
+  },
+  "h-taint-spec-invalid": {
+    "fields": [
+      "command_executed = kubectl taint nodes kind-worker key=gpu=true:NoSchedule  (line: \"kubectl taint nodes kind-worker key=gpu=true:NoSchedule\")",
+      "error_message = invalid taint spec: key=gpu=true:NoSchedule  (line: \"error: invalid taint spec: key=gpu=true:NoSchedule\")",
+      "taint_spec_error = invalid taint spec  (line: \"error: invalid taint spec: key=gpu=true:NoSchedule\")"
+    ],
+    "meanings": [
+      "The provided taint specification syntax is incorrect for kubectl taint."
+    ]
+  },
+  "h-taint-remove-space-before-dash": {
+    "fields": [
+      "executed_command = kubectl taint node kind-worker gpu=true:NoSchedule -  (line: \"root@ip-10-0-8-76:/home/ubuntu# kubectl taint node kind-worker gpu=true:NoSchedule -\")",
+      "error_type = invalid taint spec  (line: \"error: invalid taint spec: , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alp\")",
+      "error_detail = , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')  (line: \"error: invalid taint spec: , name part must be non-empty; name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alp\")"
+    ],
+    "meanings": [
+      "A command was executed in the terminal.",
+      "An error occurred during the command execution."
+    ]
+  },
+  "h-kubectl-run-tty-typos": {
+    "fields": [
+      "command_error = unknown shorthand flag: 'y' in -y  (line: \"error: unknown shorthand flag: 'y' in -y\")"
+    ],
+    "meanings": [
+      "The command execution failed due to an invalid flag or argument syntax in the command being run."
+    ]
+  },
+  "h-autoscale-cpu-percent-typo": {
+    "fields": [
+      "command_executed = kubectl autoscale deploy php-apache --cpu-precent=50 --min=1 --max=10  (line: \"kubectl autoscale deploy php-apache --cpu-precent=50 --min=1 --max=10\")",
+      "error_received = error: unknown flag: --cpu-precent  (line: \"error: unknown flag: --cpu-precent\")"
+    ],
+    "meanings": [
+      "The provided command arguments contain an unknown flag for kubectl or the target resource type."
+    ]
+  }
+}

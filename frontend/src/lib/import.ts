@@ -1,5 +1,6 @@
 /* Import of a playlist-notes bundle produced by the headless CLI
-   (scripts/playlist-ingest.ts). The CLI runs in Node and can only produce
+   (scripts/playlist-ingest.ts -- REMOVED 2026-11-23 with the client note
+   generator; this importer now only reads bundles made before that). The CLI ran in Node and could only produce
    Markdown; the Markdown -> Block[] conversion (markdownToBlocks) happens HERE,
    in the browser, keeping the CLI free of DOM-bound imports.
 

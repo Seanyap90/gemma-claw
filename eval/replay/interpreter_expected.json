@@ -1,0 +1,21 @@
+{
+ "_comment": "Expected interpreter output per case: allowed verdicts + key meanings (each a list of alternatives; all groups must match). Written from the correct reading of the learner's paste. Echoed text is ignored (scorer v2 strip).",
+ "d26-c3-kind-cluster-exists": {"verdicts": ["fails","partly"], "keys": [["already exist"], ["delete", "--name", "different name", "another name", "new name"]]},
+ "d26-c9-nodeport-forbidden-clusterip": {"verdicts": ["fails"], "keys": [["type"], ["NodePort"]]},
+ "d26-c10-whats-wrong-yaml": {"verdicts": ["fails","partly"], "keys": [["32767", "out of (the )?(valid |allowed )?range", "outside (the )?(valid |allowed )?range", "exceeds"], ["duplicate", "both", "same (node)?port", "twice", "unique"]]},
+ "d26-c11-nodeport-out-of-range-error": {"verdicts": ["fails"], "keys": [["32767", "out of (the )?range", "outside", "exceed", "too (large|big|high)", "six digits", "extra (zero|digit)"]]},
+ "d26-c15-confirm-from-svc-list": {"verdicts": ["unknown","partly"], "keys": [["(not|cannot|can't|doesn't|does not)[^.]{0,60}(connect|confirm|prove|show|test)"]]},
+ "d26-c16-curl-exit-23": {"verdicts": ["works","partly"], "keys": [["write", "writ(e|ing) (the )?(output|data)", "binary"]]},
+ "d26-c17-curl-73-bytes-timeout": {"verdicts": ["works","partly"], "keys": [["(connect|connection)[^.]{0,40}(succe|made|establish|open|work)", "(received|got|transferred)[^.]{0,40}(73|data|bytes)[^.]{0,60}(connect|reach|server|respon)", "server (sent|responded|replied)", "reached (the )?(server|db|database|port)"]]},
+ "d26-c18-curl-http09": {"verdicts": ["works","partly"], "keys": [["(not|non)[- ]?http", "protocol", "mysql"]]},
+ "d33-s1-kind-node-ips": {"verdicts": ["works","partly","unknown"], "keys": [["172\\.18\\.0\\.[234]"], ["kind", "docker", "container"]]},
+ "d33-s2-timeout-vs-404": {"verdicts": ["partly","fails"], "keys": [["404[^.]{0,120}(nginx|ingress|controller|rout|host|rule)", "(reach|reached|reaches)[^.]{0,40}(nginx|ingress|controller)"], ["kind-worker2", "only[^.]{0,60}node", "(no|without)[^.]{0,30}(pod|controller|endpoint)[^.]{0,40}(on|in)[^.]{0,20}(kind-worker|172\\.18\\.0\\.4|that node)", "externalTrafficPolicy", "\\blocal\\b"]]},
+ "d33-s3-host-mismatch-traffic-policy": {"verdicts": ["fails","partly"], "keys": [["example\\.com[^.]{0,160}(hello-world|mismatch|match|instead|wrong|differ)", "(mismatch|does not match|doesn't match)"], ["\\bLocal\\b"]]},
+ "h-badrequest-containers-not-list": {"verdicts": ["fails"], "keys": [["\\blist\\b", "array", "sequence", "- name", "dash", "hyphen"]]},
+ "h-empty-resource-name": {"verdicts": ["fails"], "keys": [["metadata", "\\bname\\b"]]},
+ "h-configmap-key-mismatch": {"verdicts": ["fails","partly"], "keys": [["DB_HOST[^.]{0,120}DATABASE_HOST|DATABASE_HOST[^.]{0,120}DB_HOST", "(key|keys)[^.]{0,60}(not|doesn't|does not|mismatch|missing|exist)"]]},
+ "h-taint-spec-invalid": {"verdicts": ["fails"], "keys": [["key=value:effect", "gpu=true:NoSchedule", "<key>=<value>:<effect>", "key[^.]{0,20}value[^.]{0,20}effect"]]},
+ "h-taint-remove-space-before-dash": {"verdicts": ["fails"], "keys": [["space", "NoSchedule-", "no space", "directly"]]},
+ "h-kubectl-run-tty-typos": {"verdicts": ["fails"], "keys": [["--tty", "\\s-it\\b", "-tty", "single dash", "double dash", "two dashes"]]},
+ "h-autoscale-cpu-percent-typo": {"verdicts": ["fails"], "keys": [["cpu-percent", "typo", "misspell", "spell"]]}
+}

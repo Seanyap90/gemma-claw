@@ -1,12 +1,16 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"strconv"
+	"strings"
 
 	openai "github.com/sashabaranov/go-openai"
 )
@@ -25,6 +29,56 @@ func NewOpenAIProvider(apiKey, baseURL string) *OpenAIProvider {
 	}
 	client := openai.NewClientWithConfig(cfg)
 	return &OpenAIProvider{client: client}
+}
+
+// NewOpenAIProviderWithExtraBody is NewOpenAIProvider plus a transport that
+// merges extraBody into every chat-completions request body. go-openai has no
+// struct fields for server-specific sampler knobs (llama-server's
+// dry_multiplier, repeat_penalty, ...), so they are injected on the wire.
+// Keys already present in the request are left untouched. An empty extraBody
+// returns the plain provider (identical behaviour to NewOpenAIProvider).
+func NewOpenAIProviderWithExtraBody(apiKey, baseURL string, extraBody map[string]any) *OpenAIProvider {
+	if len(extraBody) == 0 {
+		return NewOpenAIProvider(apiKey, baseURL)
+	}
+	cfg := openai.DefaultConfig(apiKey)
+	if baseURL != "" {
+		cfg.BaseURL = baseURL
+	}
+	cfg.HTTPClient = &http.Client{Transport: &extraBodyTransport{base: http.DefaultTransport, extra: extraBody}}
+	return &OpenAIProvider{client: openai.NewClientWithConfig(cfg)}
+}
+
+type extraBodyTransport struct {
+	base  http.RoundTripper
+	extra map[string]any
+}
+
+func (t *extraBodyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodPost || r.Body == nil || !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+		return t.base.RoundTrip(r)
+	}
+	raw, err := io.ReadAll(r.Body)
+	r.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	var body map[string]any
+	if json.Unmarshal(raw, &body) == nil {
+		for k, v := range t.extra {
+			if _, set := body[k]; !set {
+				body[k] = v
+			}
+		}
+		if merged, mErr := json.Marshal(body); mErr == nil {
+			raw = merged
+		}
+	}
+	r2 := r.Clone(r.Context())
+	r2.Body = io.NopCloser(bytes.NewReader(raw))
+	r2.ContentLength = int64(len(raw))
+	r2.Header.Set("Content-Length", strconv.Itoa(len(raw)))
+	return t.base.RoundTrip(r2)
 }
 
 func (p *OpenAIProvider) Models() []ModelInfo {

@@ -75,6 +75,24 @@ function isRetrievalCommand(input: unknown): boolean {
    still chains deterministically after an answer (maybeVerifyClaims below);
    that is not a proposal and is unaffected. */
 
+/** policy-v2 (LAB-GAP-PROGRAM.md section 11.1): the grounding paragraph shared by all four
+ *  learner-chat templates. Replaces the policy-v1 "Ground every factual claim ... MUST NOT fall
+ *  back on general world knowledge" paragraph, which refused standard how-to answers and let a
+ *  course narrative outrank the learner's own pasted output. Text is exactly what the replay
+ *  tested (eval/replay/variants.json "policy-v2"): Day 26, 60 samples, refused 13 -> 1. */
+export const POLICY_V2_GROUNDING =
+  `The passages come from the course and describe the INSTRUCTOR'S setup; they can contain the ` +
+  `instructor's mistakes. Anything the learner pasted (output, files, errors) describes the ` +
+  `LEARNER'S setup and outranks the passages on what is true in their setup. Use the passages ` +
+  `where they apply and cite them. You MAY use your general knowledge of the tools involved; ` +
+  `never present it as coming from the course.\n\n` +
+  `Answer in these sections, skipping any that would be empty:\n` +
+  `**Your setup:** what the learner's own output shows.\n` +
+  `**From the course:** cited passages that apply.\n` +
+  `**General knowledge (verify):** anything not from the two above, each with the command that ` +
+  `would confirm it.\n` +
+  `**Steps / skeleton:** what to do or write, with anything missing marked.`;
+
 const SYNTHESIS_EXAMPLE =
   `Example: if one retrieved passage says a tool is "for local, single-node ` +
   `development" and another says a workload "requires multi-node GPU scheduling," ` +
@@ -256,6 +274,13 @@ export function decidedInsufficient(decisions: Decision[] | undefined): boolean 
  *  three correct answers, unsupported claims fell 74% -> 10%, while a wrong
  *  answer stayed 5/5 unsupported. Only `diagnose` (never `check`/`concept`),
  *  so a self-check can't get its own assumption confirmed. */
+/** Passages pre-fetched per grounded note-chat turn (scoped, frames:false).
+ *  2026-11-23 (eval/runs/ranking-investigation-20261122): 8 -> 12 lifted recall on the 57 labelled
+ *  real learner questions 0.544 -> 0.667 (synthetic 0.778 -> 0.825) in the replica that matches live
+ *  /retrieve 40/40; the Day 14 "verify where it's scheduled" answer sat at rank 11. One constant,
+ *  so rollback is a one-line change. */
+export const NOTE_CHAT_PASSAGES = 12;
+
 export const LEARNER_MESSAGE_SOURCE = "learner-message";
 
 /** Lines that look pasted (config `key: value` / `key=value`, a shell
@@ -492,13 +517,10 @@ async function wholeSourceFor(sourceId: string): Promise<WholeSource | null> {
 export function r1WholeSourceQuestion(sourceId: string, body: string, history: string, question: string): string {
   return (
     `This conversation is about a specific ingested source (source_id: "${sourceId}"). ` +
-    `The COMPLETE source follows, in timeline order, including on-screen text. There is nothing ` +
-    `further to retrieve; do not call any tool.\n\n<source>\n${body}\n</source>\n\n` +
-    `Ground every factual claim in this source. You MAY synthesize across parts of it, draw ` +
-    `reasonable inferences it supports (mark them as inference, e.g. "the source suggests" / ` +
-    `"based on X, it follows that"), and describe what it DOES cover when it only partially ` +
-    `answers the question. You MUST NOT introduce facts, names, numbers, or recommendations ` +
-    `that are not in the source, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `The COMPLETE source follows, in timeline order, including on-screen text. This source is ` +
+    `complete for what the video covers, not for the topic; do not call any tool.\n\n` +
+    `<source>\n${body}\n</source>\n\n` +
+    `${POLICY_V2_GROUNDING}\n\n` +
     `${history}Question: ${question}`
   );
 }
@@ -566,12 +588,7 @@ function r1GroundedQuestion(sourceId: string, question: string, passages: CkoRet
   return (
     `This conversation is about a specific ingested source (source_id: "${sourceId}"). ` +
     `${passageBlock}\n\n` +
-    `Ground every factual claim in the retrieved passages. You MAY synthesize across ` +
-    `multiple retrieved passages, draw reasonable inferences the passages support ` +
-    `(mark them as inference, e.g. "the source suggests" / "based on X, it follows that"), ` +
-    `and describe what the source DOES cover when it only partially answers the question. ` +
-    `You MUST NOT introduce facts, names, numbers, or recommendations that are not in the ` +
-    `retrieved passages, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `${POLICY_V2_GROUNDING}\n\n` +
     `${SYNTHESIS_EXAMPLE}\n\n` +
     `${escalation}\n\n` +
     `Question: ${question}`
@@ -597,12 +614,7 @@ function r1GroundedCorpusQuestion(question: string, passages: CkoRetrieveResult[
   return (
     `This conversation is about the user's whole knowledge base, not one specific source. ` +
     `${passageBlock}\n\n` +
-    `Ground every factual claim in the retrieved passages. You MAY synthesize across ` +
-    `multiple retrieved passages, draw reasonable inferences the passages support ` +
-    `(mark them as inference, e.g. "the sources suggest" / "based on X, it follows that"), ` +
-    `and describe what the sources DO cover when they only partially answer the question. ` +
-    `You MUST NOT introduce facts, names, numbers, or recommendations that are not in the ` +
-    `retrieved passages, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `${POLICY_V2_GROUNDING}\n\n` +
     `${SYNTHESIS_EXAMPLE}\n\n` +
     `${escalation}\n\n` +
     `Question: ${question}`
@@ -632,12 +644,7 @@ function r1GroundedScopeQuestion(sourceIds: string[], question: string, passages
   return (
     `This conversation is scoped to a specific set of ingested sources ` +
     `(source_ids: ${idList}). ${passageBlock}\n\n` +
-    `Ground every factual claim in the retrieved passages. You MAY synthesize across ` +
-    `multiple retrieved passages, draw reasonable inferences the passages support ` +
-    `(mark them as inference, e.g. "the sources suggest" / "based on X, it follows that"), ` +
-    `and describe what the sources DO cover when they only partially answer the question. ` +
-    `You MUST NOT introduce facts, names, numbers, or recommendations that are not in the ` +
-    `retrieved passages, and MUST NOT fall back on general world knowledge to fill gaps.\n\n` +
+    `${POLICY_V2_GROUNDING}\n\n` +
     `${SYNTHESIS_EXAMPLE}\n\n` +
     `${escalation}\n\n` +
     `Question: ${question}`
@@ -775,7 +782,7 @@ export async function askAboutSource(
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceId, n: 8, frames: false });
+    results = await ckoRetrieve(question, { sourceId, n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
@@ -843,7 +850,7 @@ export async function askAboutCorpus(
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { n: 8, frames: false });
+    results = await ckoRetrieve(question, { n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
@@ -931,7 +938,7 @@ export async function askAboutScope(
 
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceIds, n: 8, frames: false });
+    results = await ckoRetrieve(question, { sourceIds, n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }

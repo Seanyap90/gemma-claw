@@ -85,7 +85,12 @@ services:
       - INGEST_VISUAL=1
       - SMOLVLM_MODEL_DIR=/models/smolvlm2
       - SMOLVLM_NGL=999             # Full GPU offload (layers to GPU)
-      - SMOLVLM_PARALLEL=2          # Bounded concurrent frame requests
+      # 1, not 2: the visual pass loads Qwen3-VL beside llama-server's E4B on
+      # one 8 GB GPU. Measured 2026-11-16 -- parallel 2 breached the 300 MiB
+      # free floor twice; parallel 1 peaked at 416-1235 MiB free and held. At 1
+      # an ingest runs with chat up, so it needs no downtime window and the
+      # enrichment stage (which calls llama-server) still works.
+      - SMOLVLM_PARALLEL=1          # Bounded concurrent frame requests
       - SMOLVLM_MAX_FRAMES=${SMOLVLM_MAX_FRAMES:-50}
       - SMOLVLM_THREADS=${SMOLVLM_THREADS:-4}
       - SMOLVLM_SHA_MODEL=${SMOLVLM_SHA_MODEL:-}    # VA-1 weight pin
@@ -141,6 +146,10 @@ services:
       # never gated -- only READS (retrieve/digest) are. Not needed in
       # goclaw's environment; correction.sh doesn't check this flag.
       - CKO_CORRECTIONS=${CKO_CORRECTIONS:-0}
+      # Correction anchors: re-attach corrections after a re-ingest renumbers
+      # chunks, and report the ones that cannot be placed. 0=off (overlay
+      # byte-identical; {sid}-anchors.json neither read nor written).
+      - CKO_CORRECTION_ANCHORS=${CKO_CORRECTION_ANCHORS:-0}
       # RETRIEVAL-SPEC A/T: each 0=off (/retrieve byte-identical, I-RS2).
       - RETRIEVE_BM25_SANITISE=${RETRIEVE_BM25_SANITISE:-0}  # ADR-RS1
       - RETRIEVE_SCOPED_DENSE=${RETRIEVE_SCOPED_DENSE:-0}  # ADR-RS3
@@ -150,6 +159,12 @@ services:
       - DIAGNOSIS_STATUS_NEGATIVE=${DIAGNOSIS_STATUS_NEGATIVE:-0}
       - DIAGNOSIS_EVIDENCE_PRECEDENCE=${DIAGNOSIS_EVIDENCE_PRECEDENCE:-0}
       - DIAGNOSIS_FIX_SIGNAL=${DIAGNOSIS_FIX_SIGNAL:-0}
+      - DIAGNOSIS_CLI_CHECKS=${DIAGNOSIS_CLI_CHECKS:-0}
+      # Earlier-turn evidence only while it still bears on the turn (kind upgrade lab). 0=off (DD-3 behaviour).
+      - DIAGNOSIS_EVIDENCE_RECENCY=${DIAGNOSIS_EVIDENCE_RECENCY:-0}
+      # Interpreter A (LAB-GAP-PROGRAM.md 11.2): POST /diagnosis/interpreter runs the
+      # promoted interpret_paste capability on paste turns. 0=off (empty block, no run).
+      - DIAGNOSIS_INTERPRETER=${DIAGNOSIS_INTERPRETER:-0}
       # P1-1/ADR-1/I-NC47: which writer owns the CKO write path. Default
       # "goclaw" = today's behavior, byte-unchanged (/ingest writes nothing;
       # the bash path in the goclaw container is still the sole writer).

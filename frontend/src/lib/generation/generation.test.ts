@@ -10,15 +10,12 @@ import type {
 import { Repo } from "../db";
 import { memoryStore } from "../db/memory";
 import type { CapabilityRun } from "../types";
-import {
-  generateNoteBody,
-  generateTitle,
-} from "./index";
+import { generateTitle } from "./index";
 import { createNoteFromSources } from "./pipeline";
 import type { CkoIngestResult } from "../cko/ingest";
 import { ingestCkoSource } from "../cko/ingest";
 import type { CkoSource } from "../cko/client";
-import { ckoGetSource, ckoRunCapability, ckoPollCapabilityRun } from "../cko/client";
+import { CkoError, ckoGetSource, ckoRunCapability, ckoRunCapabilityOnText, ckoPollCapabilityRun } from "../cko/client";
 
 vi.mock("../cko/ingest", () => ({ ingestCkoSource: vi.fn() }));
 const mockIngestCkoSource = vi.mocked(ingestCkoSource);
@@ -27,10 +24,12 @@ vi.mock("../cko/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cko/client")>()),
   ckoGetSource: vi.fn(),
   ckoRunCapability: vi.fn(),
+  ckoRunCapabilityOnText: vi.fn(),
   ckoPollCapabilityRun: vi.fn(),
 }));
 const mockCkoGetSource = vi.mocked(ckoGetSource);
 const mockCkoRunCapability = vi.mocked(ckoRunCapability);
+const mockCkoRunCapabilityOnText = vi.mocked(ckoRunCapabilityOnText);
 const mockCkoPollCapabilityRun = vi.mocked(ckoPollCapabilityRun);
 
 /* The shape media-worker actually returns from GET /source/{sid}, including
@@ -67,6 +66,8 @@ const noteCapRun = (over: Partial<CapabilityRun> = {}): CapabilityRun => ({
 beforeEach(() => {
   mockCkoGetSource.mockResolvedValue(sourceResponse());
   mockCkoRunCapability.mockResolvedValue({ run_id: "cap-run-1" });
+  mockCkoRunCapabilityOnText.mockReset();
+  mockCkoRunCapabilityOnText.mockResolvedValue({ run_id: "cap-run-text" });
   mockCkoPollCapabilityRun.mockResolvedValue(noteCapRun());
 });
 /* A deterministic in-memory engine: no network. Returns canned output keyed by
@@ -115,24 +116,6 @@ class FakeEngine implements Engine {
 }
 
 describe("generation tasks", () => {
-  it("generateNoteBody parses streamed markdown into blocks", async () => {
-    const engine = new FakeEngine();
-    let streamed = "";
-    const blocks = await generateNoteBody(engine, "src", "English", (d) => (streamed += d));
-    expect(streamed.length).toBeGreaterThan(0);
-    expect(blocks[0].type).toBe("heading1");
-    expect(blocks.some((b) => b.type === "bullet")).toBe(true);
-  });
-
-  it("map-reduces a large document with multiple model calls", async () => {
-    const engine = new FakeEngine();
-    // ~62k chars ≈ 15k tokens, well over the 6k-token chunk budget.
-    const big = "Photosynthesis is the core process of plants. ".repeat(1400);
-    const blocks = await generateNoteBody(engine, big, "English");
-    expect(engine.completeCalls).toBeGreaterThan(1); // section maps (+ reduce)
-    expect(blocks.length).toBeGreaterThan(0);
-  });
-
   it("generateTitle trims to a clean title", async () => {
     const engine = new FakeEngine();
     expect(await generateTitle(engine, "text")).toBe("Photosynthesis Basics");
@@ -157,6 +140,38 @@ describe("createNoteFromSources pipeline", () => {
     expect(note).toBeTruthy();
     expect(note!.title).toBe("Photosynthesis Basics");
     expect(note!.blocks.length).toBeGreaterThan(0);
+    // One note generator: the text goes to the server capability, never to the engine.
+    expect(mockCkoRunCapabilityOnText).toHaveBeenCalledWith("generate_notes", "some lecture text", { trial: true });
+    expect(engine.completeCalls).toBe(1); // the title only
+  });
+
+  it("joins several non-CKO sources into ONE text sent to the capability", async () => {
+    const repo = new Repo(memoryStore());
+    await createNoteFromSources({
+      repo,
+      engine: new FakeEngine(),
+      inputs: [{ kind: "text", text: "first" }, { kind: "text", text: "second" }],
+    });
+    expect(mockCkoRunCapabilityOnText).toHaveBeenCalledTimes(1);
+    expect(mockCkoRunCapabilityOnText.mock.calls[0][1]).toBe("first\n\n---\n\nsecond");
+  });
+
+  it("explains an over-long document instead of showing the raw server code", async () => {
+    mockCkoRunCapabilityOnText.mockRejectedValueOnce(new CkoError("text_too_long", { status: 400 }));
+    const repo = new Repo(memoryStore());
+    await expect(
+      createNoteFromSources({ repo, engine: new FakeEngine(), inputs: [{ kind: "text", text: "huge" }] }),
+    ).rejects.toThrow(/too long to turn into notes/);
+  });
+
+  it("a failed capability run fails the note, with no client-side fallback", async () => {
+    mockCkoPollCapabilityRun.mockResolvedValueOnce({ ...noteCapRun(), state: "failed", output: null, error: "boom" });
+    const repo = new Repo(memoryStore());
+    const engine = new FakeEngine();
+    await expect(
+      createNoteFromSources({ repo, engine, inputs: [{ kind: "text", text: "x" }] }),
+    ).rejects.toThrow("boom");
+    expect(engine.completeCalls).toBe(0);
   });
 
   it("transcribes an audio source before writing notes", async () => {
@@ -169,6 +184,7 @@ describe("createNoteFromSources pipeline", () => {
     });
     const note = await repo.getNote(id);
     expect(note!.sourceText).toContain("transcript");
+    expect(mockCkoRunCapabilityOnText).toHaveBeenCalledWith("generate_notes", "spoken lecture transcript", { trial: true });
   });
 
   it("records per-file status and still succeeds when one source fails", async () => {
@@ -382,6 +398,8 @@ describe("createNoteFromSources — CKO (youtube) sources (P2-2)", () => {
   it("submits multiple CKO ingests concurrently, not sequentially (AC-28)", async () => {
     mockIngestCkoSource.mockReset();
     mockCkoRunCapability.mockResolvedValue({ run_id: "cap-run-1" });
+  mockCkoRunCapabilityOnText.mockReset();
+  mockCkoRunCapabilityOnText.mockResolvedValue({ run_id: "cap-run-text" });
     mockCkoPollCapabilityRun.mockResolvedValue(noteCapRun());
     const resolvers: Array<() => void> = [];
     mockIngestCkoSource.mockImplementation(
