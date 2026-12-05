@@ -274,6 +274,13 @@ export function decidedInsufficient(decisions: Decision[] | undefined): boolean 
  *  three correct answers, unsupported claims fell 74% -> 10%, while a wrong
  *  answer stayed 5/5 unsupported. Only `diagnose` (never `check`/`concept`),
  *  so a self-check can't get its own assumption confirmed. */
+/** Passages pre-fetched per grounded note-chat turn (scoped, frames:false).
+ *  2026-11-23 (eval/runs/ranking-investigation-20261122): 8 -> 12 lifted recall on the 57 labelled
+ *  real learner questions 0.544 -> 0.667 (synthetic 0.778 -> 0.825) in the replica that matches live
+ *  /retrieve 40/40; the Day 14 "verify where it's scheduled" answer sat at rank 11. One constant,
+ *  so rollback is a one-line change. */
+export const NOTE_CHAT_PASSAGES = 12;
+
 export const LEARNER_MESSAGE_SOURCE = "learner-message";
 
 /** Lines that look pasted (config `key: value` / `key=value`, a shell
@@ -775,7 +782,7 @@ export async function askAboutSource(
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceId, n: 8, frames: false });
+    results = await ckoRetrieve(question, { sourceId, n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
@@ -843,7 +850,7 @@ export async function askAboutCorpus(
 ): Promise<NoteChatResult> {
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { n: 8, frames: false });
+    results = await ckoRetrieve(question, { n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
@@ -931,7 +938,7 @@ export async function askAboutScope(
 
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceIds, n: 8, frames: false });
+    results = await ckoRetrieve(question, { sourceIds, n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
