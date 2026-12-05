@@ -2,19 +2,17 @@
    and returns domain objects. Persistence is the caller's job. */
 
 import type { Engine, ChatMessage, TokenHandler } from "../engine/types";
-import type { Block, ChatTurn, Note } from "../types";
-import { markdownToBlocks, plainText } from "../markdown";
+import type { ChatTurn, Note } from "../types";
+import { plainText } from "../markdown";
 import { capTokens } from "./chunk";
-import { generateNoteMarkdown } from "./noteMarkdown";
 import {
   chatSystem,
   titleSystem,
   titleUser,
 } from "../prompts";
 
-/* Token budget for chat grounding. Note-body budgets live with the map-reduce
-   in ./noteMarkdown; card-generation grounding lives with the vertical in
-   lib/learning/generation.ts. */
+/* Token budget for chat grounding. Card-generation grounding lives with the
+   vertical in lib/learning/generation.ts. */
 const CHAT_TOKENS = 8000;
 
 /* Chat grounds on the *notes* (like Turbo), which are far smaller than a raw
@@ -39,15 +37,10 @@ function cleanTitle(raw: string): string {
 
 /* ---- Notes -------------------------------------------------------------- */
 
-export async function generateNoteBody(
-  engine: Engine,
-  sourceText: string,
-  language = "English",
-  onToken?: TokenHandler,
-): Promise<Block[]> {
-  const md = await generateNoteMarkdown(engine, sourceText, language, onToken);
-  return markdownToBlocks(md);
-}
+/* Note bodies are written ONLY by media-worker's generate_notes capability
+   (pipeline.ts generateNotesMarkdown, regenerateNote.ts, cko/backfill.ts) --
+   one generator for every kind of input since 2026-11-23. Its prompts live in
+   media-worker/capabilities/prompts/note_*.md. */
 
 export async function generateTitle(
   engine: Engine,

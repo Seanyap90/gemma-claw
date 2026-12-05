@@ -9,10 +9,17 @@ import type { Repo } from "../db";
 import type { Job, JobFile, Note, SourceKind } from "../types";
 import { uuid, now } from "../ids";
 import { ingest, type IngestInput } from "../ingest";
-import { generateNoteBody, generateTitle } from "./index";
+import { generateTitle } from "./index";
 import { ingestCkoSource, ingestCkoUpload } from "../cko/ingest";
 import type { CkoJob } from "../cko/client";
-import { ckoGetSource, ckoRunCapability, ckoPollCapabilityRun, sourceStampFrom } from "../cko/client";
+import {
+  CkoError,
+  ckoGetSource,
+  ckoPollCapabilityRun,
+  ckoRunCapability,
+  ckoRunCapabilityOnText,
+  sourceStampFrom,
+} from "../cko/client";
 import { markdownToBlocks } from "../markdown";
 import { stampGeneratedBlocks } from "./identity";
 import { embedFramesAndProvenance } from "../cko/embedFrames";
@@ -24,6 +31,8 @@ export interface CreateNoteOptions {
   repo: Repo;
   engine: Engine;
   inputs: IngestInput[];
+  /* Accepted for API stability; unused since 2026-11-23. Every note is written
+     by media-worker's generate_notes capability, whose prompts are English. */
   language?: string;
   /* Also auto-generate flashcards after the note (default false; the UI
      generates those lazily when their tab is opened). */
@@ -35,10 +44,42 @@ function primaryKind(inputs: IngestInput[]): SourceKind {
   return inputs[0]?.kind ?? "text";
 }
 
+/* The ONE note generator (2026-11-23): media-worker's generate_notes
+   capability, for every kind of input. A CKO source is generated from its
+   stored digest (by source_id); anything else is sent as its extracted text.
+   Returns the capability's markdown; throws on any failure (I-NC8: no note is
+   persisted from a failed generation, and there is no client-side fallback). */
+async function generateNotesMarkdown(
+  input: { sourceId: string } | { text: string },
+  signal?: AbortSignal,
+): Promise<string> {
+  let run_id: string;
+  try {
+    ({ run_id } =
+      "sourceId" in input
+        ? await ckoRunCapability("generate_notes", input.sourceId, { trial: true })
+        : await ckoRunCapabilityOnText("generate_notes", input.text, { trial: true }));
+  } catch (err) {
+    if (err instanceof CkoError && err.message === "text_too_long") {
+      throw new Error(
+        "This document is too long to turn into notes in one go. Split it into smaller parts and try again.",
+      );
+    }
+    throw err;
+  }
+  const capRun = await ckoPollCapabilityRun(run_id, signal);
+  if (capRun.state === "failed" || capRun.state === "cancelled") {
+    throw new Error(capRun.error ?? "Note generation capability failed.");
+  }
+  const capOutput = capRun.output as { markdown: string } | null;
+  if (!capOutput?.markdown) throw new Error("No markdown in capability output.");
+  return capOutput.markdown;
+}
+
 export async function createNoteFromSources(
   opts: CreateNoteOptions,
 ): Promise<string> {
-  const { repo, engine, inputs, language = "English", onProgress } = opts;
+  const { repo, engine, inputs, onProgress } = opts;
 
   let job: Job = {
     id: uuid(),
@@ -203,14 +244,9 @@ export async function createNoteFromSources(
           const stamp = await ckoGetSource(result.sourceId)
             .then(sourceStampFrom)
             .catch(() => undefined);
-          const { run_id } = await ckoRunCapability("generate_notes", result.sourceId, { trial: true });
-          const capRun = await ckoPollCapabilityRun(run_id, opts.signal);
-          if (capRun.state === "failed" || capRun.state === "cancelled") {
-            throw new Error(capRun.error ?? "Note generation capability failed.");
-          }
-          const capOutput = capRun.output as { markdown: string } | null;
-          if (!capOutput?.markdown) throw new Error("No markdown in capability output.");
-          let blocks = markdownToBlocks(capOutput.markdown);
+          let blocks = markdownToBlocks(
+            await generateNotesMarkdown({ sourceId: result.sourceId }, opts.signal),
+          );
           // P2-5: frames + provenance are enrichment layered on top of an
           // already-valid note body -- unlike the grounding step above, a
           // failure here (e.g. the digest becomes unavailable between the
@@ -283,7 +319,8 @@ export async function createNoteFromSources(
     let blocks: Note["blocks"] = [];
     if (!isBlank) {
       await emit({ stage: "notes", message: "Writing your notes…", progress: 0.75 });
-      blocks = await generateNoteBody(engine, combined, language);
+      // Same generator as CKO sources: the extracted text goes to generate_notes.
+      blocks = markdownToBlocks(await generateNotesMarkdown({ text: combined }, opts.signal));
       // P3-2b: a non-CKO note gets genHash/stableKey too. It has no sourceId
       // so it is never stale and never regenerated from a source (P3-4's
       // do-not-modify) -- but I-NC18's "absence means user-authored" is a
