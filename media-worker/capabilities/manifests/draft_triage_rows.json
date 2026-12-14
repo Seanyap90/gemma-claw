@@ -1,6 +1,6 @@
 {
   "name": "draft_triage_rows",
-  "version": 2,
+  "version": 4,
   "status": "proposed",
   "input": {
     "type": "cko_source",

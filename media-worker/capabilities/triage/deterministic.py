@@ -42,6 +42,16 @@ def _exact(text, s):
 MIN_PROOF_CHARS = 6
 
 
+_LEAD = re.compile(r"^\s*[\d/]+\s+")
+_TRAIL = re.compile(r"[\s.;,:]+$")
+
+
+def _trim(s):
+    """Edge noise a model copies along with a phrase: a leading count ('3 Insufficient cpu.') or trailing punctuation.
+    A substring of a verbatim string is verbatim, so trimming never invents text."""
+    return _TRAIL.sub("", _LEAD.sub("", s or "")).strip()
+
+
 def _slug(s):
     return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")[:48] or "x"
 
@@ -75,7 +85,7 @@ def triage_draft_lint(context, source_id, args=None):
             if not isinstance(p, dict) or p.get("kind") not in ("contains", "absent"):
                 continue
             if p["kind"] == "contains":
-                exact = _exact(text, p.get("text"))
+                exact = _exact(text, _trim(p.get("text")))
                 if exact and len(exact.strip()) >= MIN_PROOF_CHARS:
                     proves.append({"kind": "contains", "text": exact})
             else:

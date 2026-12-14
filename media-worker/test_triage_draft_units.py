@@ -93,6 +93,12 @@ class DraftLint(unittest.TestCase):
         self.assertEqual(r["proves_it"][0]["text"], "Temporary failure in name resolution")
         self.assertEqual(r["sources"][0]["quote"], "Temporary failure in name resolution")  # the anchor is the proof itself
 
+    def test_edge_noise_is_trimmed_but_the_text_stays_verbatim(self):
+        src = SOURCE + "[02:00] 0/3 nodes are available: 3 Insufficient cpu. preemption: none\n"
+        r = run([draft(proves_it=[{"kind": "contains", "text": "3 Insufficient cpu."}])], text=src)["triage_rows"][0]
+        self.assertEqual(r["proves_it"][0]["text"], "Insufficient cpu")
+        self.assertIn(r["proves_it"][0]["text"], src)
+
     def test_commands_must_be_in_the_source_and_short_proofs_are_dropped(self):
         r = run([draft(next_command=["cat /etc/resolv.conf", "rm -rf /"])])["triage_rows"][0]
         self.assertEqual(r["next_command"], ["cat /etc/resolv.conf"])
