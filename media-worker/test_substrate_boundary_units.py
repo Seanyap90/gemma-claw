@@ -93,6 +93,15 @@ class SubstrateBoundaryTests(unittest.TestCase):
         self.assertFalse(hits, f"substrate functions name the diagnosis vertical: {sorted(hits)}")
         self.assertNotRegex((REPO / "decide.py").read_text(), vertical)
 
+    def test_substrate_does_not_name_the_triage_vertical(self):
+        # TR-1-8 (BC-1): only the two bootstrap lines at the bottom of server.py name
+        # the triage vertical; no substrate function and not decide.py.
+        bodies = _substrate_function_bodies(REPO / "server.py", SUBSTRATE_FUNCTIONS_IN_SERVER_PY)
+        vertical = r"capabilities[./]triage|/triage/|triage_rows|triage_progress|triage_explanations"
+        hits = {n: b for n, b in bodies.items() if re.search(vertical, b)}
+        self.assertFalse(hits, f"substrate functions name the triage vertical: {sorted(hits)}")
+        self.assertNotRegex((REPO / "decide.py").read_text(), vertical)
+
     def test_decide_has_no_vertical_reference(self):
         hits = [
             line

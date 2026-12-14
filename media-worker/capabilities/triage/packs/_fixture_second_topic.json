@@ -1,0 +1,217 @@
+{
+ "pack": "netfix",
+ "seed_version": 1,
+ "layers": [
+  "host"
+ ],
+ "aliases": {},
+ "rows": [
+  {
+   "id": "no-connect/dns",
+   "pack": "netfix",
+   "version": 1,
+   "status": "active",
+   "layer": "host",
+   "family": "no-connect",
+   "rank": 1,
+   "symptom": "Cannot reach a host by name",
+   "cause": "name resolution fails",
+   "proves_it": [
+    {
+     "kind": "contains",
+     "text": "Temporary failure in name resolution"
+    }
+   ],
+   "confused_with": [
+    {
+     "row": "no-connect/refused",
+     "differs": "DNS fails before any connection; refused means the name resolved"
+    }
+   ],
+   "next_command": [
+    "cat /etc/resolv.conf"
+   ],
+   "fix": "fix the resolver address",
+   "verify": "ping -c1 example.com",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "Temporary failure in name resolution"
+    }
+   ],
+   "examples": [
+    {
+     "text": "$ ping example.com\nping: example.com: Temporary failure in name resolution",
+     "from": "authored"
+    }
+   ],
+   "family_meta": {
+    "first_command": [
+     "ping -c1 8.8.8.8"
+    ]
+   }
+  },
+  {
+   "id": "no-connect/refused",
+   "pack": "netfix",
+   "version": 1,
+   "status": "active",
+   "layer": "host",
+   "family": "no-connect",
+   "rank": 2,
+   "symptom": "Cannot reach a host by name",
+   "cause": "nothing listens on the port",
+   "proves_it": [
+    {
+     "kind": "contains",
+     "text": "Connection refused"
+    }
+   ],
+   "confused_with": [
+    {
+     "row": "no-connect/dns",
+     "differs": "the name resolved and the host answered with a reset"
+    }
+   ],
+   "next_command": [
+    "ss -ltn"
+   ],
+   "fix": "start the service",
+   "verify": "ping -c1 example.com",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "Connection refused"
+    }
+   ],
+   "examples": [
+    {
+     "text": "$ curl http://10.0.0.5:8080\ncurl: (7) Failed to connect to 10.0.0.5 port 8080: Connection refused",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "no-connect/unreachable",
+   "pack": "netfix",
+   "version": 1,
+   "status": "active",
+   "layer": "host",
+   "family": "no-connect",
+   "rank": 3,
+   "symptom": "Cannot reach a host by name",
+   "cause": "no route to the destination network",
+   "proves_it": [
+    {
+     "kind": "regex",
+     "pattern": "Destination (Host|Net) Unreachable"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "ip route"
+   ],
+   "fix": "add the route",
+   "verify": "ping -c1 example.com",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "Destination (Host|Net) Unreachable"
+    }
+   ],
+   "examples": [
+    {
+     "text": "$ ping 10.9.9.9\nFrom 10.0.0.2 icmp_seq=1 Destination Host Unreachable",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "no-connect/no-default-route",
+   "pack": "netfix",
+   "version": 1,
+   "status": "active",
+   "layer": "host",
+   "family": "no-connect",
+   "rank": 4,
+   "symptom": "Cannot reach a host by name",
+   "cause": "no default route",
+   "proves_it": [
+    {
+     "kind": "absent",
+     "text": "default via",
+     "within": "Routing table:"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "ip route add default via <gateway>"
+   ],
+   "fix": "add a default route",
+   "verify": "ping -c1 example.com",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "default via"
+    }
+   ],
+   "examples": [
+    {
+     "text": "Routing table:\n  10.0.0.0/24 dev eth0 proto kernel scope link",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "link/iface-down",
+   "pack": "netfix",
+   "version": 1,
+   "status": "active",
+   "layer": "host",
+   "family": "link",
+   "rank": 1,
+   "symptom": "Interface has no link",
+   "cause": "interface is down",
+   "proves_it": [
+    {
+     "kind": "field",
+     "key": "State",
+     "equals": "DOWN"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "ip link set eth0 up"
+   ],
+   "fix": "bring the interface up",
+   "verify": "ping -c1 example.com",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": null
+    }
+   ],
+   "examples": [
+    {
+     "text": "Interface: eth0\nState: DOWN",
+     "from": "authored"
+    }
+   ],
+   "family_meta": {
+    "first_command": [
+     "ip -br link"
+    ]
+   }
+  }
+ ]
+}
