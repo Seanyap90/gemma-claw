@@ -1,9 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
-import { ckoGetSources, ckoPollCapabilityRun, type CkoSourceSummary } from "../cko/client";
+import { ckoGetSource, ckoGetSources, ckoPollCapabilityRun, type CkoSourceSummary } from "../cko/client";
 import {
   triageAnchors, triageExplainProgress, triageLint, triagePutRow, triageRows, triageSetStatus, triageStartDraft, TriageUnavailable,
 } from "./client";
 import type { TriageAnchor, TriageDraft, TriageLintIssue, TriageRow } from "./types";
+
+/* source id -> the video's own title (its CKO manifest title), kept for the session so the picker does not refetch */
+const TITLES = new Map<string, string>();
+
+async function loadTitles(ids: string[], onTitle: () => void) {
+  const todo = ids.filter((id) => !TITLES.has(id));
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const id = todo[next++];
+      try {
+        const t = (await ckoGetSource(id)).manifest?.title?.trim();
+        if (t) { TITLES.set(id, t); onTitle(); }
+      } catch { /* keep the id as the label */ }
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+}
 
 const proofText = (p: TriageRow["proves_it"][number]) =>
   p.kind === "absent" ? `absent: ${p.text} (in ${p.within})` : (p.text ?? p.pattern ?? `${p.key} = ${p.equals}`);
@@ -21,6 +39,7 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
   const [drafts, setDrafts] = useState<TriageDraft[]>([]);
   const [sources, setSources] = useState<CkoSourceSummary[]>([]);
   const [sourceId, setSourceId] = useState("");
+  const [, setTitleTick] = useState(0);
   const [pasted, setPasted] = useState("");
   const [running, setRunning] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -42,7 +61,9 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
   useEffect(() => {
     setDrafts([]); // drafts belong to the pack they were made for
     void reload();
-    ckoGetSources().then(setSources).catch(() => undefined);
+    ckoGetSources()
+      .then((s) => { setSources(s); void loadTitles(s.map((x) => x.source_id), () => setTitleTick((n) => n + 1)); })
+      .catch(() => undefined);
   }, [reload]);
 
   const draft = async () => {
@@ -118,7 +139,9 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
         <p className="text-sm text-ink-muted">The local model drafts rows from a source or pasted text; you accept them. Chat will be slower while a draft runs.</p>
         <select aria-label="Course source" value={sourceId} onChange={(e) => setSourceId(e.target.value)} className="rounded border border-line p-1">
           <option value="">Pasted text instead…</option>
-          {sources.map((s) => <option key={s.source_id} value={s.source_id}>{s.source_id}</option>)}
+          {[...sources]
+            .sort((a, b) => (TITLES.get(a.source_id) ?? a.source_id).localeCompare(TITLES.get(b.source_id) ?? b.source_id))
+            .map((s) => <option key={s.source_id} value={s.source_id}>{TITLES.get(s.source_id) ?? s.source_id}</option>)}
         </select>
         {!sourceId && <textarea aria-label="Pasted text" value={pasted} onChange={(e) => setPasted(e.target.value)} rows={5} className="rounded border border-line p-2" />}
         <button onClick={draft} disabled={running || (!sourceId && !pasted.trim())} className="self-start rounded bg-accent-soft px-3 py-1">

@@ -9,7 +9,8 @@ const client = vi.hoisted(() => ({
 }));
 vi.mock("./client", () => ({ ...client, TriageUnavailable: class extends Error {} }));
 vi.mock("../cko/client", () => ({
-  ckoGetSources: vi.fn().mockResolvedValue([{ source_id: "vid1" }]),
+  ckoGetSources: vi.fn().mockResolvedValue([{ source_id: "vid1" }, { source_id: "vid2" }]),
+  ckoGetSource: vi.fn().mockImplementation(async (id: string) => ({ manifest: id === "vid1" ? { title: "Day 39 - Worker Node Failures" } : {} })),
   ckoPollCapabilityRun: vi.fn(),
 }));
 import { ckoPollCapabilityRun } from "../cko/client";
@@ -105,6 +106,12 @@ describe("PackTab", () => {
     expect(screen.getByText("cat /etc/x")).toBeTruthy();
     expect(screen.getByText(/Fix: restart it/)).toBeTruthy();
     expect(screen.getByText(/Needs work: example 0 also matches row f\/b; family f needs a first command/)).toBeTruthy();
+  });
+
+  it("labels each course source with the video's title, falling back to its id", async () => {
+    render(<PackTab pack="p" onChanged={() => undefined} />);
+    expect(await screen.findByRole("option", { name: "Day 39 - Worker Node Failures" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "vid2" })).toBeTruthy();
   });
 
   it("shows how many explanations are ready", async () => {
