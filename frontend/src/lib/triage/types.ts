@@ -53,3 +53,20 @@ export interface TriagePackSummary {
   counts: Record<string, number>;
   seed_updates: number;
 }
+
+export interface TriageLintIssue {
+  row: string;
+  code: string;
+  message: string;
+}
+
+export interface TriageAnchor {
+  row: string;
+  source_id: string;
+  recorded_t_sec: number;
+  found_t_sec: number | null;
+  state: "ok" | "moved" | "changed" | "detached" | "authored";
+}
+
+/* a draft from draft_triage_rows: a row plus the lint issues the stage found */
+export type TriageDraft = TriageRow & { lint_issues?: TriageLintIssue[] };

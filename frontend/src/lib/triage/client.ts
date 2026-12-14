@@ -1,6 +1,6 @@
 /* API client over the existing /cko proxy (ckoFetch adds the key; no proxy change). */
 import { ckoFetch, CkoError } from "../cko/client";
-import type { TriageFamilies, TriagePackSummary } from "./types";
+import type { TriageAnchor, TriageFamilies, TriageLintIssue, TriagePackSummary, TriageRow } from "./types";
 
 /* Every triage call can fail because media-worker is stopped or runs an image without the vertical:
    callers show one clear state for that, never a crash. */
@@ -34,3 +34,30 @@ export const triagePacks = async (): Promise<TriagePackSummary[]> =>
 
 export const triageFamilies = (pack: string): Promise<TriageFamilies> =>
   getJson<TriageFamilies>(`/triage/families?pack=${encodeURIComponent(pack)}`);
+
+export const triageRows = async (pack: string, status?: string): Promise<TriageRow[]> =>
+  (await getJson<{ rows: TriageRow[] }>(`/triage/rows?pack=${encodeURIComponent(pack)}${status ? `&status=${status}` : ""}`)).rows;
+
+export const triageAnchors = async (pack: string): Promise<TriageAnchor[]> =>
+  (await getJson<{ anchors: TriageAnchor[] }>(`/triage/anchors?pack=${encodeURIComponent(pack)}`)).anchors;
+
+/* Write calls keep the server's own message (lint failures, a refused second run) instead of a generic one. */
+async function sendJson<T>(path: string, method: string, body: unknown): Promise<{ status: number; data: T }> {
+  try {
+    const res = await ckoFetch(path, { method, body: JSON.stringify(body) });
+    return { status: res.status, data: (await res.json()) as T };
+  } catch (e) {
+    if (e instanceof CkoError && e.status) return { status: e.status, data: { error: e.message } as T };
+    throw new TriageUnavailable("Triage is unavailable: the server cannot be reached.");
+  }
+}
+
+export const triagePutRow = (row: Partial<TriageRow> & { id: string; pack: string }) =>
+  sendJson<{ row: TriageRow; lint: TriageLintIssue[]; demoted: boolean; error?: string }>(
+    `/triage/rows/${row.id}`, "PUT", row);
+
+export const triageSetStatus = (pack: string, id: string, status: TriageRow["status"]) =>
+  sendJson<{ row?: TriageRow; lint?: TriageLintIssue[]; error?: string }>(`/triage/rows/${id}/status`, "POST", { pack, status });
+
+export const triageStartDraft = (body: { source_id?: string; text?: string; trial?: boolean }) =>
+  sendJson<{ run_id?: string; notice?: string; error?: string }>("/triage/draft", "POST", body);

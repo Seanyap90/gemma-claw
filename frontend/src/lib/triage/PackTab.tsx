@@ -1,0 +1,154 @@
+import { useCallback, useEffect, useState } from "react";
+import { ckoGetSources, ckoPollCapabilityRun, type CkoSourceSummary } from "../cko/client";
+import {
+  triageAnchors, triagePutRow, triageRows, triageSetStatus, triageStartDraft, TriageUnavailable,
+} from "./client";
+import type { TriageAnchor, TriageDraft, TriageRow } from "./types";
+
+const ACTIONS: Array<{ label: string; status: TriageRow["status"] }> = [
+  { label: "Accept", status: "active" },
+  { label: "Quarantine", status: "quarantined" },
+  { label: "Retire", status: "retired" },
+];
+
+export default function PackTab({ pack, onChanged }: { pack: string; onChanged: () => void }) {
+  const [rows, setRows] = useState<TriageRow[]>([]);
+  const [drafts, setDrafts] = useState<TriageDraft[]>([]);
+  const [sources, setSources] = useState<CkoSourceSummary[]>([]);
+  const [sourceId, setSourceId] = useState("");
+  const [pasted, setPasted] = useState("");
+  const [running, setRunning] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [anchors, setAnchors] = useState<TriageAnchor[] | null>(null);
+  const [editing, setEditing] = useState<{ id: string; json: string } | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setRows(await triageRows(pack));
+    } catch (e) {
+      setMsg(e instanceof TriageUnavailable ? e.message : "Could not load rows.");
+    }
+  }, [pack]);
+
+  useEffect(() => {
+    void reload();
+    ckoGetSources().then(setSources).catch(() => undefined);
+  }, [reload]);
+
+  const draft = async () => {
+    if (running) return; // second click while a run is in flight: ignored here, and refused by the server too
+    setMsg(null);
+    setRunning(true);
+    try {
+      const { status, data } = await triageStartDraft(sourceId ? { source_id: sourceId } : { text: pasted });
+      if (status !== 202 || !data.run_id) {
+        setMsg(status === 409 && data.error?.includes("not_runnable") ? "Drafting is not promoted yet." : (data.error ?? `Could not start (${status}).`));
+        return;
+      }
+      setMsg(data.notice ?? null);
+      const run = await ckoPollCapabilityRun(data.run_id);
+      const out = run.output as { triage_rows?: TriageDraft[] } | null;
+      setDrafts(run.state === "succeeded" && out?.triage_rows ? out.triage_rows : []);
+      setMsg(run.state === "succeeded" ? `${out?.triage_rows?.length ?? 0} row(s) drafted.` : `Draft run ${run.state}.`);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Draft failed.");
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const saveDraft = async (d: TriageDraft, status: TriageRow["status"]) => {
+    const { lint_issues: _ignored, ...row } = d;
+    const { status: http, data } = await triagePutRow({ ...row, pack, status });
+    if (http !== 200) return setMsg(data.error ?? "Save failed.");
+    setMsg(data.demoted ? `Saved as draft: ${data.lint.map((i) => i.message).join("; ")}` : `Saved as ${data.row.status}.`);
+    setDrafts((ds) => ds.filter((x) => x.id !== d.id));
+    await reload();
+    onChanged();
+  };
+
+  const setStatus = async (r: TriageRow, status: TriageRow["status"]) => {
+    const { status: http, data } = await triageSetStatus(pack, r.id, status);
+    setMsg(http === 200 ? null : (data.lint?.map((i) => i.message).join("; ") ?? data.error ?? "Failed."));
+    await reload();
+    onChanged();
+  };
+
+  const saveEdit = async () => {
+    if (!editing) return;
+    try {
+      const { status: http, data } = await triagePutRow({ ...JSON.parse(editing.json), pack, id: editing.id });
+      setMsg(http === 200 ? (data.demoted ? `Saved as draft: ${data.lint.map((i) => i.message).join("; ")}` : "Saved.") : (data.error ?? "Save failed."));
+      if (http === 200) setEditing(null);
+      await reload();
+      onChanged();
+    } catch {
+      setMsg("That is not valid JSON.");
+    }
+  };
+
+  const bad = (anchors ?? []).filter((a) => a.state !== "ok" && a.state !== "authored");
+
+  return (
+    <div className="flex flex-col gap-6">
+      {msg && <p role="status" className="rounded border border-line p-2 text-sm">{msg}</p>}
+
+      <section aria-label="Draft rows" className="flex flex-col gap-2">
+        <h2 className="font-semibold">Draft rows</h2>
+        <p className="text-sm text-ink-muted">The local model drafts rows from a source or pasted text; you accept them. Chat will be slower while a draft runs.</p>
+        <select aria-label="Course source" value={sourceId} onChange={(e) => setSourceId(e.target.value)} className="rounded border border-line p-1">
+          <option value="">Pasted text instead…</option>
+          {sources.map((s) => <option key={s.source_id} value={s.source_id}>{s.source_id}</option>)}
+        </select>
+        {!sourceId && <textarea aria-label="Pasted text" value={pasted} onChange={(e) => setPasted(e.target.value)} rows={5} className="rounded border border-line p-2" />}
+        <button onClick={draft} disabled={running || (!sourceId && !pasted.trim())} className="self-start rounded bg-accent-soft px-3 py-1">
+          {running ? "Drafting…" : "Draft rows"}
+        </button>
+        {drafts.map((d) => (
+          <article key={d.id} className="rounded border border-line p-3 text-sm">
+            <h3 className="font-medium">{d.symptom} → {d.cause}</h3>
+            <p className="text-ink-muted">Proof: {d.proves_it.map((p) => p.text).join(" + ")}</p>
+            <p className="text-ink-muted">Source: “{d.sources[0]?.quote}”</p>
+            {(d.lint_issues?.length ?? 0) > 0 && <p className="text-danger-ink">Lint: {d.lint_issues!.map((i) => i.message).join("; ")}</p>}
+            <div className="mt-2 flex gap-2">
+              <button disabled={(d.lint_issues?.length ?? 0) > 0} onClick={() => saveDraft(d, "active")}>Accept</button>
+              <button onClick={() => saveDraft(d, "draft")}>Keep as draft</button>
+              <button onClick={() => setDrafts((ds) => ds.filter((x) => x.id !== d.id))}>Reject</button>
+            </div>
+          </article>
+        ))}
+      </section>
+
+      <section aria-label="Stored rows" className="flex flex-col gap-2">
+        <h2 className="font-semibold">Rows in this pack</h2>
+        {rows.length === 0 && <p className="text-ink-muted">No rows yet.</p>}
+        {rows.map((r) => (
+          <article key={r.id} className="rounded border border-line p-3 text-sm">
+            <h3 className="font-medium">{r.id} <span className="text-ink-muted">· {r.status} · v{r.version}</span></h3>
+            {r.seed_update && <p className="text-callout-ink">A newer seed version of this row is available (yours is kept).</p>}
+            <div className="mt-1 flex flex-wrap gap-2">
+              {ACTIONS.filter((a) => a.status !== r.status).map((a) => (
+                <button key={a.status} onClick={() => setStatus(r, a.status)}>{a.label}</button>
+              ))}
+              <button onClick={() => setEditing({ id: r.id, json: JSON.stringify(r, null, 2) })}>Edit</button>
+            </div>
+          </article>
+        ))}
+        {editing && (
+          <div className="flex flex-col gap-2">
+            <textarea aria-label="Row JSON" value={editing.json} onChange={(e) => setEditing({ ...editing, json: e.target.value })} rows={14} className="rounded border border-line p-2 font-mono text-xs" />
+            <div className="flex gap-2"><button onClick={saveEdit}>Save row</button><button onClick={() => setEditing(null)}>Cancel</button></div>
+          </div>
+        )}
+      </section>
+
+      <section aria-label="Anchors" className="flex flex-col gap-2">
+        <h2 className="font-semibold">Source anchors</h2>
+        <button className="self-start" onClick={async () => setAnchors(await triageAnchors(pack).catch(() => []))}>Check anchors</button>
+        {anchors && (bad.length === 0 ? <p className="text-ink-muted">All anchors resolve.</p> : (
+          <ul>{bad.map((a, i) => <li key={i}>{a.row}: {a.state} ({a.source_id})</li>)}</ul>
+        ))}
+      </section>
+    </div>
+  );
+}

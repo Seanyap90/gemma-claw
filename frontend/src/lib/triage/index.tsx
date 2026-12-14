@@ -4,6 +4,8 @@
 import { lazy, Suspense } from "react";
 import { ListChecks } from "lucide-react";
 import { registerNavRoute } from "../navRegistry";
+import { registerOutputRenderer } from "../cko/outputRenderers";
+import { TriageRowsOutput } from "./TriageRowsOutput";
 
 const TriagePageLazy = lazy(() => import("./TriagePage"));
 
@@ -16,3 +18,10 @@ function TriagePageMount() {
 }
 
 registerNavRoute({ path: "/triage", label: "Triage", icon: ListChecks, Component: TriagePageMount });
+
+/* TR-4-6: renderer for the draft_triage_rows output shape. */
+registerOutputRenderer({
+  name: "triage_rows",
+  match: (o) => Array.isArray(o.triage_rows),
+  render: TriageRowsOutput,
+});

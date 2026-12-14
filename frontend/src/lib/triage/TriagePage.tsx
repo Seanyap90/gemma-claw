@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../app";
 import MapTab from "./MapTab";
+import PackTab from "./PackTab";
 import { triageFamilies, triagePacks, TriageUnavailable } from "./client";
 import { loadTriagePrefs, saveTriagePrefs, type TriagePrefs } from "./prefs";
 import type { TriageFamilies } from "./types";
@@ -15,13 +16,13 @@ export default function TriagePage() {
   const { repo } = useApp();
   const [prefs, setPrefs] = useState<TriagePrefs>(() => loadTriagePrefs());
   const [data, setData] = useState<TriageFamilies | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [noteBySource, setNoteBySource] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let alive = true;
     setUnavailable(null);
-    setData(null);
     /* no pack chosen yet: use the first one the server lists */
     const load = prefs.pack
       ? triageFamilies(prefs.pack)
@@ -35,7 +36,7 @@ export default function TriagePage() {
     return () => {
       alive = false;
     };
-  }, [prefs.pack]);
+  }, [prefs.pack, reloadKey]);
 
   useEffect(() => {
     let alive = true;
@@ -85,7 +86,7 @@ export default function TriagePage() {
       ) : prefs.tab === "drill" ? (
         <p className="text-ink-muted">Drills arrive with the next step (TR-3-6).</p>
       ) : (
-        <p className="text-ink-muted">The Pack tab arrives with TR-4.</p>
+        <PackTab pack={data.pack} onChanged={() => setReloadKey((k) => k + 1)} />
       )}
     </div>
   );

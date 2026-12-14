@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "triage_rows": { "type": "array", "items": { "type": "object" } },
+    "dropped": { "type": "object" },
+    "source_id": { "type": "string" }
+  },
+  "required": ["triage_rows"]
+}
