@@ -52,6 +52,15 @@ def _trim(s):
     return _TRAIL.sub("", _LEAD.sub("", s or "")).strip()
 
 
+def _generic(cmd):
+    """Drop a trailing positional word that carries a digit (a pod, node or file name from the example, e.g. `web-1`):
+    the check a learner needs is the command, not the example's own object. A prefix of verbatim text is verbatim."""
+    toks = cmd.split()
+    if len(toks) > 1 and not toks[-1].startswith("-") and re.search(r"\d", toks[-1]):
+        toks = toks[:-1]
+    return " ".join(toks)
+
+
 def _slug(s):
     return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")[:48] or "x"
 
@@ -110,9 +119,9 @@ def triage_draft_lint(context, source_id, args=None):
                 examples.append({"text": exact, "from": {"source_id": sid, "t_sec": _t_sec(text, exact.splitlines()[0])}})
         cmds = []
         for c in d.get("next_command") or []:
-            exact = _exact(text, c) if isinstance(c, str) else None
-            if exact:
-                cmds.append(exact.strip())
+            exact = _exact(text, c.split("|")[0]) if isinstance(c, str) else None   # a pipeline is cut at the first pipe
+            if exact and exact.strip():
+                cmds.append(_generic(exact.strip()))
             else:
                 dropped["commands"] += 1
         base = f"{_slug(d.get('family'))}/{_slug(d.get('cause'))}"
@@ -133,6 +142,14 @@ def triage_draft_lint(context, source_id, args=None):
         }
         row["lint_issues"] = lint.lint_row(row, [])
         out.append(row)
+    # draft default for the family's first command: the rank-1 row's own first check (the operator reviews it)
+    top = {}
+    for r in out:
+        if r["next_command"] and (r["family"] not in top or r["rank"] < top[r["family"]]["rank"]):
+            top[r["family"]] = r
+    for r in top.values():
+        r["family_meta"] = {"first_command": [r["next_command"][0]]}
+        r["lint_issues"] = lint.lint_row(r, [])
     return {"triage_rows": out, "dropped": dropped, "source_id": sid}
 
 

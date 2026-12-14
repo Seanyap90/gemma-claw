@@ -93,6 +93,22 @@ class DraftLint(unittest.TestCase):
         self.assertEqual(r["proves_it"][0]["text"], "Temporary failure in name resolution")
         self.assertEqual(r["sources"][0]["quote"], "Temporary failure in name resolution")  # the anchor is the proof itself
 
+    def test_a_pipeline_is_cut_at_the_pipe_and_stays_verbatim(self):
+        src = SOURCE + "[02:00] $ cat /etc/resolv.conf | grep nameserver\n"
+        r = run([draft(next_command=["cat /etc/resolv.conf | grep nameserver"])], text=src)["triage_rows"][0]
+        self.assertEqual(r["next_command"], ["cat /etc/resolv.conf"])
+
+    def test_a_trailing_example_specific_name_is_dropped_from_commands(self):
+        src = SOURCE + "[02:00] $ kubectl describe pod web-7d9\n"
+        r = run([draft(next_command=["kubectl describe pod web-7d9", "ping -c1 example.com"])], text=src)["triage_rows"][0]
+        self.assertEqual(r["next_command"], ["kubectl describe pod"])  # the second command is not in the source: dropped
+
+    def test_rank_one_row_of_each_family_gets_a_first_command_default(self):
+        out = run([draft(rank=2, cause="second one", next_command=["cat /etc/resolv.conf"]), draft(rank=1, cause="first one")])["triage_rows"]
+        by = {r["cause"]: r for r in out}
+        self.assertEqual(by["first one"]["family_meta"], {"first_command": ["cat /etc/resolv.conf"]})
+        self.assertNotIn("family_meta", by["second one"])
+
     def test_edge_noise_is_trimmed_but_the_text_stays_verbatim(self):
         src = SOURCE + "[02:00] 0/3 nodes are available: 3 Insufficient cpu. preemption: none\n"
         r = run([draft(proves_it=[{"kind": "contains", "text": "3 Insufficient cpu."}])], text=src)["triage_rows"][0]
