@@ -1,6 +1,6 @@
 /* API client over the existing /cko proxy (ckoFetch adds the key; no proxy change). */
 import { ckoFetch, CkoError } from "../cko/client";
-import type { TriageDrill, TriageGrade, TriageAnchor, TriageFamilies, TriageLintIssue, TriagePackSummary, TriageRow } from "./types";
+import type { TriageExplanation, TriageDrill, TriageGrade, TriageAnchor, TriageFamilies, TriageLintIssue, TriagePackSummary, TriageRow } from "./types";
 
 /* Every triage call can fail because media-worker is stopped or runs an image without the vertical:
    callers show one clear state for that, never a crash. */
@@ -72,3 +72,9 @@ export const triageDrills = (pack: string, opts: { family?: string; stage: numbe
 
 export const triageGrade = (pack: string, drillId: string, answer: unknown, ms: number) =>
   sendJson<TriageGrade & { error?: string }>("/triage/drills/grade", "POST", { pack, drill_id: drillId, answer, ms });
+
+export const triageExplain = (pack: string, row: string, other: string) =>
+  getJson<TriageExplanation>(`/triage/explain?pack=${encodeURIComponent(pack)}&row=${encodeURIComponent(row)}&other=${encodeURIComponent(other)}`);
+
+export const triageExplainProgress = (pack: string) =>
+  getJson<{ total: number; ready: number }>(`/triage/explain/progress?pack=${encodeURIComponent(pack)}`);

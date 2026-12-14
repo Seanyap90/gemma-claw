@@ -5,7 +5,7 @@ import { outputRenderer } from "../cko/outputRenderers";
 import "./index";
 
 const client = vi.hoisted(() => ({
-  triageRows: vi.fn(), triageLint: vi.fn(), triageAnchors: vi.fn(), triagePutRow: vi.fn(), triageSetStatus: vi.fn(), triageStartDraft: vi.fn(),
+  triageRows: vi.fn(), triageLint: vi.fn(), triageExplainProgress: vi.fn(), triageAnchors: vi.fn(), triagePutRow: vi.fn(), triageSetStatus: vi.fn(), triageStartDraft: vi.fn(),
 }));
 vi.mock("./client", () => ({ ...client, TriageUnavailable: class extends Error {} }));
 vi.mock("../cko/client", () => ({
@@ -25,6 +25,7 @@ beforeEach(() => {
   Object.values(client).forEach((f) => f.mockReset());
   client.triageRows.mockResolvedValue([]);
   client.triageLint.mockResolvedValue([]);
+  client.triageExplainProgress.mockResolvedValue({ total: 4, ready: 1 });
   client.triagePutRow.mockResolvedValue({ status: 200, data: { row: row({ status: "active" }), lint: [], demoted: false } });
   vi.mocked(ckoPollCapabilityRun).mockReset();
 });
@@ -104,6 +105,11 @@ describe("PackTab", () => {
     expect(screen.getByText("cat /etc/x")).toBeTruthy();
     expect(screen.getByText(/Fix: restart it/)).toBeTruthy();
     expect(screen.getByText(/Needs work: example 0 also matches row f\/b; family f needs a first command/)).toBeTruthy();
+  });
+
+  it("shows how many explanations are ready", async () => {
+    render(<PackTab pack="p" onChanged={() => undefined} />);
+    expect(await screen.findByText(/Explanations ready: 1 of 4/)).toBeTruthy();
   });
 
   it("lists stored rows with status actions, a seed-update notice, and anchor problems", async () => {

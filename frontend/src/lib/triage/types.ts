@@ -97,4 +97,12 @@ export interface TriageGrade {
   correct: boolean;
   expected: Record<string, unknown>;
   deciding_line: string | null;
+  explanation_ref?: { row: string; other: string } | null;
+}
+
+export interface TriageExplanation {
+  state: "ready" | "pending" | "busy" | "failed" | "none";
+  explanation?: string;
+  label?: string;
+  reason?: string;
 }

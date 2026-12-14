@@ -98,6 +98,15 @@ class DraftLint(unittest.TestCase):
         r = run([draft(next_command=["cat /etc/resolv.conf | grep nameserver"])], text=src)["triage_rows"][0]
         self.assertEqual(r["next_command"], ["cat /etc/resolv.conf"])
 
+    def test_siblings_are_linked_with_a_difference_built_from_their_own_proofs(self):
+        src = SOURCE + "[02:00] $ ping 10.0.0.9\n[02:01] Connection refused\n"
+        out = run([draft(), draft(cause="port closed", proves_it=[{"kind": "contains", "text": "Connection refused"}], examples=[])], text=src)["triage_rows"]
+        a, b = out
+        self.assertEqual([c["row"] for c in a["confused_with"]], [b["id"]])
+        self.assertIn("Temporary failure in name resolution", a["confused_with"][0]["differs"])
+        self.assertIn("Connection refused", a["confused_with"][0]["differs"])
+        self.assertEqual(run([draft()])["triage_rows"][0]["confused_with"], [])
+
     def test_a_trailing_example_specific_name_is_dropped_from_commands(self):
         src = SOURCE + "[02:00] $ kubectl describe pod web-7d9\n"
         r = run([draft(next_command=["kubectl describe pod web-7d9", "ping -c1 example.com"])], text=src)["triage_rows"][0]

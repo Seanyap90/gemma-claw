@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
-import { triageDrills, triageGrade, TriageUnavailable } from "./client";
-import type { TriageCardRow, TriageDrill, TriageFamilies, TriageGrade } from "./types";
+import { useEffect } from "react";
+import { triageDrills, triageExplain, triageGrade, TriageUnavailable } from "./client";
+import type { TriageCardRow, TriageDrill, TriageExplanation, TriageFamilies, TriageGrade } from "./types";
 
 type Answer = { row?: string; quote?: string; command?: string; rows?: Record<string, string>; differs?: string };
 
@@ -181,11 +182,42 @@ export default function DrillTab({ pack, data }: { pack: string; data: TriageFam
           <p className="font-semibold">{result.correct ? "Correct" : "Not quite"}</p>
           <ExpectedView expected={result.expected} />
           {result.deciding_line && <p className="text-ink-muted">The deciding line: <code>{result.deciding_line}</code></p>}
+          {!result.correct && result.explanation_ref && <Why key={drills[i].id} pack={pack} ref_={result.explanation_ref} />}
           <button onClick={next} className="mt-2 rounded bg-accent-soft px-3 py-1">{i + 1 < drills.length ? "Next" : "Finish"}</button>
         </div>
       )}
     </div>
   );
+}
+
+/* "Why?": a cached explanation by the local model. Asking never blocks grading or Next; while the model works
+   we look again every few seconds. */
+function Why({ pack, ref_ }: { pack: string; ref_: { row: string; other: string } }) {
+  const [asked, setAsked] = useState(false);
+  const [e, setE] = useState<TriageExplanation | null>(null);
+  useEffect(() => {
+    if (!asked) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const look = async () => {
+      try {
+        const r = await triageExplain(pack, ref_.row, ref_.other);
+        if (!alive) return;
+        setE(r);
+        if (r.state === "pending" || r.state === "busy") timer = setTimeout(look, 3000);
+      } catch {
+        if (alive) setE({ state: "failed", reason: "The server could not be reached." });
+      }
+    };
+    void look();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [asked, pack, ref_.row, ref_.other]);
+  if (!asked) return <button onClick={() => setAsked(true)} className="mt-2 mr-2 rounded border border-line px-3 py-1">Why?</button>;
+  if (!e || e.state === "pending" || e.state === "busy")
+    return <p className="mt-2 text-ink-muted">{e?.state === "busy" ? "Another model job is running; waiting…" : "The local model is writing an explanation… (you can carry on)"}</p>;
+  if (e.state === "ready")
+    return <div className="mt-2 rounded bg-card/50 p-2"><p>{e.explanation}</p><p className="text-xs text-ink-muted">{e.label}</p></div>;
+  return <p className="mt-2 text-ink-muted">{e.state === "none" ? "No explanation is stored for this pair." : `No explanation: ${e.reason ?? "it failed"}.`}</p>;
 }
 
 function ExpectedView({ expected }: { expected: Record<string, unknown> }) {

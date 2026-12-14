@@ -53,7 +53,7 @@ def _trim(s):
 
 
 def _generic(cmd):
-    """Drop a trailing positional word that carries a digit (a pod, node or file name from the example, e.g. `web-1`):
+    """Drop a trailing positional word that carries a digit (an object or file name from the example, e.g. `item-1`):
     the check a learner needs is the command, not the example's own object. A prefix of verbatim text is verbatim."""
     toks = cmd.split()
     if len(toks) > 1 and not toks[-1].startswith("-") and re.search(r"\d", toks[-1]):
@@ -142,6 +142,10 @@ def triage_draft_lint(context, source_id, args=None):
         }
         row["lint_issues"] = lint.lint_row(row, [])
         out.append(row)
+    # rows of one family are what a learner confuses: link them, with a difference built only from their own proofs
+    for r in out:
+        r["confused_with"] = [{"row": o["id"], "differs": sibling_difference(r, o)}
+                              for o in out if o["family"] == r["family"] and o["id"] != r["id"]]
     # draft default for the family's first command: the rank-1 row's own first check (the operator reviews it)
     top = {}
     for r in out:
@@ -151,6 +155,15 @@ def triage_draft_lint(context, source_id, args=None):
         r["family_meta"] = {"first_command": [r["next_command"][0]]}
         r["lint_issues"] = lint.lint_row(r, [])
     return {"triage_rows": out, "dropped": dropped, "source_id": sid}
+
+
+def _proof(r):
+    return " + ".join(p["text"] if p.get("text") else "a line matching a pattern" for p in r["proves_it"])
+
+
+def sibling_difference(a, b):
+    """Why `a` is not `b`, from the two rows' own proof phrases (verbatim, no model)."""
+    return f"{a['cause']}: look for `{_proof(a)}`. {b['cause']}: look for `{_proof(b)}`."
 
 
 def register():

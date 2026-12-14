@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "properties": {
+    "explanation": { "type": "string" },
+    "cites": {
+      "type": "array",
+      "maxItems": 3,
+      "items": { "type": "object", "properties": { "quote": { "type": "string" } }, "required": ["quote"] }
+    }
+  },
+  "required": ["explanation", "cites"]
+}

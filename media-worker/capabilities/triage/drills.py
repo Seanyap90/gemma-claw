@@ -209,8 +209,10 @@ def grade(pack, drill_id, answer):
         paste = row["examples"][int(parts[2])]["text"]
         quote = _clean_quote(answer, paste)
         ok = answer.get("row") == row["id"] and bool(quote) and _quote_proves(row, quote)
+        chosen = answer.get("row") if isinstance(answer.get("row"), str) else None
+        ref = ({"row": row["id"], "other": chosen} if chosen and chosen != row["id"] and chosen in byid else None)
         return {"correct": ok, "expected": {"row": row["id"], "cause": row["cause"]},
-                "deciding_line": _deciding_line(row, paste), "explanation_ref": None,
+                "deciding_line": _deciding_line(row, paste), "explanation_ref": ref,
                 "row_id": row["id"], "family": row["family"]}
     if kind == "B" and len(parts) == 3:
         rows = [r for r in byid.values() if r["family"] == parts[1]]

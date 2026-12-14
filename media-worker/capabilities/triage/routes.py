@@ -9,7 +9,7 @@ import re
 
 from flask import Blueprint, jsonify, request
 
-from . import anchors, drills, lint, match, runs, store
+from . import anchors, drills, explain, lint, match, runs, store
 
 bp = Blueprint("triage", __name__)
 log = logging.getLogger(__name__)
@@ -65,6 +65,15 @@ def row_get(row_id):
     return (jsonify(r), 200) if r else (jsonify(error="not found"), 404)
 
 
+def _precompute(row):
+    """Accepting a row queues its explanation pairs (one at a time, only once explain_triage is promoted)."""
+    try:
+        if row and row.get("status") == "active":
+            explain.schedule(row["pack"], row["id"])
+    except Exception:  # noqa: BLE001
+        log.exception("triage explain schedule")
+
+
 def _lint_gate(row):
     others = store.list_rows(row["pack"], include_retired=False)
     return lint.lint_row(row, others)
@@ -90,6 +99,7 @@ def row_put(row_id):
         if issues:  # active only if lint passes
             want, demoted = "draft", True
     stored = store.put_row(body, status=want)
+    _precompute(stored)
     return jsonify(row=stored, lint=issues, demoted=demoted)
 
 
@@ -106,7 +116,9 @@ def row_status(row_id):
         issues = _lint_gate(row)
         if issues:
             return jsonify(error="lint failed: " + "; ".join(i["message"] for i in issues), lint=issues), 409
-    return jsonify(row=store.set_status(pack, row_id, status))
+    updated = store.set_status(pack, row_id, status)
+    _precompute(updated)
+    return jsonify(row=updated)
 
 
 @bp.post("/triage/match")
@@ -190,3 +202,19 @@ def draft_route():
         return jsonify(error="source_id or text required"), 400
     status, data = runs.start_draft(body)
     return jsonify(data), status
+
+
+@bp.get("/triage/explain")
+def explain_route():
+    pack, row, other = request.args.get("pack"), request.args.get("row"), request.args.get("other")
+    if not (pack and row and other):
+        return jsonify(error="pack, row and other required"), 400
+    return jsonify(explain.request(pack, row, other))
+
+
+@bp.get("/triage/explain/progress")
+def explain_progress_route():
+    pack = _pack_arg()
+    if not pack:
+        return jsonify(error="pack required"), 400
+    return jsonify(pack=pack, **explain.progress(pack))

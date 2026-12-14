@@ -1,0 +1,54 @@
+{
+  "name": "explain_triage",
+  "version": 2,
+  "status": "proposed",
+  "input": {
+    "type": "knowledge",
+    "scope": "knowledge"
+  },
+  "output": {
+    "type": "triage_explanation",
+    "schema": "schemas/triage_explanation.schema.json"
+  },
+  "worker_context": [
+    "gemma"
+  ],
+  "wall_clock_sec": 180,
+  "stages": [
+    {
+      "kind": "llm",
+      "prompt_ref": "prompts/triage_explain.md",
+      "schema_ref": "schemas/triage_explanation.schema.json",
+      "output_as": "result",
+      "max_tokens": 2000,
+      "temperature": 0.2,
+      "seed": 41,
+      "dry_multiplier": 0.0,
+      "repeat_penalty": 1.0,
+      "timeout_sec": 150,
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      }
+    },
+    {
+      "kind": "deterministic",
+      "fn": "verbatim_quotes",
+      "args": {
+        "source": "result",
+        "against": [
+          "input.question"
+        ],
+        "lists": [
+          "cites"
+        ],
+        "field": "quote"
+      },
+      "output_as": "checked",
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      }
+    }
+  ]
+}

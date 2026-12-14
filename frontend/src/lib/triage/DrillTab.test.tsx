@@ -2,7 +2,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const client = vi.hoisted(() => ({ triageDrills: vi.fn(), triageGrade: vi.fn() }));
+const client = vi.hoisted(() => ({ triageDrills: vi.fn(), triageGrade: vi.fn(), triageExplain: vi.fn() }));
 vi.mock("./client", () => ({ ...client, TriageUnavailable: class extends Error {} }));
 import DrillTab from "./DrillTab";
 import type { TriageFamilies } from "./types";
@@ -12,7 +12,7 @@ const A = { id: "tok1", type: "A", prompt: "Which cause?", paste: "$ ping x\npin
   options: [{ id: "f/dns", cause: "DNS fails" }, { id: "f/refused", cause: "Refused" }], card: [{ id: "f/dns", rank: 1, cause: "DNS fails", proves_it: ["Temporary failure"] }] };
 const B = { id: "tok2", type: "B", prompt: "Cannot connect\nWhat is the first command you run?", family: "f" };
 
-beforeEach(() => { client.triageDrills.mockReset(); client.triageGrade.mockReset(); });
+beforeEach(() => { client.triageDrills.mockReset(); client.triageGrade.mockReset(); client.triageExplain.mockReset(); });
 
 async function begin(drills: unknown[]) {
   client.triageDrills.mockResolvedValue({ seed: "s", drills });
@@ -90,5 +90,31 @@ describe("DrillTab navigation", () => {
     expect(await screen.findByText(/Drill 2 of 2/)).toBeTruthy();
     expect(screen.getByText(/1 correct so far/)).toBeTruthy();
     expect(screen.getByText(/Second question/)).toBeTruthy();
+  });
+});
+
+describe("Why?", () => {
+  it("is offered on a wrong answer, shows the explanation with its label, and does not block Next", async () => {
+    await begin([A, B]);
+    fireEvent.click(screen.getByText("ping: x: Temporary failure in name resolution"));
+    fireEvent.click(screen.getByLabelText("Refused"));
+    client.triageGrade.mockResolvedValue({ status: 200, data: { correct: false, expected: { row: "f/dns", cause: "DNS fails" }, deciding_line: null, explanation_ref: { row: "f/dns", other: "f/refused" } } });
+    fireEvent.click(screen.getByText("Check"));
+    client.triageExplain.mockResolvedValueOnce({ state: "pending" }).mockResolvedValue({ state: "ready", explanation: "Because the name did not resolve.", label: "Explanation by the local model" });
+    fireEvent.click(await screen.findByText("Why?"));
+    expect(await screen.findByText(/writing an explanation/)).toBeTruthy();
+    expect(screen.getByText("Next")).toBeTruthy();                     // not blocked while the model works
+    expect(await screen.findByText("Because the name did not resolve.", {}, { timeout: 5000 })).toBeTruthy();
+    expect(screen.getByText(/local model/)).toBeTruthy();
+    expect(client.triageExplain).toHaveBeenCalledWith("p", "f/dns", "f/refused");
+  });
+
+  it("is not offered on a correct answer or when there is no pair", async () => {
+    await begin([B]);
+    fireEvent.change(screen.getByLabelText("First command"), { target: { value: "x" } });
+    client.triageGrade.mockResolvedValue({ status: 200, data: { correct: false, expected: { command: "y" }, deciding_line: null, explanation_ref: null } });
+    fireEvent.click(screen.getByText("Check"));
+    await screen.findByText("Not quite");
+    expect(screen.queryByText("Why?")).toBeNull();
   });
 });

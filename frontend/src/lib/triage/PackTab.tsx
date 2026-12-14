@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ckoGetSources, ckoPollCapabilityRun, type CkoSourceSummary } from "../cko/client";
 import {
-  triageAnchors, triageLint, triagePutRow, triageRows, triageSetStatus, triageStartDraft, TriageUnavailable,
+  triageAnchors, triageExplainProgress, triageLint, triagePutRow, triageRows, triageSetStatus, triageStartDraft, TriageUnavailable,
 } from "./client";
 import type { TriageAnchor, TriageDraft, TriageLintIssue, TriageRow } from "./types";
 
@@ -16,6 +16,7 @@ const ACTIONS: Array<{ label: string; status: TriageRow["status"] }> = [
 
 export default function PackTab({ pack, onChanged }: { pack: string; onChanged: () => void }) {
   const [rows, setRows] = useState<TriageRow[]>([]);
+  const [explainP, setExplainP] = useState<{ total: number; ready: number } | null>(null);
   const [issues, setIssues] = useState<Record<string, TriageLintIssue[]>>({});
   const [drafts, setDrafts] = useState<TriageDraft[]>([]);
   const [sources, setSources] = useState<CkoSourceSummary[]>([]);
@@ -32,6 +33,7 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
       const byRow: Record<string, TriageLintIssue[]> = {};
       for (const i of await triageLint(pack).catch(() => [])) (byRow[i.row] ??= []).push(i);
       setIssues(byRow);
+      setExplainP(await triageExplainProgress(pack).catch(() => null));
     } catch (e) {
       setMsg(e instanceof TriageUnavailable ? e.message : "Could not load rows.");
     }
@@ -142,6 +144,9 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
 
       <section aria-label="Stored rows" className="flex flex-col gap-2">
         <h2 className="font-semibold">Rows in this pack</h2>
+        {explainP && explainP.total > 0 && (
+          <p className="text-xs text-ink-muted">Explanations ready: {explainP.ready} of {explainP.total} (written one at a time after you accept a row)</p>
+        )}
         {rows.length === 0 && <p className="text-ink-muted">No rows yet.</p>}
         {rows.map((r) => {
           const problems = (issues[r.id] ?? []).filter((i) => i.code !== "family-first-command" || r.rank === 1);

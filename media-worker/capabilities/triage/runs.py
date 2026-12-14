@@ -35,12 +35,16 @@ def in_flight(now_age=_age_s):
 
 
 def start_draft(body, post=None):
+    return start("draft_triage_rows", ("source_id", "text"), body, post)
+
+
+def start(capability, fields, body, post=None):
     """-> (http_status, payload). `post(path, json)` is injectable for tests; default = the app's own route."""
     with _lock:   # check and enqueue as one step: two clicks cannot both pass the check
-        return _start(body, post)
+        return _start(capability, fields, body, post)
 
 
-def _start(body, post):
+def _start(capability, fields, body, post):
     live = in_flight()
     if live:
         return 409, {"error": "a triage run is already in progress; wait for it to finish", "run_id": live[0].get("run_id")}
@@ -52,8 +56,8 @@ def _start(body, post):
             r = client.post(path, json=payload, headers={"X-API-Key": srv.API_KEY})
             return r.status_code, (r.get_json() or {})
     # `trial` is deliberately not forwarded: a trial run (the promotion evidence) is started on the capability route
-    payload = {k: body[k] for k in ("source_id", "text") if isinstance(body.get(k), str)}
-    status, data = post("/capabilities/draft_triage_rows/run", payload)
+    payload = {k: body[k] for k in fields if isinstance(body.get(k), str)}
+    status, data = post(f"/capabilities/{capability}/run", payload)
     if status == 202:
         data = dict(data, notice=SLOW_NOTICE)
     return status, data
