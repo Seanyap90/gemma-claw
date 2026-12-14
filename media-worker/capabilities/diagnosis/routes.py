@@ -17,7 +17,7 @@ import artifacts
 
 from .episodes import EpisodeStore, delete_note_episode
 from .interpret import interpret
-from . import interpreter
+from . import casefile, flags, interpreter
 
 bp = Blueprint("diagnosis", __name__)
 log = logging.getLogger(__name__)
@@ -49,6 +49,17 @@ def diagnosis_interpret():
     except Exception:  # noqa: BLE001 - a provider must never break a chat turn
         log.exception("diagnosis/interpret failed; returning no evidence")
         return jsonify(evidence_block="", findings=[], parsed=None, has_state=False, latency_ms=0)
+
+
+@bp.post("/diagnosis/case/paste")
+def diagnosis_case_paste():
+    """The app posts the full text of a message it shortened, just before sending the turn (casefile.stage).
+    Body: {conversationKey, sent, full}. Does nothing while DIAGNOSIS_CASE_FILE is off."""
+    body = request.get_json(force=True, silent=True) or {}
+    key, sent, full = (body.get(k) for k in ("conversationKey", "sent", "full"))
+    if not all(isinstance(v, str) and v for v in (key, sent, full)):
+        return jsonify(error="conversationKey, sent and full are required strings"), 400
+    return jsonify(stored=bool(flags.case_file()) and casefile.stage(key, sent, full))
 
 
 @bp.post("/diagnosis/interpreter")

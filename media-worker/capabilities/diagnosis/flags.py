@@ -23,6 +23,10 @@ test_diagnosis_fixes_units.py).
   DIAGNOSIS_INTERPRETER      POST /diagnosis/interpreter runs interpret_paste on
                              paste turns (interpreter A, LAB-GAP-PROGRAM.md 11.2);
                              also needs the capability promoted
+  DIAGNOSIS_CASE_FILE        the learner's facts kept for the whole conversation
+                             (CASE-FILE-DESIGN.md): empty/0 = off, "facts",
+                             "facts+rules", "facts+rules+holds" (an object with a broken relation
+                             also gets its relations that hold), "facts+rules+checklist"
 """
 import os
 
@@ -33,8 +37,17 @@ FIX_SIGNAL = "DIAGNOSIS_FIX_SIGNAL"
 CLI_CHECKS = "DIAGNOSIS_CLI_CHECKS"
 INTERPRETER = "DIAGNOSIS_INTERPRETER"
 EVIDENCE_RECENCY = "DIAGNOSIS_EVIDENCE_RECENCY"
+CASE_FILE = "DIAGNOSIS_CASE_FILE"
+CASE_FILE_PARTS = ("facts", "rules", "holds", "checklist")
 _ON = ("1", "true", "yes", "on")
 
 
 def enabled(name):
     return (os.environ.get(name) or "").strip().lower() in _ON
+
+
+def case_file():
+    """The case-file parts switched on, e.g. {"facts", "rules"}; empty = off.
+    Everything builds on facts, so a value without it is off."""
+    parts = {p.strip() for p in (os.environ.get(CASE_FILE) or "").strip().lower().split("+")}
+    return frozenset(parts & set(CASE_FILE_PARTS)) if "facts" in parts else frozenset()

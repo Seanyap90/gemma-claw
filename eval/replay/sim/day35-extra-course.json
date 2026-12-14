@@ -1,0 +1,36 @@
+{
+ "t06-no-pods": [
+  {
+   "source_id": "R2wuFCYgnm4",
+   "chunk_index": 18,
+   "text": "# Day 35/40 - Kubernetes ETCD Backup And Restore Explained — transcript part 18\n\n[18:44] get all commands or getp commands you [18:46] don't see anything running now this is [18:49] one of the scenarios where we would use [18:51] the snapshot restore to restore all the [18:54] previous state of the cluster that was [18:56] there before the upgrade or before the [18:58] maintenance window window okay so for [19:00] that uh we run that command a snapshot [19:02] restore so I'm just going to copy all [19:05] those [19:06] things which was okay this one now [19:10] instead of snapshot save I will do a [19:14] snapshot restore okay and then we have [19:17] to pass the data directory so [19:20] data directory is equal to where the [19:24] snapshot will be restored let's go back [19:26] to the [19:27] documentation okay okay [19:31] so here we did this to save the backup [19:35] now restoring an HD cluster so first we [19:38] have to stop the API server instance and [19:42] then we have to restore the state and [19:43] then restart the API server so which [19:45] will be doing it and you and they also [19:48] recommend to restart other control plane [19:51] components Cube scheduler manager cuet [19:54] right to avoid any stale data so here is"
+  },
+  {
+   "source_id": "R2wuFCYgnm4",
+   "chunk_index": 22,
+   "text": "# Day 35/40 - Kubernetes ETCD Backup And Restore Explained — transcript part 22\n\n[23:56] well right so what we'll do is [24:00] this we'll change this to S CD restore [24:06] from backup I hope I'm writing it um the [24:10] correct name okay so now this will point [24:13] to the newly created directory and once [24:15] you save this file it will restart your [24:18] at CD Port so your Cube CTL commands it [24:21] might not work for the sometime because [24:23] it is restarting the port and I will [24:24] also suggest to restart the API server [24:27] as well so let's see once this is [24:31] done okay let's see Cube CTL get ODS [24:34] hyph Nam space equal to cube system I [24:37] just want to make sure our SD is up and [24:39] running okay so let's wait for that to [24:44] up okay it's uh giving me this error and [24:47] if I do get pods uh locally I still [24:50] don't see the resources so let's restart [24:52] the API server as well so how do I do [24:55] that because it's a static part so what [24:57] I'll do I'll just let's move all of [25:01] these components to a temp directory [25:03] first and I'll restore it back over here"
+  },
+  {
+   "source_id": "R2wuFCYgnm4",
+   "chunk_index": 25,
+   "text": "# Day 35/40 - Kubernetes ETCD Backup And Restore Explained — visual part 25\n\n[25:01] Master-->k get po -n=kube-system --watch STATUS REASON MESSAGE Failure Expired too old resource version: 7 (32703) Master-->k get po No resources found in default namespace. Master-->ls -lrt total 16 -rw------- 1 root root 4037 Jun 18 13:51 kube-apiserver.yaml -rw------- 1 root root 3544 Jun 18 13:51 kube-controller-manager.yaml -rw------- 1 root root 1463 Jun 18 13:51 kube-scheduler.yaml -rw------- 1 root root 2420 Jun 24 17:44 etcd.yaml Master-->mv *"
+  }
+ ],
+ "t07-rs-name-vs-selector": [
+  {
+   "source_id": "R2wuFCYgnm4",
+   "chunk_index": 18,
+   "text": "# Day 35/40 - Kubernetes ETCD Backup And Restore Explained — transcript part 18\n\n[18:44] get all commands or getp commands you [18:46] don't see anything running now this is [18:49] one of the scenarios where we would use [18:51] the snapshot restore to restore all the [18:54] previous state of the cluster that was [18:56] there before the upgrade or before the [18:58] maintenance window window okay so for [19:00] that uh we run that command a snapshot [19:02] restore so I'm just going to copy all [19:05] those [19:06] things which was okay this one now [19:10] instead of snapshot save I will do a [19:14] snapshot restore okay and then we have [19:17] to pass the data directory so [19:20] data directory is equal to where the [19:24] snapshot will be restored let's go back [19:26] to the [19:27] documentation okay okay [19:31] so here we did this to save the backup [19:35] now restoring an HD cluster so first we [19:38] have to stop the API server instance and [19:42] then we have to restore the state and [19:43] then restart the API server so which [19:45] will be doing it and you and they also [19:48] recommend to restart other control plane [19:51] components Cube scheduler manager cuet [19:54] right to avoid any stale data so here is"
+  },
+  {
+   "source_id": "R2wuFCYgnm4",
+   "chunk_index": 22,
+   "text": "# Day 35/40 - Kubernetes ETCD Backup And Restore Explained — transcript part 22\n\n[23:56] well right so what we'll do is [24:00] this we'll change this to S CD restore [24:06] from backup I hope I'm writing it um the [24:10] correct name okay so now this will point [24:13] to the newly created directory and once [24:15] you save this file it will restart your [24:18] at CD Port so your Cube CTL commands it [24:21] might not work for the sometime because [24:23] it is restarting the port and I will [24:24] also suggest to restart the API server [24:27] as well so let's see once this is [24:31] done okay let's see Cube CTL get ODS [24:34] hyph Nam space equal to cube system I [24:37] just want to make sure our SD is up and [24:39] running okay so let's wait for that to [24:44] up okay it's uh giving me this error and [24:47] if I do get pods uh locally I still [24:50] don't see the resources so let's restart [24:52] the API server as well so how do I do [24:55] that because it's a static part so what [24:57] I'll do I'll just let's move all of [25:01] these components to a temp directory [25:03] first and I'll restore it back over here"
+  },
+  {
+   "source_id": "R2wuFCYgnm4",
+   "chunk_index": 25,
+   "text": "# Day 35/40 - Kubernetes ETCD Backup And Restore Explained — visual part 25\n\n[25:01] Master-->k get po -n=kube-system --watch STATUS REASON MESSAGE Failure Expired too old resource version: 7 (32703) Master-->k get po No resources found in default namespace. Master-->ls -lrt total 16 -rw------- 1 root root 4037 Jun 18 13:51 kube-apiserver.yaml -rw------- 1 root root 3544 Jun 18 13:51 kube-controller-manager.yaml -rw------- 1 root root 1463 Jun 18 13:51 kube-scheduler.yaml -rw------- 1 root root 2420 Jun 24 17:44 etcd.yaml Master-->mv *"
+  }
+ ]
+}

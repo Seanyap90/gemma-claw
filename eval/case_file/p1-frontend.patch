@@ -1,0 +1,170 @@
+--- a/frontend/src/lib/chat/noteChat.ts
++++ b/frontend/src/lib/chat/noteChat.ts
+@@ -23,7 +23,7 @@
+ 
+ import type { ChatEvent, ChatGrounding, Decision, GoclawClient } from "./goclawClient";
+ import { sha256Hex } from "../generation/sha256";
+-import { ckoDigest, ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
++import { ckoDigest, ckoRetrieve, ckoStagePaste, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
+ import type { CkoDigestChunk, CkoRetrieveResult } from "../cko/client";
+ import { getEnginePrefs } from "../prefs";
+ import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../types";
+@@ -340,6 +340,13 @@
+   };
+ }
+ 
++/** Posts the full message when `sent` is a shortened form of it (and the decide stage, which reads it,
++ *  is on for this browser). */
++async function stageFullPaste(sessionKey: string, sent: string, full: string): Promise<void> {
++  if (sent === full || getEnginePrefs().decideStageDisabled) return;
++  await ckoStagePaste(sessionKey, sent, full);
++}
++
+ function runGroundedChat(
+   client: GoclawClient,
+   sessionKey: string,
+@@ -1095,6 +1102,7 @@
+   if (whole && grounding && wholeHistory.length > 0)
+     grounding.history = wholeHistory.map((t) => ({ role: t.role, text: t.content }));
+   const first = whole;
++  await stageFullPaste(sessionKey, q, question);
+   const result = await withOverflowRetry(
+     () =>
+       runGroundedChat(
+@@ -1108,11 +1116,12 @@
+         first !== null || results.length > 0,
+         grounding,
+       ),
+-    () => {
++    async () => {
+       // Retry without the whole source, history or most passages, and a tighter cap on the paste.
+       whole = null;
+       const rq = prepareLearnerText(question, RETRY_PASTE_MAX_TOKENS).text;
+       const rp = results.slice(0, RETRY_PASSAGES);
++      await stageFullPaste(sessionKey, rq, question);
+       return runGroundedChat(client, sessionKey, r1GroundedQuestion(sourceId, rq, rp), [], onToken,
+         rp.length > 0, groundingFor(sessionKey, "note", rq, rp));
+     },
+@@ -1180,6 +1189,7 @@
+     return preFetchDegradeResult(e);
+   }
+ 
++  await stageFullPaste(sessionKey, q, question);
+   const result = await withOverflowRetry(
+     () =>
+       runGroundedChat(
+@@ -1191,9 +1201,10 @@
+         results.length > 0,
+         groundingFor(sessionKey, "corpus", q, results),
+       ),
+-    () => {
++    async () => {
+       const rq = prepareLearnerText(question, RETRY_PASTE_MAX_TOKENS).text;
+       const rp = results.slice(0, RETRY_PASSAGES);
++      await stageFullPaste(sessionKey, rq, question);
+       return runGroundedChat(client, sessionKey, r1GroundedCorpusQuestion(rq, rp, anchorTitles), [], onToken,
+         rp.length > 0, groundingFor(sessionKey, "corpus", rq, rp));
+     },
+@@ -1282,6 +1293,7 @@
+     return preFetchDegradeResult(e);
+   }
+ 
++  await stageFullPaste(sessionKey, q, question);
+   const result = await withOverflowRetry(
+     () =>
+       runGroundedChat(
+@@ -1293,9 +1305,10 @@
+         results.length > 0,
+         groundingFor(sessionKey, "scope", q, results),
+       ),
+-    () => {
++    async () => {
+       const rq = prepareLearnerText(question, RETRY_PASTE_MAX_TOKENS).text;
+       const rp = results.slice(0, RETRY_PASSAGES);
++      await stageFullPaste(sessionKey, rq, question);
+       return runGroundedChat(client, sessionKey, r1GroundedScopeQuestion(sourceIds, rq, rp), [], onToken,
+         rp.length > 0, groundingFor(sessionKey, "scope", rq, rp));
+     },
+--- a/frontend/src/lib/chat/noteChat.test.ts
++++ b/frontend/src/lib/chat/noteChat.test.ts
+@@ -33,7 +33,7 @@
+   wholeSourceFits,
+ } from "./noteChat";
+ import type { CkoRetrieveResult } from "../cko/client";
+-import { ckoRetrieve, CkoError, ckoRunReasoningCapability, ckoPollCapabilityRun } from "../cko/client";
++import { ckoRetrieve, ckoStagePaste, CkoError, ckoRunReasoningCapability, ckoPollCapabilityRun } from "../cko/client";
+ import { getEnginePrefs } from "../prefs";
+ 
+ /* Mock ckoRetrieve so tests don't make real HTTP calls. CkoError is kept real
+@@ -43,6 +43,7 @@
+   return {
+     ...actual,
+     ckoRetrieve: vi.fn().mockResolvedValue([]),
++    ckoStagePaste: vi.fn().mockResolvedValue(undefined),
+     // DD-2-6 tests observe which capability ran; unmocked these would hit
+     // the network and degrade to undefined -- same as a rejected mock.
+     ckoRunReasoningCapability: vi.fn().mockRejectedValue(new Error("not in this test")),
+@@ -959,3 +960,39 @@
+     expect(text.match(/R2wuFCYgnm4-25/g)).toHaveLength(1);
+   });
+ });
++
++describe("case file: the full text of a shortened message goes to media-worker", () => {
++  const stage = vi.mocked(ckoStagePaste);
++  const long = Array.from({ length: 400 }, (_, i) => `row-${i}   running   ${"x".repeat(20)}`).join("\n");
++  const realPrefs = getEnginePrefs();
++  beforeEach(() => stage.mockClear());
++  afterEach(() => {
++    mockPrefs.mockReset();
++    mockPrefs.mockImplementation(() => ({ ...realPrefs }));
++  });
++  const ask = async (message: string) => {
++    const client = new FakeClient();
++    client.script([{ type: "done" }]);
++    // eslint-disable-next-line @typescript-eslint/no-explicit-any
++    await askAboutSource(client as any, "src-1", "n1", message);
++    return client;
++  };
++
++  it("posts the conversation key, the text sent and the full text, before the turn", async () => {
++    const client = await ask(long);
++    const sent = client.lastParams?.grounding?.question;
++    expect(sent).not.toBe(long);
++    expect(stage).toHaveBeenCalledExactlyOnceWith("note-n1", sent, long);
++  });
++
++  it("posts nothing when the message goes unchanged", async () => {
++    await ask("what is a service?");
++    expect(stage).not.toHaveBeenCalled();
++  });
++
++  it("posts nothing when this browser opted out of the decide stage", async () => {
++    mockPrefs.mockReturnValue({ ...realPrefs, decideStageDisabled: true });
++    await ask(long);
++    expect(stage).not.toHaveBeenCalled();
++  });
++});
+--- a/frontend/src/lib/cko/client.ts
++++ b/frontend/src/lib/cko/client.ts
+@@ -314,6 +314,21 @@
+   corrections?: unknown;
+ }
+ 
++/** Case file: the full text of a message the app had to shorten, posted just before the turn so
++ *  media-worker can read facts from all of it (the model still gets `sent`). Best effort: any failure
++ *  leaves the turn as it would have been. */
++export async function ckoStagePaste(conversationKey: string, sent: string, full: string): Promise<void> {
++  try {
++    await ckoFetch("/diagnosis/case/paste", {
++      method: "POST",
++      body: JSON.stringify({ conversationKey, sent, full }),
++      signal: AbortSignal.timeout(3_000),
++    });
++  } catch {
++    /* the case file is then built from `sent` */
++  }
++}
++
+ export async function ckoRetrieve(
+   q: string,
+   opts: { sourceId?: string; sourceIds?: string[]; n?: number; frames?: boolean } = {},

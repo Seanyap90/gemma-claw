@@ -2,5 +2,258 @@
   "_comment": "Optional Kubernetes pack (data only, DD-6-2 shape): status words kubectl prints that are not generic status words. Delete this file and the core still works.",
   "healthy_status_words": ["bound"],
   "complete_status_words": [],
-  "unhealthy_status_words": ["crashloopbackoff", "imagepullbackoff", "errimagepull", "createcontainerconfigerror", "evicted", "oomkilled", "lost", "released"]
+  "unhealthy_status_words": ["crashloopbackoff", "imagepullbackoff", "errimagepull", "createcontainerconfigerror", "evicted", "oomkilled", "lost", "released"],
+  "case_file": {
+    "render_skip_keys": ["ip", "ips", "node", "nominated node", "readiness gates", "cluster-ip", "external-ip", "ip families", "ip family policy", "session affinity", "internal traffic policy", "external traffic policy", "namespace", "up-to-date", "addresstype", "created on", "creationtimestamp", "not affecting egress traffic", "available", "restarts", "policy types", "apiversion", "kind", "metadata.name"],
+    "render_echo_kinds": ["endpointslice"],
+    "render_first_keys": ["selector", "podselector", "pod-selector", "from", "endpoints", "targetport", "nodeport", "listens on port", "pods status", "replicas", "port", "containerport", "ports", "port(s)", "status", "ready", "labels"],
+    "value_flags": ["-l", "--namespace", "--selector", "--container"],
+    "command_names": [
+      "kubectl",
+      "k",
+      "crictl",
+      "kind",
+      "kubeadm",
+      "etcdctl",
+      "etcdutl",
+      "helm"
+    ],
+    "type_aliases": {
+      "svc": "service",
+      "service": "service",
+      "services": "service",
+      "po": "pod",
+      "pod": "pod",
+      "pods": "pod",
+      "deploy": "deployment",
+      "deployment": "deployment",
+      "deployments": "deployment",
+      "rs": "replicaset",
+      "replicaset": "replicaset",
+      "netpol": "networkpolicy",
+      "networkpolicy": "networkpolicy",
+      "node": "node",
+      "nodes": "node"
+    },
+    "table_kinds": [
+      {
+        "kind": "service",
+        "has": [
+          "TYPE",
+          "CLUSTER-IP"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "has": [
+          "UP-TO-DATE",
+          "AVAILABLE"
+        ]
+      },
+      {
+        "kind": "replicaset",
+        "has": [
+          "DESIRED",
+          "CURRENT",
+          "READY"
+        ]
+      },
+      {
+        "kind": "pod",
+        "has": [
+          "READY",
+          "STATUS",
+          "RESTARTS"
+        ]
+      },
+      {
+        "kind": "endpointslice",
+        "has": [
+          "ADDRESSTYPE",
+          "ENDPOINTS"
+        ]
+      },
+      {
+        "kind": "node",
+        "has": [
+          "STATUS",
+          "ROLES",
+          "VERSION"
+        ]
+      },
+      {
+        "kind": "networkpolicy",
+        "has": [
+          "POD-SELECTOR"
+        ]
+      },
+      {
+        "kind": "container",
+        "has": [
+          "CONTAINER",
+          "STATE",
+          "ATTEMPT"
+        ]
+      }
+    ],
+    "record_kinds": [
+      {
+        "kind": "replicaset",
+        "has": [
+          "Pods Status",
+          "Replicas"
+        ]
+      },
+      {
+        "kind": "deployment",
+        "has": [
+          "StrategyType"
+        ]
+      },
+      {
+        "kind": "pod",
+        "has": [
+          "Containers",
+          "QoS Class"
+        ]
+      },
+      {
+        "kind": "service",
+        "has": [
+          "Selector",
+          "TargetPort"
+        ]
+      },
+      {
+        "kind": "service",
+        "has": [
+          "Selector",
+          "Endpoints"
+        ]
+      },
+      {
+        "kind": "networkpolicy",
+        "has": [
+          "Allowing ingress traffic"
+        ]
+      },
+      {
+        "kind": "networkpolicy",
+        "has": [
+          "PodSelector",
+          "Policy Types"
+        ]
+      }
+    ],
+    "transparent_sections": [
+      "Spec"
+    ],
+    "document_identity": [
+      {
+        "kind": "kind",
+        "name": "metadata.name"
+      }
+    ],
+    "relations": [
+      {
+        "name": "service-selects-pods",
+        "relation": "match",
+        "subject": {
+          "kind": "service",
+          "keys": [
+            "selector"
+          ],
+          "label_keys": [
+            "spec\\.selector\\.(.+)"
+          ]
+        },
+        "target": {
+          "kind": "pod",
+          "keys": [
+            "labels"
+          ],
+          "label_keys": [
+            "metadata\\.labels\\.(.+)"
+          ]
+        },
+        "say": "{subject_kind} {subject} selects {value}, but no {target_kind} has those labels, so it has no endpoints",
+        "say_near": "; the nearest is {target_kind} {near_object} with {near}",
+        "say_present": "; the {target_kind}s' {label} labels are: {present}",
+        "say_holds": "{subject_kind} {subject} selects {value}, which matches {target_kind} {targets}: this part is correct, leave it"
+      },
+      {
+        "name": "policy-from-selects-pods",
+        "relation": "match",
+        "subject": {
+          "kind": "networkpolicy",
+          "keys": [
+            "allowing ingress traffic > from > podselector"
+          ],
+          "label_keys": [
+            "spec\\.ingress\\.from\\.podselector\\.matchlabels\\.(.+)"
+          ]
+        },
+        "target": {
+          "kind": "pod",
+          "keys": [
+            "labels"
+          ],
+          "label_keys": [
+            "metadata\\.labels\\.(.+)"
+          ]
+        },
+        "say": "{subject_kind} {subject} admits traffic only from {value}, but no {target_kind} has those labels, so it admits no {target_kind}",
+        "say_near": "; the nearest is {target_kind} {near_object} with {near}",
+        "say_present": "; the {target_kind}s' {label} labels are: {present}",
+        "say_holds": "{subject_kind} {subject} admits traffic from {value}, which matches {target_kind} {targets}: this part is correct, leave it"
+      },
+      {
+        "name": "policy-selects-pods",
+        "relation": "match",
+        "subject": {
+          "kind": "networkpolicy",
+          "keys": [
+            "podselector",
+            "pod-selector"
+          ],
+          "label_keys": [
+            "spec\\.podselector\\.matchlabels\\.(.+)"
+          ]
+        },
+        "target": {
+          "kind": "pod",
+          "keys": [
+            "labels"
+          ],
+          "label_keys": [
+            "metadata\\.labels\\.(.+)"
+          ]
+        },
+        "say": "{subject_kind} {subject} applies to {value}, but no {target_kind} has those labels, so it protects nothing",
+        "say_near": "; the nearest is {target_kind} {near_object} with {near}",
+        "say_present": "; the {target_kind}s' {label} labels are: {present}",
+        "say_holds": "{subject_kind} {subject} applies to {value}, which matches {target_kind} {targets}: this part is correct, leave it"
+      },
+      {
+        "name": "service-port-reaches-pods",
+        "relation": "equal",
+        "through": "service-selects-pods",
+        "normalize": "port",
+        "subject": {
+          "kind": "service",
+          "keys": [
+            "targetport",
+            "spec\\.ports\\.targetport"
+          ]
+        },
+        "target": {
+          "keys": [
+            "listens on port"
+          ]
+        },
+        "say": "{subject_kind} {subject} sends traffic to port {value}, but {holder_kind} {holder}, which runs the pods it selects, listens on {other}",
+        "say_holds": "{subject_kind} {subject} sends traffic to port {value}, which {holder_kind} {holder} listens on: this part is correct, leave it"
+      }
+    ]
+  }
 }

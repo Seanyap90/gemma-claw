@@ -84,7 +84,7 @@ services:
       - WHISPER_MODEL=${WHISPER_MODEL}
       - INGEST_VISUAL=1
       - SMOLVLM_MODEL_DIR=/models/smolvlm2
-      - SMOLVLM_NGL=999             # Full GPU offload (layers to GPU)
+      - SMOLVLM_NGL=${SMOLVLM_NGL:-999}            # Full GPU offload (layers to GPU)
       # 1, not 2: the visual pass loads Qwen3-VL beside llama-server's E4B on
       # one 8 GB GPU. Measured 2026-11-16 -- parallel 2 breached the 300 MiB
       # free floor twice; parallel 1 peaked at 416-1235 MiB free and held. At 1
@@ -107,6 +107,10 @@ services:
       - VISUAL_CTX_WINDOW_SEC=${VISUAL_CTX_WINDOW_SEC:-0}
       # VA-7: ctx-size is now configurable (was hardcoded 4096); default unchanged.
       - SMOLVLM_CTX_SIZE=${SMOLVLM_CTX_SIZE:-4096}
+      # Host-RAM prompt cache of the visual-pass llama-server (llama.cpp default 8192 MiB, read from
+      # LLAMA_ARG_CACHE_RAM). 2026-12-13: at 1920x1080 frames it drained host RAM ~5 GB in 2 min, so the
+      # watchdog killed the VLM; set SMOLVLM_CACHE_RAM=0 for full-size ingest. Default = llama.cpp's own.
+      - LLAMA_ARG_CACHE_RAM=${SMOLVLM_CACHE_RAM:-8192}
       # QV: model swap plumbing (all inert until set — SPEC I-QV1). Compose's
       # `${VAR:-}` list syntax always injects the var (empty string, not
       # absent) into the container, so vars with a Python-side non-empty
@@ -165,6 +169,9 @@ services:
       # Interpreter A (LAB-GAP-PROGRAM.md 11.2): POST /diagnosis/interpreter runs the
       # promoted interpret_paste capability on paste turns. 0=off (empty block, no run).
       - DIAGNOSIS_INTERPRETER=${DIAGNOSIS_INTERPRETER:-0}
+      # Case file (eval/runs/harness-research/CASE-FILE-DESIGN.md): the learner's facts kept for the conversation
+      # and recited each turn. ""/0 = off (byte-identical evidence block); "facts" = P1; "facts+rules" = P2 meanings.
+      - DIAGNOSIS_CASE_FILE=${DIAGNOSIS_CASE_FILE:-0}
       # P1-1/ADR-1/I-NC47: which writer owns the CKO write path. Default
       # "goclaw" = today's behavior, byte-unchanged (/ingest writes nothing;
       # the bash path in the goclaw container is still the sole writer).

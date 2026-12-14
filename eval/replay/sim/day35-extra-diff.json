@@ -1,0 +1,16 @@
+{
+ "t06-no-pods": [
+  {
+   "source_id": "case-procedure-diff",
+   "chunk_index": 0,
+   "text": "# Course procedure vs the learner's evidence (computed from this conversation and the Day 35 note)\nCourse restore procedure (Day 35 note): 1) stop the API server [19:38]; 2) etcdutl/etcdctl snapshot restore to a new data dir; 3) point the etcd manifest at it; 4) restart the API server and the other control-plane components (scheduler, controller-manager, kubelet) 'to avoid any stale data' [19:43-19:54].\nLearner evidence: snapshot restored, manifest points at the restored dir, etcd restarted by the manifest edit. No evidence in this conversation that kube-apiserver or kube-controller-manager were restarted after the restore.\nSame symptom in the course: after restarting only etcd the instructor ran `k get po` and got `No resources found in default namespace.` [24:47-25:01], then restarted the API server and other static pods by moving their manifests out of /etc/kubernetes/manifests and back [24:50-27:07]."
+  }
+ ],
+ "t07-rs-name-vs-selector": [
+  {
+   "source_id": "case-procedure-diff",
+   "chunk_index": 0,
+   "text": "# Course procedure vs the learner's evidence (computed from this conversation and the Day 35 note)\nCourse restore procedure (Day 35 note): 1) stop the API server [19:38]; 2) etcdutl/etcdctl snapshot restore to a new data dir; 3) point the etcd manifest at it; 4) restart the API server and the other control-plane components (scheduler, controller-manager, kubelet) 'to avoid any stale data' [19:43-19:54].\nLearner evidence: snapshot restored, manifest points at the restored dir, etcd restarted by the manifest edit. No evidence in this conversation that kube-apiserver or kube-controller-manager were restarted after the restore.\nSame symptom in the course: after restarting only etcd the instructor ran `k get po` and got `No resources found in default namespace.` [24:47-25:01], then restarted the API server and other static pods by moving their manifests out of /etc/kubernetes/manifests and back [24:50-27:07]."
+  }
+ ]
+}

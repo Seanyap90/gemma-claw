@@ -4,5 +4,24 @@
   "complete_status_words": ["completed", "complete", "succeeded", "passed", "pass", "done", "finished"],
   "unhealthy_status_words": ["unhealthy", "failed", "failing", "failure", "error", "errored", "degraded", "pending", "waiting", "starting", "restarting", "unknown", "stopped", "dead", "down", "false", "terminating", "exited"],
   "zero_is_healthy_keys": ["restarts", "restart count", "exit code"],
-  "primary_status_keys": ["status", "state", "phase", "active"]
+  "primary_status_keys": ["status", "state", "phase", "active"],
+  "case_file": {
+    "render_skip_keys": ["age", "created", "since", "annotations", "events"],
+    "print_commands": ["cat"],
+    "value_flags": ["-n", "-o", "-c", "-f", "-u", "--output"],
+    "command_names": [
+      "curl",
+      "docker",
+      "git",
+      "systemctl",
+      "journalctl",
+      "pip",
+      "npm",
+      "python",
+      "python3",
+      "psql",
+      "redis-cli",
+      "ssh"
+    ]
+  }
 }

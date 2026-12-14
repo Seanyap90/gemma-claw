@@ -72,19 +72,29 @@ def build_input(grounding, user_text):
 
 
 def facts_block(out):
-    """The replay's to_facts + facts_block, verbatim in wording and order."""
+    """Quotes and the meanings the interpreter marks `proves` carry the learner-evidence precedence.
+    Everything that is a judgment -- the verdict and its reason, `suggests` meanings, the checks it
+    proposes -- goes under a separate heading without it (eval/runs/sim-day35-etcd, 2026-12-06): the
+    voted reason "the pods might be in a different namespace" outranked a correct course diff in
+    every sample, the same mechanism as d26 c16/c17 (a guess presented as the learner's facts)."""
     if not isinstance(out, dict) or "verdict" not in out:
         return ""
     obs = out.get("observations") or []
     fields = [f"\"{(o.get('quote') or '').strip()[:QUOTE_MAX_CHARS]}\"" for o in obs]
-    meanings = [f"{o.get('meaning', '')} ({o.get('certainty', '')})" for o in obs]
+    proven = [f"{o.get('meaning', '')} (proves)" for o in obs if o.get("certainty") == "proves"]
+    guessed = [f"{o.get('meaning', '')} ({o.get('certainty') or 'unsure'})" for o in obs
+               if o.get("certainty") != "proves"]
     agreement = (out.get("_vote") or {}).get("agreement", "")
-    meanings.append(f"Interpreter verdict: {out['verdict']} (agreement {agreement}). {out.get('reason', '')}")
-    meanings += [f"Uncertain: {u.get('point', '')} Check with: {u.get('command_to_check', '')}"
-                 for u in (out.get("uncertain") or []) if isinstance(u, dict)]
+    guessed.append(f"Interpreter verdict: {out['verdict']} (agreement {agreement}). {out.get('reason', '')}".rstrip())
+    guessed += [f"To check: {u.get('point', '')} Check with: {u.get('command_to_check', '')}"
+                for u in (out.get("uncertain") or []) if isinstance(u, dict)]
     lines = (["Facts extracted from the learner's own output and files:"]
-             + [f"- {f}" for f in (fields or ["(no verbatim observations)"])]
-             + ["What these facts mean:"] + [f"- {m}" for m in meanings])
+             + [f"- {f}" for f in (fields or ["(no verbatim observations)"])])
+    if proven:
+        lines += ["What these facts mean:"] + [f"- {m}" for m in proven]
+    lines += ["Unverified readings from a small interpreter model (guesses, not facts; they do NOT "
+              "outrank the passages -- where the course explains the symptom, prefer the course):"]
+    lines += [f"- {g}" for g in guessed]
     return ("These describe the LEARNER'S environment and outrank the passages, which describe the "
             "instructor's.\n" + "\n".join(lines))
 

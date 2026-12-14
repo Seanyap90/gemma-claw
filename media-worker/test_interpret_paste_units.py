@@ -210,18 +210,24 @@ class Provider(unittest.TestCase):
 
     def test_facts_block_wording(self):
         out = {"verdict": "works", "reason": "73 bytes arrived.", "_vote": {"agreement": "3/3"},
-               "observations": [{"quote": " 100 73 ", "meaning": "73 bytes received", "certainty": "proves"}],
+               "observations": [{"quote": " 100 73 ", "meaning": "73 bytes received", "certainty": "proves"},
+                                {"quote": "timed out", "meaning": "maybe blocked", "certainty": "suggests"}],
                "uncertain": [{"point": "Is the db up?", "command_to_check": "nc -zv db 3306"}]}
         self.assertEqual(interpreter.facts_block(out),
                          "These describe the LEARNER'S environment and outrank the passages, which describe the "
                          "instructor's.\n"
                          "Facts extracted from the learner's own output and files:\n"
                          "- \"100 73\"\n"
+                         "- \"timed out\"\n"
                          "What these facts mean:\n"
                          "- 73 bytes received (proves)\n"
+                         "Unverified readings from a small interpreter model (guesses, not facts; they do NOT "
+                         "outrank the passages -- where the course explains the symptom, prefer the course):\n"
+                         "- maybe blocked (suggests)\n"
                          "- Interpreter verdict: works (agreement 3/3). 73 bytes arrived.\n"
-                         "- Uncertain: Is the db up? Check with: nc -zv db 3306")
+                         "- To check: Is the db up? Check with: nc -zv db 3306")
         self.assertIn("- (no verbatim observations)", interpreter.facts_block(dict(out, observations=[])))
+        self.assertNotIn("What these facts mean", interpreter.facts_block(dict(out, observations=[])))
         self.assertEqual(interpreter.facts_block(None), "")
 
     def test_flag_off_never_runs(self):

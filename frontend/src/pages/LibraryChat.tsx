@@ -139,7 +139,9 @@ export default function LibraryChat() {
             sessionKey,
             recent,
           )
-        : await askAboutCorpus(client, modelQuestion, sessionKey, recent);
+        : await askAboutCorpus(client, modelQuestion, sessionKey, recent, undefined,
+            // Source anchor: a message naming a lesson ("Day 35", its URL) pins retrieval to it.
+            notes.filter((n) => n.sourceId).map((n) => ({ sourceId: n.sourceId!, title: n.title })));
       const asst: LocalTurn = {
         id: uuid(),
         role: "assistant",

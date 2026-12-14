@@ -6,6 +6,8 @@
    SIM_EXTRA (optional JSON {turn id: [passages]}): those passages are prepended to what retrieval returns for
    that turn -- a simulated reference shelf retrieved alongside the course. SIM_TURNS: comma list of turn ids.
    SIM_FRESH=1: every turn starts a new conversation (no history), for per-turn checks.
+   SIM_SOURCES (optional JSON [{sourceId, title}]): the note list LibraryChat passes for source anchoring.
+   SIM_PREFS (optional JSON): engine prefs for the run (e.g. {"pasteOnlyAskEnabled":true}).
    env: SIM_FILE (turns JSON, eval/replay/sim/<name>.json), SIM_OUT (dir), SIM_ARMS (note,corpus),
         SIM_N (samples per arm), MEDIA_WORKER_API_KEY, GOCLAW_WS (default ws://127.0.0.1:18789/ws) */
 import { test, vi } from "vitest";
@@ -15,6 +17,8 @@ import { randomBytes } from "node:crypto";
 const KEY = process.env.MEDIA_WORKER_API_KEY ?? "";
 const MW = "http://127.0.0.1:9000";  // "http://localhost:9000" is a legacy literal the CKO config deliberately clears
 const store = new Map<string, string>([["knowledgeos.ckoBaseUrl", MW], ["knowledgeos.ckoApiKey", KEY]]);
+// SIM_PREFS (optional JSON): engine prefs for this run, e.g. {"pasteOnlyAskEnabled":true} (stored as the UI would).
+if (process.env.SIM_PREFS) store.set("nitroai.prefs", process.env.SIM_PREFS);
 (globalThis as any).localStorage = {
   getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v),
   removeItem: (k: string) => store.delete(k), clear: () => store.clear(), key: () => null, length: 0,
@@ -37,6 +41,7 @@ test("simulate a learner conversation", async () => {
   const extraByTurn = process.env.SIM_EXTRA ? JSON.parse(readFileSync(process.env.SIM_EXTRA, "utf8")) : {};
   const only = process.env.SIM_TURNS ? new Set(process.env.SIM_TURNS.split(",")) : null;
   const fresh = process.env.SIM_FRESH === "1";
+  const sources = process.env.SIM_SOURCES ? JSON.parse(readFileSync(process.env.SIM_SOURCES, "utf8")) : [];
   for (let s = 0; s < n; s++) {
     for (const arm of arms) {
       const client = new GoclawClient(process.env.GOCLAW_WS ?? "ws://127.0.0.1:18789/ws",
@@ -54,7 +59,7 @@ test("simulate a learner conversation", async () => {
         try {
           res = arm === "note"
             ? await askAboutSource(client as any, sim.source_id, key, turn.message, [...recent])
-            : await askAboutCorpus(client as any, turn.message, key, [...recent]);
+            : await askAboutCorpus(client as any, turn.message, key, [...recent], undefined, sources);
         } catch (e) { error = String(e); res = { text: "" }; }
         const row = {
           arm, sample: s, turn: turn.id, extra_passages: extra.current.length, secs: Math.round((Date.now() - t0) / 1000), error,
@@ -62,6 +67,7 @@ test("simulate a learner conversation", async () => {
           claim_verify: res.claimVerification ? (res.claimVerification.claims ?? []).map((c: any) => c.classification) : null,
           general_reference: res.generalReference ?? null, synthesized: res.synthesized ?? null,
           passages: (res.passages ?? res.results ?? []).length,
+          learner_text_trimmed: res.learnerTextTrimmed ?? null,
         };
         appendFileSync(`${out}/answers.jsonl`, JSON.stringify(row) + "\n");
         console.log(`[${arm} s${s}] ${turn.id}: ${(res.text ?? "").length} chars (${row.secs}s)${error ? " ERROR " + error : ""}`);
@@ -70,5 +76,5 @@ test("simulate a learner conversation", async () => {
       client.close();
     }
   }
-  writeFileSync(`${out}/meta.json`, JSON.stringify({ sim_file: process.env.SIM_FILE, arms, n, nonce }, null, 1));
+  writeFileSync(`${out}/meta.json`, JSON.stringify({ sim_file: process.env.SIM_FILE, arms, n, nonce, prefs: process.env.SIM_PREFS ?? null }, null, 1));
 }, 0);

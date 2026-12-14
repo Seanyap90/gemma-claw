@@ -27,6 +27,7 @@ const defaults: EnginePrefs = {
   chitChatSkipClaimVerifyEnabled: true,
   verifyAgainstLearnerMessageEnabled: true,
   wholeSourceContextEnabled: true,
+  pasteOnlyAskEnabled: false,
 };
 
 export function getEnginePrefs(): EnginePrefs {

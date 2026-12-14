@@ -16,8 +16,9 @@ import re
 import time
 from types import SimpleNamespace
 
-from . import checks, cli, fixes, flags
-from .parse import parse, summary
+from . import casefile, checks, cli, fixes, flags
+from .episodes import merge_case
+from .parse import facts as case_facts, parse, summary
 
 EVIDENCE_HEADER = (
     "Verified evidence from the learner's own attempt (computed by deterministic checks from what the "
@@ -205,13 +206,26 @@ def interpret(grounding, user_text, store=None, now=None):
     if fresh_fix and flags.enabled(flags.EVIDENCE_PRECEDENCE):  # after the clamp: must survive it
         block += "\n\n" + PRECEDENCE_LINE
 
+    # Case file (flag DIAGNOSIS_CASE_FILE): rewritten whole each turn from every paste so far and put last, so
+    # it is what the model reads just before answering. This turn's facts come from the full paste when the app
+    # had to shorten the message.
+    case = None
+    if flags.case_file():
+        case = case_facts((casefile.take(key, question, now=now) if key else None) or question)
+        prior = episode.data.get("case", {}) if episode else {}
+        merged = merge_case(prior, case, prior.get("turns", 0) + 1)["facts"]
+        parts = flags.case_file()
+        case_block = casefile.render(merged, question, rules="rules" in parts, holds="holds" in parts)
+        if case_block:
+            block = (block + "\n\n" if block else "") + case_block
+
     recency = flags.enabled(flags.EVIDENCE_RECENCY)
-    if store is not None and key and (now_p.has_artifact or now_p.has_state or recency):
+    if store is not None and key and (now_p.has_artifact or now_p.has_state or recency or case is not None):
         # With EVIDENCE_RECENCY every turn is recorded -- a turn with nothing pasted as an empty
         # marker -- so "the previous turn" is the previous turn, and an unrecorded paste (a success
         # log with no error or table) still separates an old file from the next paste.
         store.record(key, now_p, findings if pasted(now_p) or not recency else [], now=now,
-                     keep_artifact_text=computed)
+                     keep_artifact_text=computed, case_facts=case)
 
     result = {
         "evidence_block": block,

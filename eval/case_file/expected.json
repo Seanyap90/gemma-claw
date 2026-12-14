@@ -1,0 +1,1881 @@
+{
+ "_comment": "P0 gate (case file extraction). Hand-written before the parser was changed; frozen by expected.lock. facts = [kind, name, key, value, source]: every one must be recovered. owners = [first_line, last_line, kind, name | {col}]: line ranges (0-based) of the raw paste and the object each belongs to; an extracted fact whose line is outside every range for its (kind, name) counts as attached to the wrong object. state = merged facts that must hold after that turn.",
+ "day37-voting": {
+  "turns": {
+   "t01": {
+    "facts": [
+     [
+      "service",
+      "vote",
+      "Selector",
+      "app=vote",
+      "observed"
+     ],
+     [
+      "service",
+      "vote",
+      "Port",
+      "vote-service 5000/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "vote",
+      "TargetPort",
+      "8080/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "vote",
+      "Endpoints",
+      "192.168.110.171:8080",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "Selector",
+      "app=results",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "Port",
+      "result-service 5001/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "TargetPort",
+      "80/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "Endpoints",
+      "",
+      "observed"
+     ],
+     [
+      "service",
+      "redis",
+      "Selector",
+      "app=redis",
+      "observed"
+     ],
+     [
+      "service",
+      "redis",
+      "Port",
+      "redis-service 6379/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "redis",
+      "TargetPort",
+      "6379/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "redis",
+      "Endpoints",
+      "192.168.110.170:6379",
+      "observed"
+     ],
+     [
+      "service",
+      "db",
+      "Selector",
+      "app=db",
+      "observed"
+     ],
+     [
+      "service",
+      "db",
+      "Port",
+      "db-service 5432/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "db",
+      "TargetPort",
+      "5432/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "db",
+      "Endpoints",
+      "192.168.110.169:5432",
+      "observed"
+     ],
+     [
+      "pod",
+      "db-675f6b969f-nwmps",
+      "LABELS",
+      "app=db,pod-template-hash=675f6b969f",
+      "observed"
+     ],
+     [
+      "pod",
+      "redis-8569c9b7bd-m9km8",
+      "LABELS",
+      "app=redis,pod-template-hash=8569c9b7bd",
+      "observed"
+     ],
+     [
+      "pod",
+      "result-547cf7d898-klvhp",
+      "LABELS",
+      "app=result,pod-template-hash=547cf7d898",
+      "observed"
+     ],
+     [
+      "pod",
+      "vote-687cc6977d-wtmtv",
+      "LABELS",
+      "app=vote,pod-template-hash=687cc6977d",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-kx776",
+      "LABELS",
+      "app=worker,pod-template-hash=d579577cc",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-x7nqh",
+      "LABELS",
+      "app=worker,pod-template-hash=d579577cc",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-xrmdg",
+      "LABELS",
+      "app=worker,pod-template-hash=d579577cc",
+      "observed"
+     ],
+     [
+      "pod",
+      "db-675f6b969f-nwmps",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "pod",
+      "redis-8569c9b7bd-m9km8",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "pod",
+      "result-547cf7d898-klvhp",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "pod",
+      "vote-687cc6977d-wtmtv",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-kx776",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-x7nqh",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-xrmdg",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "PORT(S)",
+      "5001:31001/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "vote",
+      "TYPE",
+      "NodePort",
+      "observed"
+     ],
+     [
+      "endpointslice",
+      "result-klc68",
+      "ENDPOINTS",
+      "<unset>",
+      "observed"
+     ],
+     [
+      "endpointslice",
+      "vote-7h79q",
+      "PORTS",
+      "8080",
+      "observed"
+     ],
+     [
+      "deployment",
+      "worker",
+      "READY",
+      "3/3",
+      "observed"
+     ],
+     [
+      "deployment",
+      "result",
+      "READY",
+      "1/1",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      9,
+      15,
+      "deployment",
+      {
+       "col": 0
+      }
+     ],
+     [
+      17,
+      26,
+      "pod",
+      {
+       "col": 0
+      }
+     ],
+     [
+      28,
+      35,
+      "service",
+      {
+       "col": 0
+      }
+     ],
+     [
+      37,
+      44,
+      "endpointslice",
+      {
+       "col": 0
+      }
+     ],
+     [
+      46,
+      55,
+      "pod",
+      {
+       "col": 0
+      }
+     ],
+     [
+      175,
+      192,
+      "service",
+      "vote"
+     ],
+     [
+      193,
+      210,
+      "service",
+      "result"
+     ],
+     [
+      211,
+      226,
+      "service",
+      "redis"
+     ],
+     [
+      227,
+      242,
+      "service",
+      "db"
+     ]
+    ]
+   },
+   "t02": {
+    "facts": [],
+    "owners": []
+   },
+   "t03": {
+    "facts": [],
+    "owners": []
+   },
+   "t04": {
+    "facts": [
+     [
+      "deployment",
+      "result",
+      "listens on port",
+      "80",
+      "observed"
+     ],
+     [
+      "deployment",
+      "vote",
+      "listens on port",
+      "80",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      1,
+      4,
+      "deployment",
+      "result"
+     ],
+     [
+      6,
+      12,
+      "deployment",
+      "vote"
+     ],
+     [
+      14,
+      20,
+      "deployment",
+      "worker"
+     ]
+    ]
+   },
+   "t05": {
+    "facts": [
+     [
+      "probe",
+      "kubectl exec debug -- nslookup redis",
+      "output",
+      "Error from server (NotFound): pods \"debug\" not found",
+      "observed"
+     ],
+     [
+      "probe",
+      "kubectl exec deployment/redis -- redis-cli ping",
+      "output",
+      "PONG",
+      "observed"
+     ],
+     [
+      "probe",
+      "kubectl exec deployment/redis -- redis-cli -h redis -p 6379 ping",
+      "output",
+      "^C",
+      "observed"
+     ],
+     [
+      "networkpolicy",
+      "access-redis",
+      "POD-SELECTOR",
+      "app=redis",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "kubectl exec debug -- nslookup redis"
+     ],
+     [
+      2,
+      3,
+      "probe",
+      "kubectl exec deployment/redis -- redis-cli ping"
+     ],
+     [
+      4,
+      5,
+      "probe",
+      "kubectl exec deployment/redis -- redis-cli -h redis -p 6379 ping"
+     ],
+     [
+      8,
+      8,
+      "networkpolicy",
+      "access-redis"
+     ]
+    ]
+   },
+   "t06": {
+    "facts": [
+     [
+      "probe",
+      "kubectl exec debug -- nslookup worker",
+      "output",
+      "nslookup: can't resolve 'worker'; command terminated with exit code 1",
+      "observed"
+     ],
+     [
+      "probe",
+      "kubectl exec debug -- nslookup db",
+      "output",
+      "Name: db; Address 1: 10.96.220.235 db.default.svc.cluster.local",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "kubectl run debug --image=busybox:1.28 --restart=Never -- sleep 3600"
+     ],
+     [
+      2,
+      6,
+      "probe",
+      "kubectl exec debug -- nslookup redis"
+     ],
+     [
+      7,
+      9,
+      "probe",
+      "kubectl exec debug -- nslookup db"
+     ],
+     [
+      10,
+      12,
+      "probe",
+      "kubectl exec debug -- nslookup vote"
+     ],
+     [
+      13,
+      15,
+      "probe",
+      "kubectl exec debug -- nslookup result"
+     ],
+     [
+      16,
+      18,
+      "probe",
+      "kubectl exec debug -- nslookup worker"
+     ]
+    ]
+   },
+   "t07": {
+    "facts": [
+     [
+      "networkpolicy",
+      "access-redis",
+      "spec.podSelector.matchLabels.app",
+      "redis",
+      "file"
+     ],
+     [
+      "networkpolicy",
+      "access-redis",
+      "spec.ingress.from.podSelector.matchLabels.app",
+      "frontend",
+      "file"
+     ],
+     [
+      "networkpolicy",
+      "access-redis",
+      "PodSelector",
+      "app=redis",
+      "observed"
+     ],
+     [
+      "networkpolicy",
+      "access-redis",
+      "Allowing ingress traffic > From > PodSelector",
+      "app=frontend",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      2,
+      14,
+      "networkpolicy",
+      "access-redis"
+     ],
+     [
+      16,
+      27,
+      "networkpolicy",
+      "access-redis"
+     ]
+    ]
+   },
+   "t08": {
+    "facts": [],
+    "owners": []
+   },
+   "t09": {
+    "facts": [],
+    "owners": []
+   },
+   "t10": {
+    "facts": [
+     [
+      "networkpolicy",
+      "access-redis",
+      "PodSelector",
+      "app=redis",
+      "observed"
+     ],
+     [
+      "networkpolicy",
+      "access-redis",
+      "Allowing ingress traffic > From > PodSelector",
+      "app=vote; app=worker",
+      "observed"
+     ],
+     [
+      "networkpolicy",
+      "access-redis",
+      "Allowing ingress traffic > To Port",
+      "6379/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "vote",
+      "Selector",
+      "app=vote",
+      "observed"
+     ],
+     [
+      "service",
+      "vote",
+      "Port",
+      "5000/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "vote",
+      "TargetPort",
+      "80/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "vote",
+      "Endpoints",
+      "192.168.110.175:80",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "Selector",
+      "app=result",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "Port",
+      "5001/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "TargetPort",
+      "80/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "result",
+      "Endpoints",
+      "192.168.110.172:80",
+      "observed"
+     ],
+     [
+      "endpointslice",
+      "result-klc68",
+      "ENDPOINTS",
+      "192.168.110.172",
+      "observed"
+     ],
+     [
+      "endpointslice",
+      "vote-7h79q",
+      "PORTS",
+      "80",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      9,
+      "networkpolicy",
+      "access-redis"
+     ],
+     [
+      11,
+      16,
+      "service",
+      "vote"
+     ],
+     [
+      18,
+      23,
+      "service",
+      "result"
+     ],
+     [
+      27,
+      34,
+      "endpointslice",
+      {
+       "col": 0
+      }
+     ]
+    ]
+   },
+   "t11": {
+    "facts": [
+     [
+      "probe",
+      "kubectl exec deployment/vote -- python -c \"import socket; s=socket.create_connection(('redis',6379),5); print('Connected'); s.close()\"",
+      "output",
+      "Connected",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-kx776",
+      "LABELS",
+      "app=worker,pod-template-hash=d579577cc",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-x7nqh",
+      "LABELS",
+      "app=worker,pod-template-hash=d579577cc",
+      "observed"
+     ],
+     [
+      "pod",
+      "worker-d579577cc-xrmdg",
+      "LABELS",
+      "app=worker,pod-template-hash=d579577cc",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "kubectl logs deployment/worker --all-pods=true --since=10s --timestamps -f"
+     ],
+     [
+      1,
+      1,
+      "deployment",
+      "worker"
+     ],
+     [
+      5,
+      7,
+      "pod",
+      {
+       "col": 0
+      }
+     ],
+     [
+      9,
+      11,
+      "probe",
+      "kubectl exec deployment/vote -- python -c \"import socket; s=socket.create_connection(('redis',6379),5); print('Connected'); s.close()\""
+     ]
+    ]
+   },
+   "t12": {
+    "facts": [
+     [
+      "probe",
+      "kubectl logs deployment/worker --all-pods=true --since=30s --timestamps",
+      "output",
+      "",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      2,
+      "probe",
+      "kubectl logs deployment/worker --all-pods=true --since=30s --timestamps"
+     ]
+    ]
+   },
+   "t13": {
+    "facts": [
+     [
+      "probe",
+      "kubectl logs deployment/worker --all-pods=true --since=30s --timestamps",
+      "output",
+      "",
+      "observed"
+     ],
+     [
+      "probe",
+      "kubectl logs deployment/worker --all-pods=true --since=1m --timestamps",
+      "output",
+      "",
+      "observed"
+     ],
+     [
+      "probe",
+      "kubectl exec deployment/db -- psql -U postgres -d postgres -c \"SELECT * FROM votes;\"",
+      "output",
+      "id | vote; ----+------; (0 rows)",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "kubectl logs deployment/worker --all-pods=true --since=30s --timestamps"
+     ],
+     [
+      2,
+      3,
+      "probe",
+      "kubectl logs deployment/worker --all-pods=true --since=1m --timestamps"
+     ],
+     [
+      4,
+      8,
+      "probe",
+      "kubectl exec deployment/db -- psql -U postgres -d postgres -c \"SELECT * FROM votes;\""
+     ]
+    ]
+   }
+  },
+  "state": {
+   "t09": [
+    [
+     "service",
+     "result",
+     "Selector",
+     "app=results",
+     "observed"
+    ],
+    [
+     "service",
+     "result",
+     "Endpoints",
+     "",
+     "observed"
+    ],
+    [
+     "service",
+     "vote",
+     "TargetPort",
+     "8080/TCP",
+     "observed"
+    ],
+    [
+     "service",
+     "vote",
+     "Endpoints",
+     "192.168.110.171:8080",
+     "observed"
+    ],
+    [
+     "deployment",
+     "vote",
+     "listens on port",
+     "80",
+     "observed"
+    ],
+    [
+     "networkpolicy",
+     "access-redis",
+     "PodSelector",
+     "app=redis",
+     "observed"
+    ],
+    [
+     "networkpolicy",
+     "access-redis",
+     "Allowing ingress traffic > From > PodSelector",
+     "app=frontend",
+     "observed"
+    ],
+    [
+     "pod",
+     "result-547cf7d898-klvhp",
+     "LABELS",
+     "app=result,pod-template-hash=547cf7d898",
+     "observed"
+    ],
+    [
+     "pod",
+     "vote-687cc6977d-wtmtv",
+     "LABELS",
+     "app=vote,pod-template-hash=687cc6977d",
+     "observed"
+    ],
+    [
+     "probe",
+     "kubectl exec deployment/redis -- redis-cli ping",
+     "output",
+     "PONG",
+     "observed"
+    ],
+    [
+     "probe",
+     "kubectl exec deployment/redis -- redis-cli -h redis -p 6379 ping",
+     "output",
+     "^C",
+     "observed"
+    ]
+   ],
+   "t13": [
+    [
+     "service",
+     "result",
+     "Selector",
+     "app=result",
+     "observed"
+    ],
+    [
+     "service",
+     "result",
+     "Endpoints",
+     "192.168.110.172:80",
+     "observed"
+    ],
+    [
+     "service",
+     "vote",
+     "TargetPort",
+     "80/TCP",
+     "observed"
+    ],
+    [
+     "service",
+     "vote",
+     "Endpoints",
+     "192.168.110.175:80",
+     "observed"
+    ],
+    [
+     "service",
+     "redis",
+     "Selector",
+     "app=redis",
+     "observed"
+    ],
+    [
+     "deployment",
+     "vote",
+     "listens on port",
+     "80",
+     "observed"
+    ],
+    [
+     "networkpolicy",
+     "access-redis",
+     "Allowing ingress traffic > From > PodSelector",
+     "app=vote; app=worker",
+     "observed"
+    ],
+    [
+     "probe",
+     "kubectl exec deployment/db -- psql -U postgres -d postgres -c \"SELECT * FROM votes;\"",
+     "output",
+     "id | vote; ----+------; (0 rows)",
+     "observed"
+    ]
+   ]
+  }
+ },
+ "day35-etcd-restore": {
+  "turns": {
+   "t01": {
+    "facts": [],
+    "owners": []
+   },
+   "t02": {
+    "facts": [
+     [
+      "container",
+      "etcd",
+      "STATE",
+      "Running",
+      "observed"
+     ],
+     [
+      "",
+      "dc6a6370",
+      "REVISION",
+      "339117",
+      "observed"
+     ],
+     [
+      "",
+      "dc6a6370",
+      "TOTAL KEYS",
+      "544",
+      "observed"
+     ],
+     [
+      "fragment",
+      "paste",
+      "volumes.hostPath.path",
+      "/var/lib/etcd-from-backup",
+      "file"
+     ],
+     [
+      "fragment",
+      "paste",
+      "volumeMounts.mountPath",
+      "/var/lib/etcd; /etc/kubernetes/pki/etcd",
+      "file"
+     ],
+     [
+      "fragment",
+      "paste",
+      "command.--data-dir",
+      "/var/lib/etcd",
+      "file"
+     ]
+    ],
+    "owners": [
+     [
+      2,
+      2,
+      "container",
+      "etcd"
+     ],
+     [
+      5,
+      5,
+      "",
+      "dc6a6370"
+     ],
+     [
+      7,
+      18,
+      "fragment",
+      "paste"
+     ]
+    ]
+   },
+   "t03": {
+    "facts": [
+     [
+      "fragment",
+      "paste",
+      "host_path",
+      "/var/lib/etcd-from-backup",
+      "file"
+     ],
+     [
+      "fragment",
+      "paste",
+      "container_path",
+      "/var/lib/etcd",
+      "file"
+     ]
+    ],
+    "owners": [
+     [
+      1,
+      1,
+      "fragment",
+      "paste"
+     ]
+    ]
+   },
+   "t04": {
+    "facts": [],
+    "owners": []
+   },
+   "t05": {
+    "facts": [
+     [
+      "deployment",
+      "nginx-deployment",
+      "READY",
+      "2/2",
+      "observed"
+     ],
+     [
+      "deployment",
+      "nginx-deployment",
+      "SELECTOR",
+      "app=nginx",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      1,
+      1,
+      "deployment",
+      "nginx-deployment"
+     ]
+    ]
+   },
+   "t06": {
+    "facts": [
+     [
+      "deployment",
+      "nginx-deployment",
+      "READY",
+      "2/2",
+      "observed"
+     ],
+     [
+      "probe",
+      "kubectl get pods -l app=nginx -o wide",
+      "output",
+      "No resources found in default namespace.",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      2,
+      2,
+      "deployment",
+      "nginx-deployment"
+     ],
+     [
+      3,
+      4,
+      "probe",
+      "kubectl get deployment nginx-deployment -o jsonpath='{.metadata.creationTimestamp}{\"\\n\"}'"
+     ],
+     [
+      5,
+      6,
+      "probe",
+      "kubectl get pods -l app=nginx -o wide"
+     ]
+    ]
+   },
+   "t07": {
+    "facts": [
+     [
+      "probe",
+      "kubectl get rs -l app=nginx -o wide",
+      "output",
+      "No resources found in default namespace.",
+      "observed"
+     ],
+     [
+      "deployment",
+      "nginx-deployment",
+      "Selector",
+      "app=nginx",
+      "observed"
+     ],
+     [
+      "deployment",
+      "nginx-deployment",
+      "Replicas",
+      "2 desired | 2 updated | 2 total | 2 available | 0 unavailable",
+      "observed"
+     ],
+     [
+      "replicaset",
+      "nginx-deployment-585c5579f6",
+      "Labels",
+      "app=nginx,pod-template-hash=585c5579f6",
+      "observed"
+     ],
+     [
+      "replicaset",
+      "nginx-deployment-585c5579f6",
+      "Replicas",
+      "2 current / 2 desired",
+      "observed"
+     ],
+     [
+      "replicaset",
+      "nginx-deployment-585c5579f6",
+      "Pods Status",
+      "0 Running / 0 Waiting / 0 Succeeded / 0 Failed",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "kubectl get rs -l app=nginx -o wide"
+     ],
+     [
+      6,
+      17,
+      "deployment",
+      "nginx-deployment"
+     ],
+     [
+      20,
+      28,
+      "replicaset",
+      "nginx-deployment-585c5579f6"
+     ]
+    ]
+   },
+   "t08": {
+    "facts": [],
+    "owners": []
+   },
+   "t09": {
+    "facts": [
+     [
+      "probe",
+      "kubectl --kubeconfig=/etc/kubernetes/admin.conf get --raw='/readyz'",
+      "output",
+      "error: stat /etc/kubernetes/admin.conf: no such file or directory",
+      "observed"
+     ],
+     [
+      "deployment",
+      "nginx-deployment",
+      "READY",
+      "2/2",
+      "observed"
+     ],
+     [
+      "deployment",
+      "web",
+      "READY",
+      "1/1",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "crictl ps --name kube-apiserver"
+     ],
+     [
+      2,
+      3,
+      "probe",
+      "crictl stop $(crictl ps --name kube-apiserver -q)"
+     ],
+     [
+      4,
+      4,
+      "probe",
+      "exit"
+     ],
+     [
+      5,
+      6,
+      "probe",
+      "kubectl --kubeconfig=/etc/kubernetes/admin.conf get --raw='/readyz'"
+     ],
+     [
+      7,
+      7,
+      "probe",
+      "docker exec -it kind-control-plane bash"
+     ],
+     [
+      8,
+      9,
+      "probe",
+      "crictl stop $(crictl ps --name kube-controller-manager -q)"
+     ],
+     [
+      10,
+      13,
+      "probe",
+      "crictl ps"
+     ],
+     [
+      16,
+      17,
+      "deployment",
+      {
+       "col": 0
+      }
+     ]
+    ]
+   },
+   "t10": {
+    "facts": [
+     [
+      "probe",
+      "kubectl get --raw='/readyz'",
+      "output",
+      "ok",
+      "observed"
+     ],
+     [
+      "replicaset",
+      "nginx-deployment-585c5579f6",
+      "READY",
+      "2",
+      "observed"
+     ],
+     [
+      "pod",
+      "nginx-deployment-585c5579f6-7wtwz",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "pod",
+      "nginx-deployment-585c5579f6-pj9cx",
+      "STATUS",
+      "Running",
+      "observed"
+     ],
+     [
+      "pod",
+      "web-99c9fc64f-z6jbk",
+      "STATUS",
+      "Running",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "kubectl get --raw='/readyz'"
+     ],
+     [
+      3,
+      3,
+      "replicaset",
+      {
+       "col": 0
+      }
+     ],
+     [
+      5,
+      6,
+      "pod",
+      {
+       "col": 0
+      }
+     ],
+     [
+      9,
+      11,
+      "pod",
+      {
+       "col": 0
+      }
+     ]
+    ]
+   }
+  },
+  "state": {}
+ },
+ "day26-netpol": {
+  "turns": {
+   "c3": {
+    "facts": [
+     [
+      "probe",
+      "kind create cluster --config=kind-cluster.yaml",
+      "output",
+      "ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"kind\"",
+      "observed"
+     ],
+     [
+      "node",
+      "kind-control-plane",
+      "STATUS",
+      "Ready",
+      "observed"
+     ],
+     [
+      "node",
+      "kind-worker",
+      "STATUS",
+      "Ready",
+      "observed"
+     ],
+     [
+      "node",
+      "kind-worker2",
+      "STATUS",
+      "Ready",
+      "observed"
+     ],
+     [
+      "node",
+      "kind-worker3",
+      "STATUS",
+      "Ready",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "kind create cluster --config=kind-cluster.yaml"
+     ],
+     [
+      4,
+      7,
+      "node",
+      {
+       "col": 0
+      }
+     ]
+    ]
+   },
+   "c6": {
+    "facts": [
+     [
+      "pod",
+      "frontend",
+      "metadata.labels.role",
+      "frontend",
+      "file"
+     ],
+     [
+      "pod",
+      "frontend",
+      "spec.containers.ports.containerPort",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "frontend",
+      "spec.selector.role",
+      "frontend",
+      "file"
+     ],
+     [
+      "service",
+      "frontend",
+      "spec.ports.port",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "frontend",
+      "spec.ports.targetPort",
+      "80",
+      "file"
+     ],
+     [
+      "pod",
+      "backend",
+      "metadata.labels.role",
+      "backend",
+      "file"
+     ],
+     [
+      "pod",
+      "backend",
+      "spec.containers.ports.containerPort",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "backend",
+      "spec.selector.role",
+      "backend",
+      "file"
+     ],
+     [
+      "service",
+      "backend",
+      "spec.ports.port",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "backend",
+      "spec.ports.targetPort",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "db",
+      "spec.selector.name",
+      "mysql",
+      "file"
+     ],
+     [
+      "service",
+      "db",
+      "spec.ports.port",
+      "3306",
+      "file"
+     ],
+     [
+      "service",
+      "db",
+      "spec.ports.targetPort",
+      "3306",
+      "file"
+     ],
+     [
+      "pod",
+      "mysql",
+      "metadata.labels.name",
+      "mysql",
+      "file"
+     ],
+     [
+      "pod",
+      "mysql",
+      "spec.containers.ports.containerPort",
+      "3306",
+      "file"
+     ]
+    ],
+    "owners": [
+     [
+      2,
+      15,
+      "pod",
+      "frontend"
+     ],
+     [
+      17,
+      29,
+      "service",
+      "frontend"
+     ],
+     [
+      31,
+      44,
+      "pod",
+      "backend"
+     ],
+     [
+      46,
+      58,
+      "service",
+      "backend"
+     ],
+     [
+      60,
+      72,
+      "service",
+      "db"
+     ],
+     [
+      74,
+      96,
+      "pod",
+      "mysql"
+     ]
+    ]
+   },
+   "c8": {
+    "facts": [
+     [
+      "service",
+      "backend",
+      "TYPE",
+      "ClusterIP",
+      "observed"
+     ],
+     [
+      "service",
+      "backend",
+      "PORT(S)",
+      "80/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "db",
+      "TYPE",
+      "ClusterIP",
+      "observed"
+     ],
+     [
+      "service",
+      "db",
+      "PORT(S)",
+      "3306/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "frontend",
+      "TYPE",
+      "ClusterIP",
+      "observed"
+     ],
+     [
+      "service",
+      "frontend",
+      "PORT(S)",
+      "80/TCP",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      3,
+      6,
+      "service",
+      {
+       "col": 0
+      }
+     ]
+    ]
+   },
+   "c10": {
+    "facts": [
+     [
+      "pod",
+      "frontend",
+      "metadata.labels.role",
+      "frontend",
+      "file"
+     ],
+     [
+      "pod",
+      "frontend",
+      "spec.containers.ports.containerPort",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "frontend",
+      "spec.selector.role",
+      "frontend",
+      "file"
+     ],
+     [
+      "service",
+      "frontend",
+      "spec.ports.port",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "frontend",
+      "spec.ports.targetPort",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "frontend",
+      "spec.ports.nodePort",
+      "300001",
+      "file"
+     ],
+     [
+      "service",
+      "frontend",
+      "spec.type",
+      "NodePort",
+      "file"
+     ],
+     [
+      "pod",
+      "backend",
+      "metadata.labels.role",
+      "backend",
+      "file"
+     ],
+     [
+      "pod",
+      "backend",
+      "spec.containers.ports.containerPort",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "backend",
+      "spec.selector.role",
+      "backend",
+      "file"
+     ],
+     [
+      "service",
+      "backend",
+      "spec.ports.port",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "backend",
+      "spec.ports.targetPort",
+      "80",
+      "file"
+     ],
+     [
+      "service",
+      "backend",
+      "spec.ports.nodePort",
+      "300002",
+      "file"
+     ],
+     [
+      "service",
+      "backend",
+      "spec.type",
+      "NodePort",
+      "file"
+     ],
+     [
+      "service",
+      "db",
+      "spec.selector.name",
+      "mysql",
+      "file"
+     ],
+     [
+      "service",
+      "db",
+      "spec.ports.port",
+      "3306",
+      "file"
+     ],
+     [
+      "service",
+      "db",
+      "spec.ports.targetPort",
+      "3306",
+      "file"
+     ],
+     [
+      "service",
+      "db",
+      "spec.ports.nodePort",
+      "300002",
+      "file"
+     ],
+     [
+      "service",
+      "db",
+      "spec.type",
+      "NodePort",
+      "file"
+     ],
+     [
+      "pod",
+      "mysql",
+      "metadata.labels.name",
+      "mysql",
+      "file"
+     ],
+     [
+      "pod",
+      "mysql",
+      "spec.containers.ports.containerPort",
+      "3306",
+      "file"
+     ]
+    ],
+    "owners": [
+     [
+      1,
+      14,
+      "pod",
+      "frontend"
+     ],
+     [
+      16,
+      30,
+      "service",
+      "frontend"
+     ],
+     [
+      32,
+      45,
+      "pod",
+      "backend"
+     ],
+     [
+      47,
+      61,
+      "service",
+      "backend"
+     ],
+     [
+      63,
+      77,
+      "service",
+      "db"
+     ],
+     [
+      79,
+      101,
+      "pod",
+      "mysql"
+     ]
+    ]
+   },
+   "c15": {
+    "facts": [
+     [
+      "service",
+      "backend",
+      "TYPE",
+      "NodePort",
+      "observed"
+     ],
+     [
+      "service",
+      "backend",
+      "PORT(S)",
+      "80:30002/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "db",
+      "TYPE",
+      "NodePort",
+      "observed"
+     ],
+     [
+      "service",
+      "db",
+      "PORT(S)",
+      "3306:30003/TCP",
+      "observed"
+     ],
+     [
+      "service",
+      "frontend",
+      "TYPE",
+      "NodePort",
+      "observed"
+     ],
+     [
+      "service",
+      "frontend",
+      "PORT(S)",
+      "80:30001/TCP",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      2,
+      5,
+      "service",
+      {
+       "col": 0
+      }
+     ]
+    ]
+   },
+   "c16": {
+    "facts": [
+     [
+      "probe",
+      "kubectl exec -it backend -- curl -m 3 telnet://db:3306",
+      "output",
+      "Warning: Binary output can mess up your terminal. Use \"--output -\" to tell curl to output it to your terminal anyway, or consider \"--output <FILE>\" to save to a file.; command terminated with exit code 23",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      2,
+      "probe",
+      "kubectl exec -it backend -- curl -m 3 telnet://db:3306"
+     ]
+    ]
+   },
+   "c17": {
+    "facts": [
+     [
+      "probe",
+      "curl -m 3 telnet://db:3306 --output terminal",
+      "output",
+      "% Total % Received % Xferd Average Speed Time Time Time Current; Dload Upload Total Spent Left Speed; 100 73 0 73 0 0 24 0 --:--:-- 0:00:03 --:--:-- 24; curl: (28) Time-out",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      4,
+      "probe",
+      "curl -m 3 telnet://db:3306 --output terminal"
+     ]
+    ]
+   },
+   "c18": {
+    "facts": [
+     [
+      "probe",
+      "curl http://db:3306",
+      "output",
+      "curl: (1) Received HTTP/0.9 when not allowed",
+      "observed"
+     ]
+    ],
+    "owners": [
+     [
+      0,
+      1,
+      "probe",
+      "curl http://db:3306"
+     ]
+    ]
+   }
+  },
+  "state": {}
+ }
+}

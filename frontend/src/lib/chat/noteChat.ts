@@ -86,6 +86,8 @@ export const POLICY_V2_GROUNDING =
   `LEARNER'S setup and outranks the passages on what is true in their setup. Use the passages ` +
   `where they apply and cite them. You MAY use your general knowledge of the tools involved; ` +
   `never present it as coming from the course.\n\n` +
+  `Write to the learner directly as "you" (for example "your output shows"); never refer to them as ` +
+  `"the learner" or in the third person.\n\n` +
   `Answer in these sections, skipping any that would be empty:\n` +
   `**Your setup:** what the learner's own output shows.\n` +
   `**From the course:** cited passages that apply.\n` +
@@ -124,6 +126,9 @@ export interface CapabilityGap {
 
 export interface NoteChatResult {
   text: string;
+  /** Set when the learner's message was collapsed or cut to fit the context (prepareLearnerText);
+   *  the prompt carries a visible marker at each cut. Undefined when it was sent as typed. */
+  learnerTextTrimmed?: { collapsedLines: number; omittedLines: number };
   /** True when retrieval was attempted at least once and EVERY attempt
    *  failed -- I-NC11/§7.4's "stated outage, never the generated summary".
    *  False (not degraded) both when retrieval succeeded and when no
@@ -467,6 +472,202 @@ const WHOLE_SOURCE_HISTORY_TOKENS = 1_500;
    3.3-5.4 chars per token (median 4.1), so this errs towards the top-8. */
 const CHARS_PER_TOKEN = 3.3;
 const STAMP_RE = /\[\d{1,2}:\d{2}(?::\d{2})?\]/;
+
+/* Learner-text budget (eval/runs/sim-day35-etcd, 2026-12-06). A normal 22 KB apiserver log is 9,911 tokens
+   (hashes and digests tokenize densely) and, on top of KnowledgeOS's own material, overflowed the context in
+   both chat modes ("Context size has been exceeded"). The learner's message is the evidence, so it gets the
+   budget first: lines repeated with only numbers/ids changed are collapsed (that log: 62 lines -> 12, 1,265
+   tokens, nothing lost), anything still too long is cut to head + tail + error-looking lines with a visible
+   marker, and KnowledgeOS's own material (whole source, passages, history) shrinks instead.
+   Measured chars/token on learner pastes: crictl/ls 1.61, apiserver log 2.20, etcd keys 2.90, YAML 3.01,
+   describe 3.50, prose 4.18 -- so 1.6 never underestimates. It only sets thresholds. */
+const PASTE_CHARS_PER_TOKEN = 1.6;
+/** Below this a message is left byte-identical (typical YAML / describe / a few log lines). */
+export const PASTE_COLLAPSE_TOKENS = 2_000;
+/** Hard cap on the learner's message in any prompt. */
+export const PASTE_MAX_TOKENS = 6_000;
+/** Cap for an earlier learner message replayed as history (context only). */
+export const HISTORY_PASTE_MAX_TOKENS = 1_500;
+/** Cap used on the one retry after a context overflow. */
+export const RETRY_PASTE_MAX_TOKENS = 2_000;
+const COLLAPSE_MIN_LINE_CHARS = 40;
+const COLLAPSE_MIN_REPEATS = 3;
+const IMPORTANT_LINE =
+  /\b(error|errors|fail(?:ed|ure|ing|s)?|fatal|panic|exception|traceback|denied|refused|timed? ?out|warn(?:ing)?|cannot|can't|unable|invalid|not found)\b/i;
+/** CamelCase status words built on Err/Fail (ErrImagePull, FailedMount): a generic naming convention. */
+const IMPORTANT_TOKEN = /\b(?:Err|Fail)[A-Z]\w*/;
+
+/** Rows of column-aligned output whose value in a low-variety column (a status, a ready count) is rare:
+ *  the one failing row among 350 healthy ones (oversize test x2, 2026-12-06). Topic-agnostic: only the
+ *  table's own shape decides. Returns line indexes. */
+export function anomalousRows(lines: string[]): number[] {
+  const rows = lines.map((l) => l.trim().split(/\s+/));
+  const byWidth = new Map<number, number[]>();
+  rows.forEach((r, i) => {
+    if (r.length >= 3) byWidth.set(r.length, [...(byWidth.get(r.length) ?? []), i]);
+  });
+  const out = new Set<number>();
+  for (const idx of byWidth.values()) {
+    if (idx.length < 20) continue;
+    for (let c = 0; c < rows[idx[0]].length; c++) {
+      const counts = new Map<string, number>();
+      for (const i of idx) counts.set(rows[i][c], (counts.get(rows[i][c]) ?? 0) + 1);
+      if (counts.size > 8) continue;
+      const rare = Math.max(1, Math.floor(idx.length * 0.05));
+      for (const i of idx) if ((counts.get(rows[i][c]) ?? 0) <= Math.min(rare, 3)) out.add(i);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+export function estimatePasteTokens(text: string): number {
+  return Math.ceil(text.length / PASTE_CHARS_PER_TOKEN);
+}
+
+/** A line's shape: hex ids (with a digit) and digit runs replaced, whitespace squeezed. */
+function lineShape(line: string): string {
+  return line
+    .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{6,}\b/gi, "H")
+    .replace(/\d+/g, "#")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Keeps the first of every group of >= 3 long lines that differ only in numbers/ids, marks how many
+ *  more there were, and drops the rest. Short lines (YAML keys, table rows) are never touched. */
+export function collapseRepeatedLines(text: string): { text: string; collapsed: number } {
+  const lines = text.split("\n");
+  const counts = new Map<string, number>();
+  for (const l of lines)
+    if (l.length >= COLLAPSE_MIN_LINE_CHARS) counts.set(lineShape(l), (counts.get(lineShape(l)) ?? 0) + 1);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let collapsed = 0;
+  for (const l of lines) {
+    const n = l.length >= COLLAPSE_MIN_LINE_CHARS ? counts.get(lineShape(l)) ?? 0 : 0;
+    if (n < COLLAPSE_MIN_REPEATS) {
+      out.push(l);
+      continue;
+    }
+    const shape = lineShape(l);
+    if (seen.has(shape)) {
+      collapsed++;
+      continue;
+    }
+    seen.add(shape);
+    out.push(`${l} [KnowledgeOS: ${n - 1} more lines like this one, differing only in numbers/ids, collapsed]`);
+  }
+  return { text: out.join("\n"), collapsed };
+}
+
+const omittedMarker = (n: number) =>
+  `[... KnowledgeOS omitted ${n} line${n === 1 ? "" : "s"} here to fit the model's context; ` +
+  `ask the learner for them if they matter ...]`;
+
+/** Cuts a message over `maxTokens` to its head and tail (40% of the budget each) plus error-looking lines
+ *  from the middle (20%), with a marker wherever lines were dropped. */
+export function capLearnerText(text: string, maxTokens: number): { text: string; omitted: number } {
+  if (estimatePasteTokens(text) <= maxTokens) return { text, omitted: 0 };
+  const maxChars = Math.floor(maxTokens * PASTE_CHARS_PER_TOKEN);
+  const lines = text.split("\n");
+  if (lines.length < 3) {
+    // One giant line: keep both ends of it.
+    const half = Math.floor(maxChars / 2);
+    return { text: `${text.slice(0, half)}\n${omittedMarker(1)}\n${text.slice(-half)}`, omitted: 1 };
+  }
+  const keep = new Array<boolean>(lines.length).fill(false);
+  let used = 0;
+  const take = (i: number, budget: number) => {
+    if (keep[i] || used + lines[i].length + 1 > budget) return false;
+    keep[i] = true;
+    used += lines[i].length + 1;
+    return true;
+  };
+  for (let i = 0; i < lines.length && take(i, maxChars * 0.4); i++);
+  const headUsed = used;
+  for (let i = lines.length - 1; i >= 0 && take(i, headUsed + maxChars * 0.4); i--);
+  for (const i of anomalousRows(lines)) take(i, maxChars);
+  for (let i = 0; i < lines.length; i++)
+    if (IMPORTANT_LINE.test(lines[i]) || IMPORTANT_TOKEN.test(lines[i])) take(i, maxChars);
+  const out: string[] = [];
+  let omitted = 0;
+  let run = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (keep[i]) {
+      if (run) out.push(omittedMarker(run));
+      run = 0;
+      out.push(lines[i]);
+    } else {
+      run++;
+      omitted++;
+    }
+  }
+  if (run) out.push(omittedMarker(run));
+  // Answers read past the inline markers and called a cut table "all running" (x2): say it up front.
+  out.unshift(
+    `[KnowledgeOS: this message was too long, so ${omitted} of its ${lines.length} lines were left out ` +
+      `(each gap is marked). Kept: the start, the end, and lines that look like errors or stand out from ` +
+      `the rest. Do not assume the omitted lines were normal.]`,
+  );
+  return { text: out.join("\n"), omitted };
+}
+
+export interface PreparedLearnerText {
+  text: string;
+  collapsedLines: number;
+  omittedLines: number;
+}
+
+/** The learner's message as every prompt and capability should see it: untouched when small, else
+ *  collapsed, then capped. */
+export function prepareLearnerText(text: string, maxTokens = PASTE_MAX_TOKENS): PreparedLearnerText {
+  if (estimatePasteTokens(text) <= Math.min(PASTE_COLLAPSE_TOKENS, maxTokens))
+    return { text, collapsedLines: 0, omittedLines: 0 };
+  const c = collapseRepeatedLines(text);
+  const k = capLearnerText(c.text, maxTokens);
+  return { text: k.text, collapsedLines: c.collapsed, omittedLines: k.omitted };
+}
+
+/** Earlier learner messages replayed as history get the smaller cap; assistant turns are unchanged. */
+export function prepareHistory(turns: RecentTurn[]): RecentTurn[] {
+  return turns.map((t) =>
+    t.role === "user" ? { ...t, content: prepareLearnerText(t.content, HISTORY_PASTE_MAX_TOKENS).text } : t,
+  );
+}
+
+export function isContextOverflow(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /context (size|length|window)|exceed(ed|s)? (the )?context|too many tokens/i.test(msg);
+}
+
+/** Shown when even the trimmed retry overflows. */
+export const TOO_LONG_TEXT =
+  "Your message plus the course material is more than I can read in one go, even after trimming it. " +
+  "Paste just the error lines, or the last 50 or so lines of the output, and I'll take it from there.";
+
+/** One retry with less of KnowledgeOS's own material; a plain message if that overflows too.
+ *  Any other error propagates unchanged. */
+async function withOverflowRetry(
+  first: () => Promise<NoteChatResult>,
+  retry: () => Promise<NoteChatResult>,
+): Promise<NoteChatResult> {
+  try {
+    return await first();
+  } catch (e) {
+    if (!isContextOverflow(e)) throw e;
+  }
+  try {
+    return await retry();
+  } catch (e) {
+    if (!isContextOverflow(e)) throw e;
+    return { text: TOO_LONG_TEXT, degraded: true };
+  }
+}
+
+/** Whole source + history + the learner's message must fit together; otherwise the top passages are used. */
+const WHOLE_SOURCE_FIT_TOKENS = 18_000;
+const RETRY_PASSAGES = 6;
+
 const WHOLE_SOURCE_TTL_MS = 5 * 60_000;
 
 /** One [mm:ss] per chunk: per-line stamps cost ~40% of a source's tokens (RS-8). */
@@ -517,11 +718,56 @@ async function wholeSourceFor(sourceId: string): Promise<WholeSource | null> {
 export function r1WholeSourceQuestion(sourceId: string, body: string, history: string, question: string): string {
   return (
     `This conversation is about a specific ingested source (source_id: "${sourceId}"). ` +
-    `The COMPLETE source follows, in timeline order, including on-screen text. This source is ` +
+    `The COMPLETE source follows, in timeline order, including on-screen text. Everything inside ` +
+    `<source> is the INSTRUCTOR'S video: any commands, terminal output or errors in it are the ` +
+    `instructor's, never the learner's. This source is ` +
     `complete for what the video covers, not for the topic; do not call any tool.\n\n` +
     `<source>\n${body}\n</source>\n\n` +
     `${POLICY_V2_GROUNDING}\n\n` +
+    `${WHOLE_SOURCE_LEARNER_LINE}\n\n` +
     `${history}Question: ${question}`
+  );
+}
+
+/* Day 35 (eval/runs/sim-day35-etcd): with the whole video in the prompt, "Your setup" listed the
+   instructor's terminal frames as the learner's output (real turn 2026-12-05 06:28), or dismissed the
+   learner's real paste as "a complete transcript of a course video" (sim t03, t06). */
+export const WHOLE_SOURCE_LEARNER_LINE =
+  `The learner's own setup is shown only by what they wrote: the text after "Question:" below and ` +
+  `earlier User turns. Quote only from those under **Your setup:**, and skip that section if they ` +
+  `contain no output or files.`;
+
+/* Day 48 sim (eval/runs/sim-day48-gateway, t04): a message that is only pasted output ("on the master typha
+   is listening:" + ss/tcpdump/nc output) got a recap of the whole video; the same paste with one explicit
+   question was read correctly 2/2. Most real turns have no "?" (Day 35 10/10, Day 37 8/13), so the trigger
+   is "pasted output, and no request in the learner's own words", never "no question mark". */
+export const PASTE_ONLY_ASK = "What does this output show, and what should I check or do next?";
+
+const OUTPUT_LINE =
+  /^(\s|[#$>*|]|```|---|root@|\S+@\S+[:~]|nc:|curl:|connection to |name\s{2}|listen\b|tcp\b|udp\b|error\b|warning\b|\d{1,2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}|[A-Z][A-Z_]{2,}\s{2})/i;
+const REQUEST_WORDS =
+  /\?|\b(can|could|would|should|how|why|what|which|where|when|who|is it|is this|are they|do i|does|did|help|fix|explain|tell me|show me|please|need to|want to|meaning|mean)\b/i;
+
+/** True when the message holds pasted output and the learner's own prose asks nothing. */
+export function isPasteOnly(text: string): boolean {
+  const lines = text.split("\n").filter((l) => l.trim() !== "");
+  const isOutput = (l: string) => PASTED_LINE.test(l) || OUTPUT_LINE.test(l);
+  const output = lines.filter(isOutput);
+  if (output.length === 0) return false;
+  return !lines.filter((l) => !isOutput(l)).some((l) => REQUEST_WORDS.test(l));
+}
+
+/** The learner's message as the whole-source prompt shows it (flag pasteOnlyAskEnabled). */
+export function withPasteOnlyAsk(text: string): string {
+  if (!getEnginePrefs().pasteOnlyAskEnabled || !isPasteOnly(text)) return text;
+  return `${text}\n\n${PASTE_ONLY_ASK}`;
+}
+
+/** Whole source + history + the learner's message fit together (WHOLE_SOURCE_FIT_TOKENS). */
+export function wholeSourceFits(body: string, question: string, history: RecentTurn[]): boolean {
+  const historyChars = history.reduce((n, t) => n + t.content.length, 0);
+  return (
+    (body.length + historyChars) / CHARS_PER_TOKEN + estimatePasteTokens(question) <= WHOLE_SOURCE_FIT_TOKENS
   );
 }
 
@@ -595,8 +841,12 @@ function r1GroundedQuestion(sourceId: string, question: string, passages: CkoRet
   );
 }
 
-function r1GroundedCorpusQuestion(question: string, passages: CkoRetrieveResult[]): string {
+function r1GroundedCorpusQuestion(question: string, passages: CkoRetrieveResult[], anchorTitles: string[] = []): string {
   const hasPassages = passages.length > 0;
+  const anchorLine = anchorTitles.length
+    ? `The learner's messages name ${anchorTitles.map((t) => `"${t}"`).join(", ")}; most passages below ` +
+      `come from ${anchorTitles.length === 1 ? "it" : "them"}, the rest from the wider library. `
+    : "";
   const passageBlock = hasPassages
     ? `The following passages have been pre-fetched across your knowledge base to ground your answer:\n\n${formatPassages(passages)}`
     : `The retrieval pre-fetch returned no results for this question. ` +
@@ -613,7 +863,7 @@ function r1GroundedCorpusQuestion(question: string, passages: CkoRetrieveResult[
 
   return (
     `This conversation is about the user's whole knowledge base, not one specific source. ` +
-    `${passageBlock}\n\n` +
+    `${anchorLine}${passageBlock}\n\n` +
     `${POLICY_V2_GROUNDING}\n\n` +
     `${SYNTHESIS_EXAMPLE}\n\n` +
     `${escalation}\n\n` +
@@ -649,6 +899,76 @@ function r1GroundedScopeQuestion(sourceIds: string[], question: string, passages
     `${escalation}\n\n` +
     `Question: ${question}`
   );
+}
+
+
+/* Library-chat source anchor (eval/runs/sim-day35-etcd). Library retrieval used the bare question, so
+   "in step 13, i don't think my deployment ... got restarted" (whose URLs say Day35) retrieved Day 8 and
+   liveness-probe chunks; pinned to the named lesson, the deciding chunks came back for t01, t06 and t07.
+   A message names a source by its id or by its title's series label + number ("Day 35", "Day35",
+   "Question 15"); data-driven from the note titles, no topic rules. The anchor sticks for the session
+   (or is found again in recent user turns) until a message names another source. Unanchored = unchanged. */
+export interface AnchorSource {
+  sourceId: string;
+  title: string;
+}
+const ANCHOR_PASSAGES = 8;
+const MAX_ANCHOR_SOURCES = 3;
+const corpusAnchors = new Map<string, string[]>();
+
+export function clearCorpusAnchors(): void {
+  corpusAnchors.clear();
+}
+
+const TITLE_LABEL_RE = /^\s*(?:[A-Za-z]+\s+){0,2}?([A-Za-z]{3,})\s*0*(\d+)(?!\d)/;
+
+/** Sources a message names, or [] when none or too many (ambiguous). */
+export function namedSources(text: string, sources: AnchorSource[]): string[] {
+  const hits: string[] = [];
+  for (const s of sources) {
+    if (!s.sourceId || hits.includes(s.sourceId)) continue;
+    let named = s.sourceId.length >= 8 && text.includes(s.sourceId);
+    const m = TITLE_LABEL_RE.exec(s.title ?? "");
+    if (!named && m) named = new RegExp(`(?<![A-Za-z])${m[1]}[\\s_-]*0*${m[2]}(?!\\d)`, "i").test(text);
+    if (named) hits.push(s.sourceId);
+  }
+  return hits.length > MAX_ANCHOR_SOURCES ? [] : hits;
+}
+
+export function corpusAnchor(
+  sessionKey: string,
+  question: string,
+  recentTurns: RecentTurn[],
+  sources: AnchorSource[],
+): string[] {
+  if (sources.length === 0) return [];
+  const now = namedSources(question, sources);
+  if (now.length) {
+    corpusAnchors.set(sessionKey, now);
+    return now;
+  }
+  const sticky = corpusAnchors.get(sessionKey);
+  if (sticky) return sticky;
+  for (const t of [...recentTurns].reverse()) {
+    if (t.role !== "user") continue;
+    const h = namedSources(t.content, sources);
+    if (h.length) {
+      corpusAnchors.set(sessionKey, h);
+      return h;
+    }
+  }
+  return [];
+}
+
+/** ANCHOR_PASSAGES from the anchored source(s) first, then the best of the whole library. */
+async function anchoredRetrieve(q: string, anchor: string[]): Promise<CkoRetrieveResult[]> {
+  const [a, g] = await Promise.all([
+    ckoRetrieve(q, { sourceIds: anchor, n: ANCHOR_PASSAGES, frames: false }),
+    ckoRetrieve(q, { n: NOTE_CHAT_PASSAGES, frames: false }),
+  ]);
+  const key = (r: CkoRetrieveResult) => `${r.source_id}|${r.content_type}|${r.chunk_index}`;
+  const seen = new Set(a.map(key));
+  return [...a, ...g.filter((r) => !seen.has(key(r)))].slice(0, NOTE_CHAT_PASSAGES);
 }
 
 /* C-4 (Q-3: on-by-default + toggle). Chains claim_verify after an
@@ -780,36 +1100,58 @@ export async function askAboutSource(
   recentTurns: RecentTurn[] = [],
   onToken?: (delta: string) => void,
 ): Promise<NoteChatResult> {
+  const prepared = prepareLearnerText(question);
+  const q = prepared.text;
+  const history = prepareHistory(recentTurns);
+  const sessionKey = sessionKeyForNote(noteId);
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceId, n: NOTE_CHAT_PASSAGES, frames: false });
+    results = await ckoRetrieve(q, { sourceId, n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
 
-  const whole = await wholeSourceFor(sourceId);
-  const grounding = groundingFor(sessionKeyForNote(noteId), "note", question, results);
-  const wholeHistory = whole ? cappedHistory(recentTurns) : [];
+  let whole = await wholeSourceFor(sourceId);
+  let wholeHistory = whole ? cappedHistory(history) : [];
+  if (whole && !wholeSourceFits(whole.body, q, wholeHistory)) {
+    whole = null;
+    wholeHistory = [];
+  }
+  const grounding = groundingFor(sessionKey, "note", q, results);
   if (whole && grounding && wholeHistory.length > 0)
     grounding.history = wholeHistory.map((t) => ({ role: t.role, text: t.content }));
-  const result = await runGroundedChat(
-    client,
-    sessionKeyForNote(noteId),
-    whole
-      ? r1WholeSourceQuestion(sourceId, whole.body, formatRecentHistory(wholeHistory), question)
-      : r1GroundedQuestion(sourceId, question, results),
-    whole ? [] : recentTurns,
-    onToken,
-    whole !== null || results.length > 0,
-    grounding,
+  const first = whole;
+  const result = await withOverflowRetry(
+    () =>
+      runGroundedChat(
+        client,
+        sessionKey,
+        first
+          ? r1WholeSourceQuestion(sourceId, first.body, formatRecentHistory(wholeHistory), withPasteOnlyAsk(q))
+          : r1GroundedQuestion(sourceId, q, results),
+        first ? [] : history,
+        onToken,
+        first !== null || results.length > 0,
+        grounding,
+      ),
+    () => {
+      // Retry without the whole source, history or most passages, and a tighter cap on the paste.
+      whole = null;
+      const rq = prepareLearnerText(question, RETRY_PASTE_MAX_TOKENS).text;
+      const rp = results.slice(0, RETRY_PASSAGES);
+      return runGroundedChat(client, sessionKey, r1GroundedQuestion(sourceId, rq, rp), [], onToken,
+        rp.length > 0, groundingFor(sessionKey, "note", rq, rp));
+    },
   );
+  if (prepared.collapsedLines || prepared.omittedLines)
+    result.learnerTextTrimmed = { collapsedLines: prepared.collapsedLines, omittedLines: prepared.omittedLines };
   // F-1: a capability-request turn is a meta-response, not a grounded answer
   // -- there is nothing to verify, and claim_verify would flag the honest
   // "not available yet" message as unsupported (misleading noise).
   if (!result.degraded && !result.capabilityGap) {
     if (results.length === 0) {
       // No corpus coverage at all -> pure general_reference (ADR-CR9).
-      result.generalReference = await maybeGeneralReference(question);
+      result.generalReference = await maybeGeneralReference(q);
     } else {
       // Passages came back: verify the grounded answer, and for a
       // troubleshooting/how-to question also blend in gemma's knowledge
@@ -819,7 +1161,7 @@ export async function askAboutSource(
         result.claimVerification = await maybeVerifyClaims(
           result.text,
           verificationPassages(
-            question,
+            q,
             whole ? [...results, ...citedChunks(result.text, sourceId, whole.chunks)] : results,
             result.decisions,
           ),
@@ -828,12 +1170,12 @@ export async function askAboutSource(
       // computed fix already answers the turn, and a whole-source answer saw
       // more than the top-8 the box would be judged from (Q-RS2).
       if (decidedComputedFix(result.decisions) || whole) result.synthesized = undefined;
-      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
-        result.synthesized = await maybeSynthesize(question, results);
+      else if (wantsTroubleshooting(q) || decidedDiagnose(result.decisions))
+        result.synthesized = await maybeSynthesize(q, results);
       else if (decidedInsufficient(result.decisions))
         // DD-2-6: passages came back but the decide stage judged them
         // insufficient -> also attach the fenced general_reference answer.
-        result.generalReference = await maybeGeneralReference(question);
+        result.generalReference = await maybeGeneralReference(q);
     }
   }
   return result;
@@ -847,27 +1189,47 @@ export async function askAboutCorpus(
   sessionKey: string,
   recentTurns: RecentTurn[] = [],
   onToken?: (delta: string) => void,
+  sources: AnchorSource[] = [],
 ): Promise<NoteChatResult> {
+  const prepared = prepareLearnerText(question);
+  const q = prepared.text;
+  const history = prepareHistory(recentTurns);
+  // Names are looked for in the message as typed (a URL can sit in a part the cap would cut).
+  const anchor = corpusAnchor(sessionKey, question, recentTurns, sources);
+  const anchorTitles = anchor.map((id) => sources.find((s) => s.sourceId === id)?.title ?? id);
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { n: NOTE_CHAT_PASSAGES, frames: false });
+    results = anchor.length
+      ? await anchoredRetrieve(q, anchor)
+      : await ckoRetrieve(q, { n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
 
-  const result = await runGroundedChat(
-    client,
-    sessionKey,
-    r1GroundedCorpusQuestion(question, results),
-    recentTurns,
-    onToken,
-    results.length > 0,
-    groundingFor(sessionKey, "corpus", question, results),
+  const result = await withOverflowRetry(
+    () =>
+      runGroundedChat(
+        client,
+        sessionKey,
+        r1GroundedCorpusQuestion(q, results, anchorTitles),
+        history,
+        onToken,
+        results.length > 0,
+        groundingFor(sessionKey, "corpus", q, results),
+      ),
+    () => {
+      const rq = prepareLearnerText(question, RETRY_PASTE_MAX_TOKENS).text;
+      const rp = results.slice(0, RETRY_PASSAGES);
+      return runGroundedChat(client, sessionKey, r1GroundedCorpusQuestion(rq, rp, anchorTitles), [], onToken,
+        rp.length > 0, groundingFor(sessionKey, "corpus", rq, rp));
+    },
   );
+  if (prepared.collapsedLines || prepared.omittedLines)
+    result.learnerTextTrimmed = { collapsedLines: prepared.collapsedLines, omittedLines: prepared.omittedLines };
   if (!result.degraded && !result.capabilityGap) {
     if (results.length === 0) {
       // No corpus coverage at all -> pure general_reference (ADR-CR9).
-      result.generalReference = await maybeGeneralReference(question);
+      result.generalReference = await maybeGeneralReference(q);
     } else {
       // Passages came back: verify the grounded answer, and for a
       // troubleshooting/how-to question also blend in gemma's knowledge
@@ -876,17 +1238,17 @@ export async function askAboutCorpus(
       if (!decidedChitChat(result.decisions))
         result.claimVerification = await maybeVerifyClaims(
           result.text,
-          verificationPassages(question, results, result.decisions),
+          verificationPassages(q, results, result.decisions),
         );
       // A verified computed fix already answers this turn; a parametric box
       // could only contradict it.
       if (decidedComputedFix(result.decisions)) result.synthesized = undefined;
-      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
-        result.synthesized = await maybeSynthesize(question, results);
+      else if (wantsTroubleshooting(q) || decidedDiagnose(result.decisions))
+        result.synthesized = await maybeSynthesize(q, results);
       else if (decidedInsufficient(result.decisions))
         // DD-2-6: passages came back but the decide stage judged them
         // insufficient -> also attach the fenced general_reference answer.
-        result.generalReference = await maybeGeneralReference(question);
+        result.generalReference = await maybeGeneralReference(q);
       // #1 capture loop: the dominant (most-cited) source is this answer's
       // topical home for captured cards (the caller resolves it to a note).
       result.groundingSourceId = dominantSourceId(results);
@@ -936,26 +1298,40 @@ export async function askAboutScope(
     };
   }
 
+  const prepared = prepareLearnerText(question);
+  const q = prepared.text;
+  const history = prepareHistory(recentTurns);
   let results: CkoRetrieveResult[];
   try {
-    results = await ckoRetrieve(question, { sourceIds, n: NOTE_CHAT_PASSAGES, frames: false });
+    results = await ckoRetrieve(q, { sourceIds, n: NOTE_CHAT_PASSAGES, frames: false });
   } catch (e) {
     return preFetchDegradeResult(e);
   }
 
-  const result = await runGroundedChat(
-    client,
-    sessionKey,
-    r1GroundedScopeQuestion(sourceIds, question, results),
-    recentTurns,
-    onToken,
-    results.length > 0,
-    groundingFor(sessionKey, "scope", question, results),
+  const result = await withOverflowRetry(
+    () =>
+      runGroundedChat(
+        client,
+        sessionKey,
+        r1GroundedScopeQuestion(sourceIds, q, results),
+        history,
+        onToken,
+        results.length > 0,
+        groundingFor(sessionKey, "scope", q, results),
+      ),
+    () => {
+      const rq = prepareLearnerText(question, RETRY_PASTE_MAX_TOKENS).text;
+      const rp = results.slice(0, RETRY_PASSAGES);
+      return runGroundedChat(client, sessionKey, r1GroundedScopeQuestion(sourceIds, rq, rp), [], onToken,
+        rp.length > 0, groundingFor(sessionKey, "scope", rq, rp));
+    },
   );
+  if (prepared.collapsedLines || prepared.omittedLines)
+    result.learnerTextTrimmed = { collapsedLines: prepared.collapsedLines, omittedLines: prepared.omittedLines };
   if (!result.degraded && !result.capabilityGap) {
     if (results.length === 0) {
       // No corpus coverage at all -> pure general_reference (ADR-CR9).
-      result.generalReference = await maybeGeneralReference(question);
+      result.generalReference = await maybeGeneralReference(q);
     } else {
       // Passages came back: verify the grounded answer, and for a
       // troubleshooting/how-to question also blend in gemma's knowledge
@@ -964,17 +1340,17 @@ export async function askAboutScope(
       if (!decidedChitChat(result.decisions))
         result.claimVerification = await maybeVerifyClaims(
           result.text,
-          verificationPassages(question, results, result.decisions),
+          verificationPassages(q, results, result.decisions),
         );
       // A verified computed fix already answers this turn; a parametric box
       // could only contradict it.
       if (decidedComputedFix(result.decisions)) result.synthesized = undefined;
-      else if (wantsTroubleshooting(question) || decidedDiagnose(result.decisions))
-        result.synthesized = await maybeSynthesize(question, results);
+      else if (wantsTroubleshooting(q) || decidedDiagnose(result.decisions))
+        result.synthesized = await maybeSynthesize(q, results);
       else if (decidedInsufficient(result.decisions))
         // DD-2-6: passages came back but the decide stage judged them
         // insufficient -> also attach the fenced general_reference answer.
-        result.generalReference = await maybeGeneralReference(question);
+        result.generalReference = await maybeGeneralReference(q);
       // #1 capture loop: same dominant-source topical home as the corpus path.
       result.groundingSourceId = dominantSourceId(results);
     }

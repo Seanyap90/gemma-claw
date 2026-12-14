@@ -14,10 +14,16 @@ learner OBSERVED.
     tracebacks multi-line stack traces (Python / Java / Go)
     has_state  True when the text shows something the learner OBSERVED
                (command output, an error, a traceback) -- not just intent
+
+  facts(text) -> [Fact]  the case file's view: what each pasted line says about
+                         which named object (see the section at the end)
 """
+import glob
 import json
+import os
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 try:  # PyYAML ships in the media-worker image (transitively); optional here.
     import yaml
@@ -361,3 +367,453 @@ def summary(p):
         "has_artifact": p.has_artifact,
         "has_state": p.has_state,
     }
+
+
+# ---------------------------------------------------------------------------
+# Case-file records (eval/runs/harness-research/CASE-FILE-DESIGN.md): the same
+# paste read as facts about named OBJECTS. Separate from parse(), whose output
+# is unchanged. Shapes only: which header or key set means which kind of thing,
+# and which words name a command or a type, are DATA (the `case_file` section
+# of vocab/*.json). A line that cannot be tied to one object yields nothing.
+# ---------------------------------------------------------------------------
+
+VOCAB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vocab")
+MAX_PROBE_LINES = 4          # a command's short answer is itself a fact
+MIN_RECORD_KEYS = 3          # keys beside `Name:` before it counts as a record
+PORT_KEY = "listens on port"
+BARE_PROMPT_RE = re.compile(r"^\s*(?:\S+@\S+:\S*\s?[#$]|\$|PS [^>]*>)\s*$")
+NAME_LINE_RE = re.compile(r"^(\s*)Name:\s+([^\s\"',]+)\s*$")
+RECORD_KEY_RE = re.compile(r"^(\s*)([A-Za-z][\w .()/\-]*?):(?:\s+(.*?))?\s*$")
+CONFIG_LINE_RE = re.compile(r"""^(\s*)(-\s+)?(["']?[\w.\-/]+["']?)\s*:(?:\s+(.*?))?\s*$""")
+FLAG_ITEM_RE = re.compile(r"^(\s*)(-\s+)(--?[\w.\-]+)=(\S+)\s*$")
+INLINE_PROSE_RE = re.compile(r",\s+[A-Za-z]\w*:\s")          # "name: x, image: y" is a sentence, not config
+PORT_LINE_RE = re.compile(
+    r"\b(?:listen(?:ing|s)?|running|serving|started|bound|available)\b.{0,40}?\b(?:on|at)\b:?\s*"
+    r"(?:port\s+(?P<a>\d{1,5})\b|(?:[a-z]+://)?(?:\[[0-9a-fA-F:]*\]|[\w.\-]*[A-Za-z.][\w.\-]*|\*)?:(?P<b>\d{2,5})\b)",
+    re.I)
+LOG_PREFIX_RE = re.compile(r"^\[([\w\-]+)/([\w.\-]+)(?:/[\w.\-]+)?\]\s")
+LOG_VERBS = ("logs", "log")
+_HEAD_CELL = r"[A-Z][A-Z0-9_()%\-]*(?: [A-Z0-9_()%\-]+)*"
+TABLE_HEADER_RE = re.compile(rf"^\s*{_HEAD_CELL}(?:\s{{2,}}{_HEAD_CELL})+\s*$")   # "CONTAINER ID   IMAGE"
+NAME_COLUMNS = ("NAME", "NAMES")
+ASSIGNMENT_RE = re.compile(r"^[A-Z_][A-Z0-9_]*=")
+SENTENCE_RE = re.compile(r"^[a-z][a-z']*(?: [a-z']+){3,}[?.!]?$")   # the learner talking, not a tool printing
+INTERACTIVE_RE = re.compile(r"\s-(?:it|ti)\b")
+VOLATILE_NAME_RE = re.compile(r"^(?:\d+[smhdwy])+$|^[\d.:/%\-]+$")
+# The app's paste budget annotates the learner's text (frontend noteChat.ts); those notes are not theirs.
+APP_NOTE_RE = re.compile(r"[ \t]*\[(?:\.\.\. )?KnowledgeOS(?::| omitted)[^\]\n]*\]")
+
+
+@dataclass
+class Fact:
+    kind: str      # kind of object ("" when no vocabulary names it)
+    name: str      # the object (for a command's answer: the command)
+    key: str
+    value: str
+    source: str    # "observed" (printed output) | "file" (config the learner wrote)
+    line: str
+    line_no: int
+    shape: str = ""    # tells unnamed kinds apart: a "web" in two unknown tables is two objects
+
+    def ident(self):
+        """Merge key: a newer value replaces an older one only for the same
+        object, key and source."""
+        return (self.kind or self.shape, self.name, self.key, self.source)
+
+
+@lru_cache(maxsize=1)
+def case_vocabulary():
+    """Union of the `case_file` sections of vocab/*.json, plus the command names
+    of the optional vocab/cli packs."""
+    v = {"command_names": set(), "value_flags": set(), "print_commands": set(), "type_aliases": {}, "table_kinds": [], "record_kinds": [],
+         "transparent_sections": set(), "document_identity": []}
+    for path in sorted(glob.glob(os.path.join(VOCAB_DIR, "*.json"))) + \
+            sorted(glob.glob(os.path.join(VOCAB_DIR, "cli", "*.json"))):
+        try:
+            with open(path) as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if data.get("binary"):
+            v["command_names"].update([data["binary"], *data.get("aliases", [])])
+        sec = data.get("case_file") or {}
+        v["command_names"].update(sec.get("command_names", []))
+        v["value_flags"].update(sec.get("value_flags", []))     # flags followed by their value
+        v["print_commands"].update(sec.get("print_commands", []))   # print the file named last
+        v["transparent_sections"].update(sec.get("transparent_sections", []))
+        v["type_aliases"].update(sec.get("type_aliases", {}))
+        v["table_kinds"] += sec.get("table_kinds", [])
+        v["record_kinds"] += sec.get("record_kinds", [])
+        v["document_identity"] += sec.get("document_identity", [])
+    return v
+
+
+def _squash(s):
+    return " ".join(s.split())
+
+
+def _kind_of(keys, rules):
+    for r in rules:
+        if set(r["has"]) <= keys:
+            return r["kind"]
+    return ""
+
+
+def _logical_lines(text):
+    """(line_no, text) with trailing-backslash continuations joined."""
+    out, buf, start = [], "", 0
+    for n, line in enumerate(text.splitlines()):
+        if buf:
+            line = buf + " " + line.strip()
+        else:
+            start = n
+        if line.rstrip().endswith("\\"):
+            buf = line.rstrip()[:-1].rstrip()
+            continue
+        buf = ""
+        out.append((start, line))
+    if buf:
+        out.append((start, buf))
+    return out
+
+
+def _command_of(line, nxt, vocab):
+    """(command, prompted) when the line is a command, else None. A prompt-less
+    line must start with a known command name."""
+    m = PROMPT_RE.match(line)
+    if m:
+        return _squash(m.group("cmd")), True
+    tokens = line.split()
+    if len(tokens) < 2 or line[:1] in (" ", "\t") or tokens[0] not in vocab["command_names"]:
+        return None
+    if line.rstrip().endswith(":"):        # "x returned:" is prose unless a record follows
+        if not (nxt and NAME_LINE_RE.match(nxt)):
+            return None
+        line = line.rstrip()[:-1]
+    return _squash(line), False
+
+
+def _segments(text, vocab):
+    """[(command | None, prompted, [(line_no, line)], finished_empty)]. Blank
+    lines end a segment. Commands listed one under another own no output: which
+    of them printed what follows cannot be told."""
+    # a note on its own line (a gap) stays as a blank line: rows on either side are not adjacent
+    lines = _logical_lines("\n".join(APP_NOTE_RE.sub("", l) for l in text.split("\n")))
+    segs, cmd, prompted, body, stacked = [], None, False, [], False
+
+    def close(finished_empty=False):
+        nonlocal cmd, prompted, body, stacked
+        if body or (cmd and finished_empty):
+            segs.append((None if stacked else cmd, prompted, body, finished_empty and not body))
+        cmd, prompted, body, stacked = None, False, [], False
+
+    for i, (n, line) in enumerate(lines):
+        nxt = lines[i + 1][1] if i + 1 < len(lines) else ""
+        if BARE_PROMPT_RE.match(line):
+            close(finished_empty=True)
+            continue
+        c = _command_of(line, nxt, vocab)
+        if c:
+            if cmd and not body and not c[1]:
+                stacked = True
+                cmd = (c[0], n)
+                continue
+            close(finished_empty=c[1])
+            cmd, prompted = (c[0], n), c[1]
+            continue
+        if not line.strip():
+            if body:
+                close()
+            continue
+        if cmd and not body and ((ASSIGNMENT_RE.match(line) and ASSIGNMENT_RE.match(cmd[0])) or
+                                 line.split()[0] == cmd[0].split()[0]):
+            stacked = True          # more typed commands, not what this one printed
+            continue
+        if cmd and SENTENCE_RE.match(line.strip()):
+            close()
+            continue
+        body.append((n, line))
+    close()
+    return segs
+
+
+def _target(cmd, vocab):
+    """(kind, name) the command is about, or None."""
+    tokens = cmd.split(" -- ")[0].split()[1:]
+    aliases = vocab["type_aliases"]
+    positional, skip = [], False
+    for t in tokens:
+        if skip:
+            skip = False
+        elif t.startswith("-"):
+            skip = t in vocab["value_flags"]
+        else:
+            positional.append(t)
+    for i, t in enumerate(positional):
+        m = re.fullmatch(r"([A-Za-z][\w.\-]*)/([\w.\-]+)", t)
+        if m:
+            return aliases.get(m.group(1).lower(), m.group(1).lower()), m.group(2)
+        if t.lower() in aliases and i + 1 < len(positional):
+            return aliases[t.lower()], positional[i + 1]
+    for i, t in enumerate(positional):
+        if t in LOG_VERBS and i + 1 < len(positional):
+            return "", positional[i + 1]
+    return None
+
+
+def _row_cells(header_line, header, line):
+    """The row's cells, or None when it is not a row of this table. A row with
+    an empty cell is read at the header's column offsets instead."""
+    cells = _table_cells(line)
+    if len(cells) == len(header):
+        return cells
+    if len(cells) < 2 or len(cells) > len(header):
+        return None
+    starts, at = [], 0
+    for h in header:
+        at = header_line.index(h, at)
+        starts.append(at)
+        at += len(h)
+    if any(0 < a <= len(line) - 1 and line[a - 1] != " " for a in starts):
+        return None
+    out = [line[a:b].strip() for a, b in zip(starts, starts[1:] + [len(line)])]
+    return out if out[0] and [c for c in out if c] == cells else None
+
+
+def _table_facts(rows, header, vocab):
+    """rows: [(line_no, line, cells)]. The object is the NAME column, else the
+    first column when it identifies each row (an event stream does not)."""
+    col = next((header.index(h) for h in NAME_COLUMNS if h in header), None)
+    if col is None:
+        firsts = [c[0] for _, _, c in rows]
+        if len(set(firsts)) != len(firsts):
+            return []
+        col = 0
+    kind = _kind_of(set(header), vocab["table_kinds"])
+    out = []
+    for n, line, cells in rows:
+        name = cells[col]
+        if VOLATILE_NAME_RE.match(name) or " " in name:
+            continue
+        out += [Fact(kind, name, h, _squash(v), "observed", line.strip(), n, "table " + " ".join(header))
+                for i, (h, v) in enumerate(zip(header, cells)) if i != col]
+    return out
+
+
+def _record_pairs(block, vocab):
+    """Indentation-aware `Key: value` lines -> ([(path, value, line_no, line)],
+    key names seen). Empty values are kept; deeper lines continue a value."""
+    pairs, seen, stack, last = [], set(), [], None
+    for i, (n, line) in enumerate(block):
+        indent = len(line) - len(line.lstrip())
+        nxt = block[i + 1][1] if i + 1 < len(block) else ""
+        deeper = bool(nxt.strip()) and len(nxt) - len(nxt.lstrip()) > indent
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        path = [k for _, k in stack if k not in vocab["transparent_sections"]]
+        m = RECORD_KEY_RE.match(line)
+        if m:
+            key, val = m.group(2).strip(), _squash(m.group(3) or "")
+            seen.add(key)
+            if not val and deeper and RECORD_KEY_RE.match(nxt) is None and "=" in nxt:
+                deeper = False                   # an empty key followed by its wrapped value
+            if not val and deeper:
+                stack.append((indent, key))
+                last = None
+            else:
+                pairs.append([" > ".join(path + [key]), val, n, line.strip()])
+                last = (indent, len(pairs) - 1)
+            continue
+        if last and indent > last[0]:
+            p = pairs[last[1]]
+            p[1] = f"{p[1]},{_squash(line)}" if p[1] else _squash(line)
+            continue
+        cells = _table_cells(line)
+        ruled = re.compile(r"^[\s\-]+$")
+        if ruled.match(line) or (nxt.strip() and ruled.match(nxt)):
+            last = None                          # a sub-table's header and rule are not rows
+            continue
+        if stack and len(cells) >= 2 and cells[0][:1].isalpha():     # rows under a section
+            pairs.append([" > ".join(path + [cells[0]]), _squash(" ".join(cells[1:])), n, line.strip()])
+        last = None
+    return pairs, seen
+
+
+def _record_facts(body, target, vocab):
+    """Describe-style blocks. A `Name:` line starts a record; without one, the
+    command's target names it, but only when the keys also say what it is."""
+    starts = [i for i, (_, l) in enumerate(body) if NAME_LINE_RE.match(l)]
+    out, used = [], set()
+    blocks = [(NAME_LINE_RE.match(body[s][1]).group(2), s, (starts + [len(body)])[k + 1])
+              for k, s in enumerate(starts)]
+    if not blocks and target:
+        blocks = [(None, 0, len(body))]
+    for name, a, b in blocks:
+        block = body[a:b]
+        pairs, seen = _record_pairs(block, vocab)
+        kind = _kind_of(seen, vocab["record_kinds"])
+        if name is None:
+            if not kind or target[0] not in ("", kind):
+                continue
+            name = target[1]
+        elif len([k for k in seen if k != "Name"]) < MIN_RECORD_KEYS:
+            continue
+        elif target and target[1] == name and target[0]:
+            if kind and kind != target[0]:
+                continue                         # the command and the keys disagree
+            kind = target[0]
+        merged = {}
+        for path, val, n, line in pairs:
+            if path == "Name":
+                continue
+            if path in merged:
+                if val not in merged[path][0].split("; "):
+                    merged[path][0] += f"; {val}"
+            else:
+                merged[path] = [val, n, line]
+        out += [Fact(kind, name, path, val, "observed", line, n, "record")
+                for path, (val, n, line) in merged.items()]
+        used.update(range(a, b))
+    return out, used
+
+
+def _config_facts(body, vocab, filename, unnamed):
+    """The learner's own config: YAML-like documents (split at ---) and a JSON
+    object on its own line. A document is named by its identity, else by the
+    file the command printed, else it is a "fragment" of its own: two unnamed
+    documents are never the same object (`unnamed` counts them)."""
+    out = []
+
+    def fragment():
+        if filename:
+            return ("fragment", filename), ""
+        unnamed.append(1)
+        return ("fragment", "paste" if len(unnamed) == 1 else f"paste #{len(unnamed)}"), "unnamed"
+
+    if not any(ERROR_LINE_RE.search(l) for _, l in body):     # JSON quoted inside an error is not their file
+        for n, line in body:
+            if line.strip().startswith("{"):
+                try:
+                    obj = json.loads(line.strip())
+                except ValueError:
+                    continue
+                ident, shape = fragment()
+                out += [Fact(*ident, ".".join(filter(None, (re.sub(r"\[\d+\]", "", p), k))), str(v),
+                             "file", line.strip()[:200], n, shape) for k, v, p in _flatten(obj)]
+    docs = [[]]
+    for n, line in body:
+        if line.strip() == "---":
+            docs.append([])
+        elif not line.lstrip().startswith("#"):
+            docs[-1].append((n, line))
+    for doc in docs:
+        shaped = [(n, l) for n, l in doc if (CONFIG_LINE_RE.match(l) or FLAG_ITEM_RE.match(l) or
+                                               re.match(r"^\s*-\s+\S", l)) and not INLINE_PROSE_RE.search(l)]
+        if len(shaped) < 2 or len(shaped) < 0.6 * len(doc):
+            continue
+        stack, leaves, nested = [], [], False
+        for n, line in shaped:
+            fm = FLAG_ITEM_RE.match(line)
+            m = fm or CONFIG_LINE_RE.match(line)
+            if not m:
+                continue
+            indent = len(m.group(1)) + len(m.group(2) or "")     # the column the content starts in
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            key = m.group(3).strip("\"'")
+            val = (m.group(4) or "").strip().strip("\"'")
+            nested = nested or bool(stack)
+            if val and not val.startswith(("|", ">")):
+                leaves.append((".".join([k for _, k in stack] + [key]), val, n, line.strip()))
+            else:
+                stack.append((indent, key))
+        flat = {}
+        for path, val, _, _ in leaves:
+            flat.setdefault(path, val)
+        ident, shape = None, ""
+        for d in vocab["document_identity"]:
+            if flat.get(d["kind"]) and flat.get(d["name"]):
+                ident = (flat[d["kind"]].lower(), flat[d["name"]])
+                break
+        if ident is None:
+            if not nested:
+                continue                         # flat capitalised lines are output, not a file
+            ident, shape = fragment()
+        merged = {}
+        for path, val, n, line in leaves:
+            if path in merged:
+                if val not in merged[path][0].split("; "):
+                    merged[path][0] += f"; {val}"
+            else:
+                merged[path] = [val, n, line]
+        out += [Fact(*ident, path, val, "file", line, n, shape) for path, (val, n, line) in merged.items()]
+    return out
+
+
+def _port_facts(body, target):
+    found = {}
+    for n, line in body:
+        m = PORT_LINE_RE.search(line)
+        if not m:
+            continue
+        pm = LOG_PREFIX_RE.match(line)
+        obj = (pm.group(1), pm.group(2)) if pm else target
+        if not obj:
+            continue                             # whose port it is cannot be told
+        port = m.group("a") or m.group("b")
+        ports = found.setdefault(obj, [[], n, line.strip()])
+        if port not in ports[0]:
+            ports[0].append(port)
+    return [Fact(k, name, PORT_KEY, "; ".join(p), "observed", line, n)
+            for (k, name), (p, n, line) in found.items()]
+
+
+def facts(text):
+    """Every fact one pasted message states, each tied to one object."""
+    if not text:
+        return []
+    vocab, out, unnamed = case_vocabulary(), [], []
+    for cmd, prompted, body, empty in _segments(text, vocab):
+        command = cmd[0] if cmd else None
+        has_args = bool(command) and len(command.split()) > 1
+        if empty:
+            if (has_args and command.split()[0] in vocab["command_names"]
+                    and not INTERACTIVE_RE.search(command)):
+                out.append(Fact("probe", command, "output", "", "observed", command, cmd[1]))
+            continue
+        target = _target(command, vocab) if command else None
+        rest, pre, table_seen, i = [], [], False, 0
+        while i < len(body):
+            n, line = body[i]
+            if TABLE_HEADER_RE.match(line):
+                header, rows, j = _table_cells(line), [], i + 1
+                while j < len(body) and not TABLE_HEADER_RE.match(body[j][1]):
+                    cells = _row_cells(line, header, body[j][1])
+                    if cells is None:
+                        break
+                    rows.append((*body[j], cells))
+                    j += 1
+                if rows:
+                    out += _table_facts(rows, header, vocab)
+                    table_seen, i = True, j
+                    continue
+            rest.append((n, line))
+            if not table_seen:
+                pre.append((n, line))
+            i += 1
+        records, used = _record_facts(rest, target, vocab)
+        out += records
+        rest = [x for k, x in enumerate(rest) if k not in used]
+        ports = _port_facts(rest, target)
+        out += ports
+        # a command's short answer; a prompt-less command needs an argument that marks it as one
+        short = pre if table_seen else rest
+        if (command and has_args and short and len(short) <= MAX_PROBE_LINES and not records and not ports
+                and (prompted or re.search(r"\s-|[/=]", command))):
+            out.append(Fact("probe", command, "output", "; ".join(_squash(l) for _, l in short),
+                            "observed", command, short[0][0]))
+        elif not records and not ports:
+            words = command.split() if command else []
+            filename = words[-1] if len(words) > 1 and words[0] in vocab["print_commands"] else None
+            out += _config_facts(rest, vocab, filename, unnamed)
+    return out

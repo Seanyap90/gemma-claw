@@ -1,0 +1,136 @@
+{
+ "frozen": true,
+ "gate_pass": true,
+ "raw": {
+  "day37-voting": {
+   "expected": 69,
+   "recovered": 69,
+   "extracted": 386,
+   "wrong_object": [],
+   "missing": [],
+   "state_expected": 19,
+   "state_missing": []
+  },
+  "day35-etcd-restore": {
+   "expected": 26,
+   "recovered": 26,
+   "extracted": 100,
+   "wrong_object": [],
+   "missing": [],
+   "state_expected": 0,
+   "state_missing": []
+  },
+  "day26-netpol": {
+   "expected": 56,
+   "recovered": 56,
+   "extracted": 172,
+   "wrong_object": [],
+   "missing": [],
+   "state_expected": 0,
+   "state_missing": []
+  }
+ },
+ "received": {
+  "day37-voting": {
+   "expected": 69,
+   "recovered": 61,
+   "extracted": 349,
+   "wrong_object": [],
+   "missing": [
+    [
+     "t01",
+     "service",
+     "redis",
+     "Endpoints",
+     "192.168.110.170:6379"
+    ],
+    [
+     "t01",
+     "service",
+     "db",
+     "Endpoints",
+     "192.168.110.169:5432"
+    ],
+    [
+     "t01",
+     "pod",
+     "redis-8569c9b7bd-m9km8",
+     "LABELS",
+     "app=redis,pod-template-hash=8569c9b7bd"
+    ],
+    [
+     "t01",
+     "pod",
+     "result-547cf7d898-klvhp",
+     "LABELS",
+     "app=result,pod-template-hash=547cf7d898"
+    ],
+    [
+     "t01",
+     "pod",
+     "vote-687cc6977d-wtmtv",
+     "LABELS",
+     "app=vote,pod-template-hash=687cc6977d"
+    ],
+    [
+     "t01",
+     "pod",
+     "worker-d579577cc-kx776",
+     "LABELS",
+     "app=worker,pod-template-hash=d579577cc"
+    ],
+    [
+     "t01",
+     "pod",
+     "worker-d579577cc-x7nqh",
+     "LABELS",
+     "app=worker,pod-template-hash=d579577cc"
+    ],
+    [
+     "t01",
+     "pod",
+     "worker-d579577cc-xrmdg",
+     "LABELS",
+     "app=worker,pod-template-hash=d579577cc"
+    ]
+   ],
+   "state_expected": 19,
+   "state_missing": [
+    [
+     "t09",
+     "pod",
+     "result-547cf7d898-klvhp",
+     "LABELS",
+     "app=result,pod-template-hash=547cf7d898",
+     null
+    ],
+    [
+     "t09",
+     "pod",
+     "vote-687cc6977d-wtmtv",
+     "LABELS",
+     "app=vote,pod-template-hash=687cc6977d",
+     null
+    ]
+   ]
+  },
+  "day35-etcd-restore": {
+   "expected": 26,
+   "recovered": 26,
+   "extracted": 100,
+   "wrong_object": [],
+   "missing": [],
+   "state_expected": 0,
+   "state_missing": []
+  },
+  "day26-netpol": {
+   "expected": 56,
+   "recovered": 56,
+   "extracted": 172,
+   "wrong_object": [],
+   "missing": [],
+   "state_expected": 0,
+   "state_missing": []
+  }
+ }
+}

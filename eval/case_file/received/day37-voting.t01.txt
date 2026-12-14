@@ -1,0 +1,135 @@
+[KnowledgeOS: this message was too long, so 110 of its 241 lines were left out (each gap is marked). Kept: the start, the end, and lines that look like errors or stand out from the rest. Do not assume the omitted lines were normal.]
+all my pods are running for the voting app. what should i look for?
+
+ kubectl get deployments
+kubectl get pods -o wide
+kubectl get svc
+kubectl get endpointslices
+kubectl get pods --show-labels
+kubectl get events --sort-by=.metadata.creationTimestamp
+NAME               READY   UP-TO-DATE   AVAILABLE   AGE
+db                 1/1     1            1           17s
+nginx-deployment   2/2     2            2           31h
+redis              1/1     1            1           17s
+result             1/1     1            1           17s
+vote               1/1     1            1           16s
+web                1/1     1            1           8d
+worker             3/3     3            3           16s
+NAME                                READY   STATUS    RESTARTS   AGE   IP                NODE           NOMINATED NODE   READINESS GATES
+db-675f6b969f-nwmps                 1/1     Running   0          17s   192.168.110.169   kind-worker2   <none>           <none>
+nginx-deployment-585c5579f6-7wtwz   1/1     Running   1          31h   192.168.162.153   kind-worker    <none>           <none>
+nginx-deployment-585c5579f6-pj9cx   1/1     Running   1          31h   192.168.110.155   kind-worker2   <none>           <none>
+redis-8569c9b7bd-m9km8              1/1     Running   0          17s   192.168.110.170   kind-worker2   <none>           <none>
+result-547cf7d898-klvhp             1/1     Running   0          16s   192.168.110.172   kind-worker2   <none>           <none>
+vote-687cc6977d-wtmtv               1/1     Running   0          16s   192.168.110.171   kind-worker2   <none>           <none>
+web-99c9fc64f-z6jbk                 1/1     Running   0          32h   192.168.162.148   kind-worker    <none>           <none>
+worker-d579577cc-kx776              1/1     Running   0          16s   192.168.110.173   kind-worker2   <none>           <none>
+worker-d579577cc-x7nqh              1/1     Running   0          16s   192.168.110.174   kind-worker2   <none>           <none>
+worker-d579577cc-xrmdg              1/1     Running   0          16s   192.168.162.162   kind-worker    <none>           <none>
+NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE
+backend      NodePort    10.96.100.119   <none>        80:30002/TCP     9d
+db           ClusterIP   10.96.220.235   <none>        5432/TCP         17s
+frontend     NodePort    10.96.58.232    <none>        80:30001/TCP     9d
+kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP          9d
+redis        ClusterIP   10.96.218.103   <none>        6379/TCP         17s
+result       NodePort    10.96.131.161   <none>        5001:31001/TCP   17s
+vote         NodePort    10.96.79.225    <none>        5000:31000/TCP   16s
+web          ClusterIP   10.96.19.117    <none>        80/TCP           8d
+NAME             ADDRESSTYPE   PORTS     ENDPOINTS         AGE
+backend-vg7gz    IPv4          <unset>   <unset>           9d
+db-mxf99         IPv4          5432      192.168.110.169   17s
+frontend-8vgkn   IPv4          <unset>   <unset>           9d
+kubernetes       IPv4          6443      172.18.0.4        9d
+redis-nc7fv      IPv4          6379      192.168.110.170   17s
+result-klc68     IPv4          <unset>   <unset>           16s
+vote-7h79q       IPv4          8080      192.168.110.171   16s
+web-gklhr        IPv4          80        192.168.162.148   8d
+NAME                                READY   STATUS    RESTARTS   AGE   LABELS
+db-675f6b969f-nwmps                 1/1     Running   0          17s   app=db,pod-template-hash=675f6b969f
+nginx-deployment-585c5579f6-7wtwz   1/1     Running   1          31h   app=nginx,pod-template-hash=585c5579f6
+nginx-deployment-585c5579f6-pj9cx   1/1     Running   1          31h   app=nginx,pod-template-hash=585c5579f6
+[... KnowledgeOS omitted 7 lines here to fit the model's context; ask the learner for them if they matter ...]
+LAST SEEN   TYPE     REASON              OBJECT                         MESSAGE
+[... KnowledgeOS omitted 8 lines here to fit the model's context; ask the learner for them if they matter ...]
+24m         Normal   SuccessfulDelete    replicaset/vote-687cc6977d     Deleted pod: vote-687cc6977d-9qqzp
+[... KnowledgeOS omitted 95 lines here to fit the model's context; ask the learner for them if they matter ...]
+10s         Normal   Created             pod/worker-d579577cc-kx776     Container created
+9s          Normal   Pulled              pod/vote-687cc6977d-wtmtv      Successfully pulled image "dockersamples/examplevotingapp_vote" in 1.319s (2.491s including waiting). Image size: 56948976 bytes.
+9s          Normal   Created             pod/vote-687cc6977d-wtmtv      Container created
+9s          Normal   Started             pod/vote-687cc6977d-wtmtv      Container started
+7s          Normal   Pulled              pod/result-547cf7d898-klvhp    Successfully pulled image "dockersamples/examplevotingapp_result" in 1.343s (3.824s including waiting). Image size: 77422280 bytes.
+7s          Normal   Created             pod/result-547cf7d898-klvhp    Container created
+7s          Normal   Started             pod/result-547cf7d898-klvhp    Container started
+6s          Normal   Started             pod/worker-d579577cc-x7nqh     Container started
+6s          Normal   Created             pod/worker-d579577cc-x7nqh     Container created
+6s          Normal   Pulled              pod/worker-d579577cc-x7nqh     Successfully pulled image "dockersamples/examplevotingapp_worker" in 1.399s (4.408s including waiting). Image size: 80323769 bytes.
+root@ip-10-0-8-76:~/example-voting-app# kubectl describe svc vote
+kubectl describe svc result
+kubectl describe svc redis
+kubectl describe svc db
+Name:                     vote
+Namespace:                default
+Labels:                   app=vote
+Annotations:              <none>
+Selector:                 app=vote
+Type:                     NodePort
+IP Family Policy:         SingleStack
+IP Families:              IPv4
+IP:                       10.96.79.225
+IPs:                      10.96.79.225
+Port:                     vote-service  5000/TCP
+TargetPort:               8080/TCP
+NodePort:                 vote-service  31000/TCP
+Endpoints:                192.168.110.171:8080 [KnowledgeOS: 2 more lines like this one, differing only in numbers/ids, collapsed]
+Session Affinity:         None
+External Traffic Policy:  Cluster
+Internal Traffic Policy:  Cluster
+Events:                   <none>
+Name:                     result
+Namespace:                default
+Labels:                   app=result
+Annotations:              <none>
+Selector:                 app=results
+Type:                     NodePort
+IP Family Policy:         SingleStack
+IP Families:              IPv4
+IP:                       10.96.131.161
+IPs:                      10.96.131.161
+Port:                     result-service  5001/TCP
+TargetPort:               80/TCP
+NodePort:                 result-service  31001/TCP
+Endpoints:
+Session Affinity:         None
+External Traffic Policy:  Cluster
+Internal Traffic Policy:  Cluster
+Events:                   <none>
+Name:                     redis
+Namespace:                default
+Labels:                   app=redis
+Annotations:              <none>
+Selector:                 app=redis
+Type:                     ClusterIP
+IP Family Policy:         SingleStack
+IP Families:              IPv4
+IP:                       10.96.218.103
+IPs:                      10.96.218.103
+Port:                     redis-service  6379/TCP
+TargetPort:               6379/TCP
+Session Affinity:         None
+Internal Traffic Policy:  Cluster
+Events:                   <none>
+Name:                     db
+Namespace:                default
+Labels:                   app=db
+Annotations:              <none>
+Selector:                 app=db
+Type:                     ClusterIP
+IP Family Policy:         SingleStack
+IP Families:              IPv4
+IP:                       10.96.220.235
+IPs:                      10.96.220.235
+Port:                     db-service  5432/TCP
+TargetPort:               5432/TCP
+Session Affinity:         None
+Internal Traffic Policy:  Cluster
+Events:                   <none>

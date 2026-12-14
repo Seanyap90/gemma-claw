@@ -1,0 +1,13 @@
+{
+ "_comment": "P2 offline gate: the meanings the relation engine must compute on Day 37, per paste turn, from the merged facts (written before the engine; frozen by p2_expected.lock). A meaning is identified by (rule, subject object, the value at fault). 'from'..'to' = paste turns where it must be present (inclusive); outside that range it must be absent. Day 26 / Day 35: no expected list; every meaning emitted there is adjudicated by reading the facts (0 wrong allowed).",
+ "day37-voting": [
+  {"what": "Service result selects app=results; no pod has it; nearest pod label app=result", "rule": "service-selects-pods", "subject": "result", "value": "app=results", "near": "app=result", "from": 1, "to": 9},
+  {"what": "Service vote targetPort 8080; its pods (deployment vote) listen on 80 (known from t04)", "rule": "service-port-reaches-pods", "subject": "vote", "value": "8080", "other": "80", "from": 4, "to": 9},
+  {"what": "NetworkPolicy access-redis admits from app=frontend; no pod has it", "rule": "policy-from-selects-pods", "subject": "access-redis", "value": "app=frontend", "from": 7, "to": 9}
+ ],
+ "must_not": [
+  "any meaning about a Service whose selector matches a pod (redis, db, vote at all turns; result from t10)",
+  "a port meaning for result (targetPort 80 = listens 80)",
+  "a policy meaning once the policy admits app=vote; app=worker (t10+)"
+ ]
+}

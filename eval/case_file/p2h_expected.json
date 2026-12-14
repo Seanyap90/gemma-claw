@@ -1,0 +1,11 @@
+{
+ "_comment": "P2 'holds' lines (written before the code; frozen by p2h_expected.lock). For an object with at least one broken relation, the relations of that SAME object that hold are stated too. Day 37 paste turns; from..to inclusive; absent outside. Failing meanings stay exactly as p2_expected.json.",
+ "day37-voting": [
+  {"what": "networkpolicy access-redis podSelector app=redis selects the redis pod (its from-selector is broken)", "rule": "policy-selects-pods", "subject": "access-redis", "value": "app=redis", "from": 7, "to": 9},
+  {"what": "service vote selector app=vote selects the vote pod (its port is broken; known from t04)", "rule": "service-selects-pods", "subject": "vote", "value": "app=vote", "from": 4, "to": 9}
+ ],
+ "must_not": [
+  "a holds line for an object with no broken relation (redis, db, and result's port: unknowable while its selector is broken)",
+  "any holds line from t10 on (nothing broken)"
+ ]
+}

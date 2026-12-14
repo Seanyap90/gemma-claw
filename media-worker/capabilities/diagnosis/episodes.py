@@ -11,6 +11,7 @@ it from the recent-turns window alone.
 import json
 import time
 
+from . import flags
 from .parse import KV
 
 EPISODES_DDL = """
@@ -27,6 +28,42 @@ MAX_TURNS = 12
 # An episode older than this is a different attempt: it is not merged into a
 # new turn, so an unrelated question later never inherits stale evidence.
 EPISODE_TTL_S = 2 * 3600
+# With the case file on, an episode lives as long as its conversation: a note's
+# chat until "Clear chat" deletes it (delete_note_episode), a library chat's key
+# is new for every conversation. Folder/scope keys are reused for ever and have
+# no clear, so they keep the TTL.
+CONVERSATION_KEY_PREFIXES = ("note-", "corpus-")
+# The case file is not part of the MAX_TURNS window (a fact from turn 1 must
+# still be there at turn 13); it is bounded by facts, oldest turn dropped first.
+MAX_CASE_FACTS = 1500
+MAX_CASE_VALUE = 400
+MAX_CASE_HISTORY = 3
+
+
+def ttl_for(key):
+    if flags.case_file() and key.startswith(CONVERSATION_KEY_PREFIXES):
+        return None
+    return EPISODE_TTL_S
+
+
+def merge_case(case, facts, turn):
+    """Latest value wins per (object, key, source); earlier values are kept in
+    `history`. Returns the new case dict: {"turns": n, "facts": [...]}."""
+    by_id = {tuple(f["id"]): f for f in case.get("facts", [])}
+    for f in facts:
+        value = f.value[:MAX_CASE_VALUE]
+        # nothing says a later unnamed document is the same file, so it replaces nothing
+        ident = f.ident() + ((turn,) if f.shape == "unnamed" else ())
+        old = by_id.get(ident)
+        history = old["history"] if old else []
+        if old and old["value"] != value:
+            history = (history + [{"value": old["value"], "turn": old["turn"]}])[-MAX_CASE_HISTORY:]
+        by_id[ident] = {"id": list(ident), "kind": f.kind, "object": f.name, "key": f.key,
+                            "value": value, "turn": turn, "source": f.source,
+                            "line": f.line[:MAX_CASE_VALUE], "history": history,
+                            "table": f.shape.startswith("table ")}
+    kept = sorted(by_id.values(), key=lambda x: x["turn"])[-MAX_CASE_FACTS:]
+    return {"turns": turn, "facts": kept}
 
 
 def note_conversation_key(note_id):
@@ -82,6 +119,10 @@ class Episode:
                 return t["artifact_texts"]
         return []
 
+    def case_facts(self):
+        """The case file: one entry per (object, key, source), with its turn."""
+        return self.data.get("case", {}).get("facts", [])
+
     def findings(self):
         return [f for t in self.data.get("turns", []) for f in t.get("findings", [])]
 
@@ -127,11 +168,14 @@ class EpisodeStore:
         if not row:
             return None
         ts = now if now is not None else time.time()
-        if ts * 1000 - row[1] > EPISODE_TTL_S * 1000:
+        ttl = ttl_for(key)
+        if ttl is not None and ts * 1000 - row[1] > ttl * 1000:
             return None
         return Episode(json.loads(row[0]))
 
-    def record(self, key, parsed, findings, now=None, keep_artifact_text=False):
+    def record(self, key, parsed, findings, now=None, keep_artifact_text=False, case_facts=None):
+        """case_facts (case file on): this turn's facts, merged into the case. An
+        empty list still counts the turn, so turn numbers match the chat's."""
         ts = int((now if now is not None else time.time()) * 1000)
         turn = {
             "at": ts,
@@ -150,12 +194,18 @@ class EpisodeStore:
             if row:
                 data = json.loads(row[0])
                 data["turns"] = (data.get("turns", []) + [turn])[-MAX_TURNS:]
+                if case_facts is not None:
+                    case = data.get("case", {})
+                    data["case"] = merge_case(case, case_facts, case.get("turns", 0) + 1)
                 conn.execute("UPDATE diagnosis_episodes SET raw_json=?, updated_at=? WHERE conversation_key=?",
                              (json.dumps(data), ts, key))
             else:
+                data = {"turns": [turn]}
+                if case_facts is not None:
+                    data["case"] = merge_case({}, case_facts, 1)
                 conn.execute("INSERT INTO diagnosis_episodes (id, conversation_key, note_id, created_at, "
                              "updated_at, raw_json) VALUES (?,?,?,?,?,?)",
-                             (f"ep-{key}"[:120], key, None, ts, ts, json.dumps({"turns": [turn]})))
+                             (f"ep-{key}"[:120], key, None, ts, ts, json.dumps(data)))
             conn.commit()
         finally:
             self._close(conn)

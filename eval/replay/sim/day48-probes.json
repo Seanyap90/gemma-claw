@@ -1,0 +1,14 @@
+{
+ "_comment": "Probes on run-001 note failures (not part of the frozen suite). p04q = t04 paste + an explicit question sentence; p08n = t08 without the URL. Fresh context per turn.",
+ "source_id": "roc8gzDeSmE",
+ "turns": [
+  {
+   "id": "p04q-tcpdump-with-question",
+   "message": "worker 2 (10.0.1.12) still cannot reach typha on the master (10.0.1.10) port 5473 even though 179 works. why does tcpdump show 0 packets and what do i fix?\n\non the master typha is listening:\nroot@ip-10-0-1-10:~# ss -lntp | grep ':5473'\nLISTEN 0      4096               *:5473             *:*    users:((\"calico\",pid=3339,fd=7))\n\ni ran tcpdump -ni ens5 'host 10.0.1.12 and tcp port 5473' on the master while running nc from worker 2:\n0 packets captured\n0 packets received by filter\n0 packets dropped by kernel\nroot@ip-10-0-1-10:~# nc -zv -w 3 127.0.0.1 5473\nnc -zv -w 3 10.0.1.10 5473\nConnection to 127.0.0.1 5473 port [tcp/*] succeeded!\nConnection to 10.0.1.10 5473 port [tcp/*] succeeded!\nroot@ip-10-0-1-10:~# kubectl get hostendpoints -o wide\nkubectl get globalnetworkpolicies -o wide\nkubectl get networkpolicies -A\nNo resources found\nNo resources found\nNo resources found"
+  },
+  {
+   "id": "p08n-purpose-no-url",
+   "message": "can you tell me the purpose for each step of this day 48 lab, from deploying the app to deleting the ingress?"
+  }
+ ]
+}

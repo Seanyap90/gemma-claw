@@ -19,6 +19,21 @@ import {
   wantsTroubleshooting,
   sessionKeyForNote,
   sessionKeyForScope,
+  prepareLearnerText,
+  collapseRepeatedLines,
+  capLearnerText,
+  anomalousRows,
+  estimatePasteTokens,
+  PASTE_MAX_TOKENS,
+  namedSources,
+  corpusAnchor,
+  clearCorpusAnchors,
+  isContextOverflow,
+  TOO_LONG_TEXT,
+  wholeSourceFits,
+  isPasteOnly,
+  withPasteOnlyAsk,
+  PASTE_ONLY_ASK,
 } from "./noteChat";
 import type { CkoRetrieveResult } from "../cko/client";
 import { ckoRetrieve, CkoError, ckoRunReasoningCapability, ckoPollCapabilityRun } from "../cko/client";
@@ -780,5 +795,201 @@ describe("whole-source context (ADR-RS2)", () => {
     expect(citedChunks("no citations", "s", chunks)).toEqual([]);
     const withSlide = [...chunks, { ...chunk(9, "[01:20]", "slide"), content_type: "visual" }];
     expect(citedChunks("at [01:30]", "s", withSlide).map((c) => c.chunk_index).sort()).toEqual([2, 9]);
+  });
+});
+
+
+describe("learner-text budget (Day 35 sim: a normal log paste overflowed the context)", () => {
+  const logLine = (i: number, kind: string) =>
+    `E1205 17:${String(10 + i).padStart(2, "0")}:58.066181       1 checker.go:108] "Cache consistency check failed" ` +
+    `group="" resource="${kind}" resourceVersion="${402189 + i * 97}" etcdDigest="abb884b86c5b${i}b7f" cacheDigest="6bfe1250a110a${i}b0"`;
+  const log = Array.from({ length: 60 }, (_, i) => logLine(i, ["pods", "deployments", "leases"][i % 3])).join("\n");
+
+  it("leaves an ordinary paste byte-identical", () => {
+    const yaml = ["apiVersion: v1", "kind: Service", "spec:", "  ports:",
+      ...Array.from({ length: 40 }, (_, i) => `  - nodePort: ${30001 + i}`)].join("\n");
+    expect(prepareLearnerText(yaml)).toEqual({ text: yaml, collapsedLines: 0, omittedLines: 0 });
+  });
+
+  it("collapses long lines that differ only in numbers/ids, keeping the first of each with a count", () => {
+    const { text, collapsed } = collapseRepeatedLines(log);
+    expect(text.split("\n")).toHaveLength(3);
+    expect(collapsed).toBe(57);
+    expect(text).toContain('resource="pods"');
+    expect(text).toContain("19 more lines like this one");
+  });
+
+  it("never collapses short lines, even when they repeat with different numbers", () => {
+    const ports = Array.from({ length: 10 }, (_, i) => `    nodePort: ${30001 + i}`).join("\n");
+    expect(collapseRepeatedLines(ports).text).toBe(ports);
+  });
+
+  it("caps an oversized paste to head + tail + error lines, marking every cut", () => {
+    const lines = Array.from({ length: 4000 }, (_, i) => `line ${i} some ordinary output text here ${i * 7}`);
+    lines[2000] = "Error: the deciding line in the middle";
+    const { text, omitted } = capLearnerText(lines.join("\n"), 2_000);
+    expect(estimatePasteTokens(text)).toBeLessThan(2_000 * 1.1);
+    expect(text.split("\n")[1].startsWith("line 0 ")).toBe(true);
+    expect(text.endsWith(`${3999 * 7}`)).toBe(true);
+    expect(text).toContain("Error: the deciding line in the middle");
+    expect(text).toContain("KnowledgeOS omitted");
+    expect(omitted).toBeGreaterThan(3000);
+  });
+
+  it("keeps the one row of a big table that stands out, and says lines were left out", () => {
+    const names = "abcdefghijklmnopqrstuvwxyz";
+    const rows = ["NAMESPACE  NAME  READY  STATUS  RESTARTS  AGE"];
+    for (let i = 0; i < 400; i++)
+      rows.push(`default  web-${names[i % 26]}${names[(i * 7) % 26]}${names[(i * 3) % 26]}x${names[(i * 11) % 26]}  1/1  Running  0  ${i % 30}d`);
+    rows[200] = "default  payments-ktzfp  0/1  ErrImagePull  0  3m";
+    expect(anomalousRows(rows)).toContain(200);
+    const { text } = capLearnerText(rows.join("\n"), 1_000);
+    expect(text).toContain("payments-ktzfp  0/1  ErrImagePull");
+    expect(text.startsWith("[KnowledgeOS: this message was too long")).toBe(true);
+  });
+
+  it("finds nothing anomalous in a uniform table or in prose", () => {
+    const rows = Array.from({ length: 50 }, (_, i) => `ns  pod-${i}abc  1/1  Running  0  5d`);
+    expect(anomalousRows(rows)).toEqual([]);
+    expect(anomalousRows(["just some prose here", "and more"])).toEqual([]);
+  });
+
+  it("prepareLearnerText collapses, then caps, and reports both", () => {
+    const big = Array.from({ length: 3000 }, (_, i) => `row ${i} ${"x".repeat(i % 7)} value=${i}`).join("\n");
+    const p = prepareLearnerText(big);
+    expect(estimatePasteTokens(p.text)).toBeLessThan(PASTE_MAX_TOKENS * 1.1);
+    expect(p.omittedLines).toBeGreaterThan(0);
+  });
+
+  it("recognises llama-server's overflow error and nothing else", () => {
+    expect(isContextOverflow(new Error("error, Context size has been exceeded."))).toBe(true);
+    expect(isContextOverflow(new Error("socket closed"))).toBe(false);
+  });
+
+  it("whole source is dropped for passages when source + paste no longer fit", () => {
+    expect(wholeSourceFits("b".repeat(40_000), "q", [])).toBe(true);
+    expect(wholeSourceFits("b".repeat(40_000), "x".repeat(20_000), [])).toBe(false);
+  });
+
+  it("retries once with less material on a context overflow, then answers", async () => {
+    const client = new FakeClient();
+    let calls = 0;
+    client.chatSend = (params: ChatSendParams, onEvent: (ev: ChatEvent) => void) => {
+      calls++;
+      client.lastParams = params;
+      if (calls === 1) onEvent({ type: "error", message: "error, Context size has been exceeded." } as ChatEvent);
+      else { onEvent({ type: "text_delta", text: "ok" } as ChatEvent); onEvent({ type: "done" } as ChatEvent); }
+      return 1;
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await askAboutCorpus(client as any, log, "corpus-retry");
+    expect(calls).toBe(2);
+    expect(r.text).toBe("ok");
+    expect(r.learnerTextTrimmed?.collapsedLines).toBe(57);
+  });
+
+  it("gives a plain 'too long' message when the retry overflows too", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "error", message: "error, Context size has been exceeded." } as ChatEvent]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await askAboutCorpus(client as any, "q", "corpus-retry-2");
+    expect(r.text).toBe(TOO_LONG_TEXT);
+    expect(r.degraded).toBe(true);
+  });
+
+  it("does not retry on other errors", async () => {
+    const client = new FakeClient();
+    client.script([{ type: "error", message: "boom" } as ChatEvent]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await expect(askAboutCorpus(client as any, "q", "corpus-retry-3")).rejects.toThrow("boom");
+  });
+});
+
+describe("whole-source template keeps the instructor's screen apart from the learner's (Day 35)", () => {
+  it("labels the source as the instructor's and limits Your setup to the learner's own text", () => {
+    const t = r1WholeSourceQuestion("s", "Master-->k get po\nNo resources found", "", "my output");
+    expect(t).toContain("INSTRUCTOR'S video");
+    expect(t).toContain('Write to the learner directly as "you"');
+    expect(t).toContain("Quote only from those under **Your setup:**");
+    expect(t.indexOf("</source>")).toBeLessThan(t.indexOf("Quote only from those"));
+    expect(t.indexOf("Quote only from those")).toBeLessThan(t.indexOf("Question: my output"));
+  });
+});
+
+describe("library-chat source anchor (Day 35: bare-question retrieval found Day 8, not Day 35)", () => {
+  const sources = [
+    { sourceId: "R2wuFCYgnm4", title: "Day 35/40 - Kubernetes ETCD Backup And Restore Explained" },
+    { sourceId: "aaaaaaaaaaa", title: "Day 3/40 - Multi Stage Docker Build" },
+    { sourceId: "IL448T6r8H4", title: "CKA Question 15 - Troubleshooting: kube-apiserver Down?" },
+    { sourceId: "pdfb-1", title: "Certified Kubernetes Administrator (CKA) Study Guide" },
+  ];
+  afterEach(() => clearCorpusAnchors());
+
+  it("finds a lesson named by its series label + number, in prose or a URL", () => {
+    expect(namedSources("https://github.com/x/CKA-2024/blob/main/Resources/Day35/task.md", sources)).toEqual(["R2wuFCYgnm4"]);
+    expect(namedSources("in day 35 step 13 my deployment", sources)).toEqual(["R2wuFCYgnm4"]);
+    expect(namedSources("question 15 says the apiserver is down", sources)).toEqual(["IL448T6r8H4"]);
+    expect(namedSources("see https://youtu.be/R2wuFCYgnm4", sources)).toEqual(["R2wuFCYgnm4"]);
+  });
+
+  it("does not match other numbers or words that merely contain the label", () => {
+    expect(namedSources("Day 3 build failed", sources)).toEqual(["aaaaaaaaaaa"]);
+    expect(namedSources("today 35 pods are missing", sources)).toEqual([]);
+    expect(namedSources("Day 350 of my streak", sources)).toEqual([]);
+    expect(namedSources("no lesson here", sources)).toEqual([]);
+  });
+
+  it("sticks for the session, is recovered from history, and moves when another lesson is named", () => {
+    expect(corpusAnchor("k1", "Resources/Day35/task.md step 13", [], sources)).toEqual(["R2wuFCYgnm4"]);
+    expect(corpusAnchor("k1", "kubectl get pods -> No resources found", [], sources)).toEqual(["R2wuFCYgnm4"]);
+    expect(corpusAnchor("k2", "no name", [{ role: "user", content: "about day 35" }], sources)).toEqual(["R2wuFCYgnm4"]);
+    expect(corpusAnchor("k1", "now question 15", [], sources)).toEqual(["IL448T6r8H4"]);
+    expect(corpusAnchor("k3", "anything", [], [])).toEqual([]);
+  });
+
+  it("anchored retrieval takes the named lesson first, then the wider library, in the prompt", async () => {
+    const hit = (id: string, i: number): CkoRetrieveResult =>
+      ({ source_id: id, timestamp: null, content_type: "transcript", text: `${id}-${i}`, frame_path: null, chunk_index: i });
+    mockCkoRetrieve.mockImplementation(async (_q, opts) =>
+      opts?.sourceIds ? [hit("R2wuFCYgnm4", 25), hit("R2wuFCYgnm4", 22)] : [hit("oe2zjRb51F0", 18), hit("R2wuFCYgnm4", 25)]);
+    const client = new FakeClient();
+    client.script([{ type: "done" } as ChatEvent]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await askAboutCorpus(client as any, "Resources/Day35/task.md step 13", "corpus-anchor", [], undefined, sources);
+    const text = client.lastParams!.text;
+    expect(text).toContain('name "Day 35/40 - Kubernetes ETCD Backup And Restore Explained"');
+    expect(text.indexOf("R2wuFCYgnm4-25")).toBeLessThan(text.indexOf("oe2zjRb51F0-18"));
+    expect(text.match(/R2wuFCYgnm4-25/g)).toHaveLength(1);
+  });
+});
+
+describe("paste-only ask (Day 48 sim t04: a bare paste got a recap of the video)", () => {
+  const t04 =
+    "on the master typha is listening:\nroot@ip-10-0-1-10:~# ss -lntp | grep ':5473'\n" +
+    "LISTEN 0      4096               *:5473             *:*    users:((\"calico\",pid=3339,fd=7))\n\n" +
+    "i ran tcpdump on the master while running nc from worker 2:\n0 packets captured\n" +
+    "root@ip-10-0-1-10:~# nc -zv -w 3 127.0.0.1 5473\nConnection to 127.0.0.1 5473 port [tcp/*] succeeded!";
+
+  it("fires on pasted output whose own words ask nothing", () => {
+    expect(isPasteOnly(t04)).toBe(true);
+    expect(isPasteOnly("after adding 5473:\n\nnc: connect to 10.0.1.11 port 30082 (tcp) timed out")).toBe(true);
+  });
+
+  it("never fires on a request, with or without a question mark", () => {
+    expect(isPasteOnly("can you tell me the purpose for each step:\n# Step 1\nkubectl apply -f app.yaml")).toBe(false);
+    expect(isPasteOnly("why is this failing\nnc: connect to 10.0.1.11 port 5473 (tcp) timed out")).toBe(false);
+    expect(isPasteOnly("tell me all 3 resources to be edited")).toBe(false);
+    expect(isPasteOnly("i added 179 to the security group")).toBe(false); // prose only, no output
+  });
+
+  it("appends the ask only when the flag is on", () => {
+    const base = getEnginePrefs();
+    mockPrefs.mockReturnValue({ ...base, pasteOnlyAskEnabled: false });
+    expect(withPasteOnlyAsk(t04)).toBe(t04);
+    mockPrefs.mockReturnValue({ ...base, pasteOnlyAskEnabled: true });
+    expect(withPasteOnlyAsk(t04)).toBe(`${t04}\n\n${PASTE_ONLY_ASK}`);
+    expect(withPasteOnlyAsk("what does 0 packets mean?\n0 packets captured")).toBe("what does 0 packets mean?\n0 packets captured");
+    mockPrefs.mockReset();
+    mockPrefs.mockImplementation(() => ({ ...base }));
   });
 });

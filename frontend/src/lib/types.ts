@@ -385,4 +385,8 @@ export interface EnginePrefs {
   verifyAgainstLearnerMessageEnabled: boolean;
   /* ADR-RS2: a note whose whole source fits the budget is sent whole; off = top-8 only. */
   wholeSourceContextEnabled: boolean;
+  /* Day 48 sim (eval/runs/sim-day48-gateway): a whole-source note turn that is only pasted output, with no
+     request in the learner's words, got a recap of the video. On = such a turn gets an explicit ask appended
+     in the whole-source prompt only (retrieval and decide keep the learner's text). Default off until gated. */
+  pasteOnlyAskEnabled: boolean;
 }
