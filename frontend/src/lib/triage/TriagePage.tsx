@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../app";
+import DrillTab from "./DrillTab";
 import MapTab from "./MapTab";
 import PackTab from "./PackTab";
 import { triageFamilies, triagePacks, TriageUnavailable } from "./client";
@@ -84,7 +85,7 @@ export default function TriagePage() {
       ) : prefs.tab === "map" ? (
         <MapTab data={data} noteBySource={noteBySource} />
       ) : prefs.tab === "drill" ? (
-        <p className="text-ink-muted">Drills arrive with the next step (TR-3-6).</p>
+        <DrillTab pack={data.pack} data={data} />
       ) : (
         <PackTab pack={data.pack} onChanged={() => setReloadKey((k) => k + 1)} />
       )}

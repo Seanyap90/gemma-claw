@@ -1,6 +1,6 @@
 /* API client over the existing /cko proxy (ckoFetch adds the key; no proxy change). */
 import { ckoFetch, CkoError } from "../cko/client";
-import type { TriageAnchor, TriageFamilies, TriageLintIssue, TriagePackSummary, TriageRow } from "./types";
+import type { TriageDrill, TriageGrade, TriageAnchor, TriageFamilies, TriageLintIssue, TriagePackSummary, TriageRow } from "./types";
 
 /* Every triage call can fail because media-worker is stopped or runs an image without the vertical:
    callers show one clear state for that, never a crash. */
@@ -65,3 +65,10 @@ export const triageStartDraft = (body: { source_id?: string; text?: string; tria
 /* lint issues for every row of a pack (POST because it computes; nothing is stored) */
 export const triageLint = async (pack: string): Promise<TriageLintIssue[]> =>
   (await sendJson<{ issues: TriageLintIssue[] }>(`/triage/lint?pack=${encodeURIComponent(pack)}`, "POST", {})).data.issues ?? [];
+
+export const triageDrills = (pack: string, opts: { family?: string; stage: number; n: number }) =>
+  getJson<{ seed: string; drills: TriageDrill[] }>(
+    `/triage/drills?pack=${encodeURIComponent(pack)}&stage=${opts.stage}&n=${opts.n}${opts.family ? `&family=${encodeURIComponent(opts.family)}` : ""}`);
+
+export const triageGrade = (pack: string, drillId: string, answer: unknown, ms: number) =>
+  sendJson<TriageGrade & { error?: string }>("/triage/drills/grade", "POST", { pack, drill_id: drillId, answer, ms });

@@ -70,3 +70,31 @@ export interface TriageAnchor {
 
 /* a draft from draft_triage_rows: a row plus the lint issues the stage found */
 export type TriageDraft = TriageRow & { lint_issues?: TriageLintIssue[] };
+
+export interface TriageCardRow {
+  id: string;
+  rank: number;
+  cause: string;
+  proves_it: string[];
+}
+
+interface DrillBase {
+  id: string;
+  prompt: string;
+  card?: TriageCardRow[];
+}
+export type TriageDrill =
+  | (DrillBase & { type: "A"; paste: string; options: Array<{ id: string; cause: string }> })
+  | (DrillBase & { type: "B"; family: string })
+  | (DrillBase & {
+      type: "C";
+      pastes: Array<{ slot: number; text: string }>;
+      options: Array<{ id: string; cause: string }>;
+      differences: string[];
+    });
+
+export interface TriageGrade {
+  correct: boolean;
+  expected: Record<string, unknown>;
+  deciding_line: string | null;
+}
