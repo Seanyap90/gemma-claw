@@ -1,0 +1,9 @@
+{
+ "pack": "kubernetes",
+ "seed_version": 1,
+ "layers": [],
+ "aliases": {
+  "k": "kubectl"
+ },
+ "rows": []
+}

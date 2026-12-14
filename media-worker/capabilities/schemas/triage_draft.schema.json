@@ -1,0 +1,95 @@
+{
+  "type": "object",
+  "properties": {
+    "triage_rows": {
+      "type": "array",
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "properties": {
+          "family": {
+            "type": "string"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "symptom": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "proves_it": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "contains",
+                    "absent"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "within": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "text"
+              ]
+            }
+          },
+          "next_command": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string"
+            }
+          },
+          "fix": {
+            "type": "string"
+          },
+          "examples": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          }
+        },
+        "required": [
+          "family",
+          "layer",
+          "rank",
+          "symptom",
+          "cause",
+          "proves_it",
+          "next_command",
+          "fix",
+          "examples"
+        ]
+      }
+    }
+  },
+  "required": [
+    "triage_rows"
+  ]
+}

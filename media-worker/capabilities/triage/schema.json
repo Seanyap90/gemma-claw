@@ -1,0 +1,30 @@
+{
+  "$comment": "Row schema (spec 4.1). Validated by store.validate_row, a small JSON-Schema-subset checker (type, required, enum, properties, items, minItems, minimum, oneOf-by-kind) because the image carries no jsonschema package.",
+  "type": "object",
+  "required": ["id", "pack", "status", "layer", "family", "rank", "symptom", "cause", "proves_it", "next_command", "fix", "verify", "docs", "sources", "examples"],
+  "properties": {
+    "id": {"type": "string", "minLength": 3},
+    "pack": {"type": "string", "minLength": 1},
+    "version": {"type": "integer", "minimum": 1},
+    "status": {"type": "string", "enum": ["draft", "active", "quarantined", "retired"]},
+    "layer": {"type": "string", "minLength": 1},
+    "family": {"type": "string", "minLength": 1},
+    "rank": {"type": "integer", "minimum": 1},
+    "symptom": {"type": "string", "minLength": 1},
+    "cause": {"type": "string", "minLength": 1},
+    "proves_it": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind"], "kinds": {
+      "contains": {"required": ["text"]},
+      "regex": {"required": ["pattern"]},
+      "field": {"required": ["key", "equals"]},
+      "absent": {"required": ["text", "within"]}
+    }}},
+    "confused_with": {"type": "array", "items": {"type": "object", "required": ["row", "differs"]}},
+    "next_command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "fix": {"type": "string", "minLength": 1},
+    "verify": {"type": "string"},
+    "docs": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["url", "title", "version"]}},
+    "sources": {"type": "array", "items": {"type": "object", "required": ["source_id", "t_sec", "quote"]}},
+    "examples": {"type": "array", "items": {"type": "object", "required": ["text", "from"]}},
+    "family_meta": {"type": "object"}
+  }
+}

@@ -6251,6 +6251,9 @@ app.register_blueprint(_learning.routes.bp)
 # goclaw's H1 context provider. Same single-entry-point bootstrap (ADR-28).
 import capabilities.diagnosis as _diagnosis  # noqa: E402
 app.register_blueprint(_diagnosis.routes.bp)
+# TR-1-7 (TRIAGE-BACKLOG.md): the triage vertical -- /triage/*. Same single-entry-point bootstrap.
+import capabilities.triage as _triage  # noqa: E402
+app.register_blueprint(_triage.routes.bp)
 
 
 if __name__ == "__main__":

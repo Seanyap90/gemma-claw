@@ -15,6 +15,8 @@ import { applyTheme, getTheme } from "./lib/theme";
 // effects only; deleting src/lib/learning/ breaks compilation here and
 // nowhere deeper (the extraction-readiness test in spec §5).
 import "./lib/learning";
+// Triage vertical (TRIAGE-SPEC ADR-TR1): same single-import posture; deleting src/lib/triage/ breaks compilation here only.
+import "./lib/triage";
 
 applyTheme(getTheme());
 

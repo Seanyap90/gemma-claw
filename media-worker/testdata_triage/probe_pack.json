@@ -1,0 +1,360 @@
+{
+ "pack": "probe",
+ "seed_version": 1,
+ "layers": [
+  "workload"
+ ],
+ "aliases": {
+  "k": "kubectl"
+ },
+ "rows": [
+  {
+   "id": "pending/insufficient-resources",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "pending",
+   "rank": 1,
+   "symptom": "Pod stays Pending",
+   "cause": "insufficient resources",
+   "proves_it": [
+    {
+     "kind": "regex",
+     "pattern": "Insufficient (cpu|memory)"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl describe node"
+   ],
+   "fix": "lower requests",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "Insufficient (cpu|memory)"
+    }
+   ],
+   "examples": [
+    {
+     "text": "My pod web-7d9 stays Pending.\n$ kubectl describe pod web-7d9\n...\nEvents:\n  Warning  FailedScheduling  12s  default-scheduler  0/3 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 2 Insufficient cpu. preemption: 0/3 nodes are available: 1 Preemption is not helpful for scheduling, 2 No preemption victims found for incoming pod.",
+     "from": "authored"
+    }
+   ],
+   "family_meta": {
+    "first_command": [
+     "kubectl describe pod"
+    ]
+   }
+  },
+  {
+   "id": "pending/taint",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "pending",
+   "rank": 2,
+   "symptom": "Pod stays Pending",
+   "cause": "untolerated taint on every candidate node",
+   "proves_it": [
+    {
+     "kind": "regex",
+     "pattern": "untolerated taint \\{(?!node-role)"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl describe node"
+   ],
+   "fix": "add a toleration",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "untolerated taint \\{(?!node-role)"
+    }
+   ],
+   "examples": [
+    {
+     "text": "Pending pod gpu-job-x.\n$ kubectl describe pod gpu-job-x\nEvents:\n  Warning  FailedScheduling  8s  default-scheduler  0/4 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 3 node(s) had untolerated taint {dedicated: gpu}. preemption: 0/4 nodes are available: 4 Preemption is not helpful for scheduling.",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "pending/selector",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "pending",
+   "rank": 3,
+   "symptom": "Pod stays Pending",
+   "cause": "nodeSelector or affinity mismatch",
+   "proves_it": [
+    {
+     "kind": "contains",
+     "text": "didn't match Pod's node affinity/selector"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl get nodes --show-labels"
+   ],
+   "fix": "fix the label or selector",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "didn't match Pod's node affinity/selector"
+    }
+   ],
+   "examples": [
+    {
+     "text": "Pod api-0 is Pending.\n$ kubectl describe pod api-0\n...\nNode-Selectors:  disktype=ssd\n...\nEvents:\n  Warning  FailedScheduling  30s  default-scheduler  0/2 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 1 node(s) didn't match Pod's node affinity/selector.",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "pending/pvc",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "pending",
+   "rank": 4,
+   "symptom": "Pod stays Pending",
+   "cause": "unbound PVC",
+   "proves_it": [
+    {
+     "kind": "contains",
+     "text": "unbound immediate PersistentVolumeClaims"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl get pvc"
+   ],
+   "fix": "create a matching PV",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "unbound immediate PersistentVolumeClaims"
+    }
+   ],
+   "examples": [
+    {
+     "text": "db-0 won't start, it's Pending.\n$ kubectl describe pod db-0\nVolumes:\n  data:\n    Type: PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)\n    ClaimName: data-db-0\nEvents:\n  Warning  FailedScheduling  20s  default-scheduler  0/3 nodes are available: pod has unbound immediate PersistentVolumeClaims. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling.",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "pending/no-scheduler",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "pending",
+   "rank": 5,
+   "symptom": "Pod stays Pending",
+   "cause": "no scheduler",
+   "proves_it": [
+    {
+     "kind": "contains",
+     "text": "Pending"
+    },
+    {
+     "kind": "absent",
+     "text": "FailedScheduling",
+     "within": "Events:"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl get pods -n kube-system"
+   ],
+   "fix": "fix the scheduler manifest",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "Pending"
+    }
+   ],
+   "examples": [
+    {
+     "text": "I created a pod nginx and it has been Pending for 5 minutes.\n$ kubectl get pod nginx -o wide\nNAME    READY   STATUS    RESTARTS   AGE   IP       NODE     NOMINATED NODE\nnginx   0/1     Pending   0          5m    <none>   <none>   <none>\n$ kubectl describe pod nginx | tail -3\nQoS Class:       BestEffort\nTolerations:     node.kubernetes.io/not-ready:NoExecute op=Exists for 300s\nEvents:          <none>",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "crash/app-error",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "crash",
+   "rank": 1,
+   "symptom": "CrashLoopBackOff",
+   "cause": "application error on start",
+   "proves_it": [
+    {
+     "kind": "contains",
+     "text": "FATAL"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl logs --previous"
+   ],
+   "fix": "fix the config",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "FATAL"
+    }
+   ],
+   "examples": [
+    {
+     "text": "api-6c restarts all the time.\n$ kubectl logs api-6c --previous\n2026-12-14T10:01:02Z INFO starting api v2.3\n2026-12-14T10:01:02Z FATAL open /etc/app/config.yaml: no such file or directory\n$ kubectl describe pod api-6c | grep -A3 'Last State'\n    Last State:     Terminated\n      Reason:       Error\n      Exit Code:    1",
+     "from": "authored"
+    }
+   ],
+   "family_meta": {
+    "first_command": [
+     "kubectl describe pod"
+    ]
+   }
+  },
+  {
+   "id": "crash/oom",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "crash",
+   "rank": 2,
+   "symptom": "CrashLoopBackOff",
+   "cause": "OOMKilled",
+   "proves_it": [
+    {
+     "kind": "contains",
+     "text": "OOMKilled"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl describe pod"
+   ],
+   "fix": "raise the memory limit",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "OOMKilled"
+    }
+   ],
+   "examples": [
+    {
+     "text": "Pod worker-5f keeps restarting.\n$ kubectl describe pod worker-5f\n...\n    State:          Waiting\n      Reason:       CrashLoopBackOff\n    Last State:     Terminated\n      Reason:       OOMKilled\n      Exit Code:    137\n    Limits:\n      memory:  64Mi\n    Restart Count:  6",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "crash/liveness",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "crash",
+   "rank": 3,
+   "symptom": "CrashLoopBackOff",
+   "cause": "liveness probe wrong",
+   "proves_it": [
+    {
+     "kind": "contains",
+     "text": "Liveness probe failed"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl describe pod"
+   ],
+   "fix": "fix the probe port",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "Liveness probe failed"
+    }
+   ],
+   "examples": [
+    {
+     "text": "Pod shop-1 restarts every ~30s.\n$ kubectl describe pod shop-1\n...\n    Port:           8080/TCP\n    Liveness:       http-get http://:8081/healthz delay=5s timeout=1s period=10s #success=1 #failure=3\n    Restart Count:  9\nEvents:\n  Warning  Unhealthy  5s (x27 over 4m)  kubelet  Liveness probe failed: Get \"http://10.244.1.7:8081/healthz\": dial tcp 10.244.1.7:8081: connect: connection refused\n  Normal   Killing    5s (x9 over 4m)   kubelet  Container shop failed liveness probe, will be restarted",
+     "from": "authored"
+    }
+   ]
+  },
+  {
+   "id": "crash/bad-command",
+   "pack": "probe",
+   "version": 1,
+   "status": "active",
+   "layer": "workload",
+   "family": "crash",
+   "rank": 4,
+   "symptom": "CrashLoopBackOff",
+   "cause": "bad command or entrypoint",
+   "proves_it": [
+    {
+     "kind": "regex",
+     "pattern": "exec: .*(executable file not found|no such file or directory)"
+    }
+   ],
+   "confused_with": [],
+   "next_command": [
+    "kubectl logs --previous"
+   ],
+   "fix": "fix the command",
+   "verify": "kubectl get pods",
+   "docs": "none-known",
+   "sources": [
+    {
+     "source_id": "authored",
+     "t_sec": 0,
+     "quote": "exec: .*(executable file not found|no such file or directory)"
+    }
+   ],
+   "examples": [
+    {
+     "text": "Pod job-runner is CrashLoopBackOff.\n$ kubectl describe pod job-runner\n    Last State:     Terminated\n      Reason:       StartError\n      Message:      failed to create containerd task: exec: \"pythn\": executable file not found in $PATH: unknown\n      Exit Code:    128\n    Restart Count:  4",
+     "from": "authored"
+    }
+   ]
+  }
+ ]
+}
