@@ -122,7 +122,12 @@ export default function DrillTab({ pack, data }: { pack: string; data: TriageFam
     }
   };
 
-  const next = () => { setI(i + 1); setAnswer({}); setResult(null); started.current = Date.now(); };
+  const top = useRef<HTMLParagraphElement>(null);
+  const next = () => {
+    setI(i + 1); setAnswer({}); setResult(null); setMsg(null); started.current = Date.now();
+    /* the new drill starts at the top of the panel: bring it into view so the change is visible */
+    requestAnimationFrame(() => top.current?.scrollIntoView?.({ block: "start" }));
+  };
 
   const summary = useMemo(() => {
     const t = score.map((s) => s.ms).sort((a, b) => a - b);
@@ -166,7 +171,7 @@ export default function DrillTab({ pack, data }: { pack: string; data: TriageFam
   return (
     <div className="flex flex-col gap-3">
       {msg && <p role="status" className="rounded border border-line p-2 text-sm">{msg}</p>}
-      <p className="text-xs text-ink-muted">Drill {i + 1} of {drills.length}</p>
+      <p ref={top} className="text-sm font-semibold">Drill {i + 1} of {drills.length} <span className="font-normal text-ink-muted">· {summary.ok} correct so far</span></p>
       {d.card && <Card rows={d.card} />}
       <Player drill={d} answer={answer} set={setAnswer} />
       {!result ? (

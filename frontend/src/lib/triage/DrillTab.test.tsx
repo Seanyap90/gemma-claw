@@ -79,3 +79,16 @@ describe("DrillTab", () => {
     await waitFor(() => expect(screen.getByText(/already graded/)).toBeTruthy());
   });
 });
+
+describe("DrillTab navigation", () => {
+  it("Next moves from the first drill to the second", async () => {
+    await begin([B, { ...B, id: "tok9", prompt: "Second question\nWhat do you run?" }]);
+    fireEvent.change(screen.getByLabelText("First command"), { target: { value: "x" } });
+    client.triageGrade.mockResolvedValue({ status: 200, data: { correct: true, expected: { command: "x" }, deciding_line: null } });
+    fireEvent.click(screen.getByText("Check"));
+    fireEvent.click(await screen.findByText("Next"));
+    expect(await screen.findByText(/Drill 2 of 2/)).toBeTruthy();
+    expect(screen.getByText(/1 correct so far/)).toBeTruthy();
+    expect(screen.getByText(/Second question/)).toBeTruthy();
+  });
+});
