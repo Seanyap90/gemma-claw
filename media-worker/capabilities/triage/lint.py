@@ -19,6 +19,10 @@ def lint_row(row, others):
         issues.append(_issue(rid, "schema", f"{e['field']}: {e['error']}"))
     if issues:
         return issues
+    for i, it in enumerate(row["proves_it"]):
+        t = it.get("text") or it.get("pattern") or ""
+        if it["kind"] in ("contains", "absent") and len(t.strip()) < 3:
+            issues.append(_issue(rid, "short-proof", f"proves_it[{i}] is too short to prove anything"))
     examples = row.get("examples") or []
     if not examples:
         issues.append(_issue(rid, "no-example", "needs at least one example"))

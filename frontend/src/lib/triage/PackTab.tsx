@@ -31,6 +31,7 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
   }, [pack]);
 
   useEffect(() => {
+    setDrafts([]); // drafts belong to the pack they were made for
     void reload();
     ckoGetSources().then(setSources).catch(() => undefined);
   }, [reload]);
@@ -57,22 +58,31 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
     }
   };
 
-  const saveDraft = async (d: TriageDraft, status: TriageRow["status"]) => {
+  const guarded = (fn: () => Promise<void>) => async () => {
+    try {
+      await fn();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Something went wrong.");
+    }
+  };
+
+  /* create_only: a drafted row never replaces an existing row with the same id (the server answers 409) */
+  const saveDraft = (d: TriageDraft, status: TriageRow["status"]) => guarded(async () => {
     const { lint_issues: _ignored, ...row } = d;
-    const { status: http, data } = await triagePutRow({ ...row, pack, status });
+    const { status: http, data } = await triagePutRow({ ...row, pack, status, create_only: true });
     if (http !== 200) return setMsg(data.error ?? "Save failed.");
     setMsg(data.demoted ? `Saved as draft: ${data.lint.map((i) => i.message).join("; ")}` : `Saved as ${data.row.status}.`);
     setDrafts((ds) => ds.filter((x) => x.id !== d.id));
     await reload();
     onChanged();
-  };
+  });
 
-  const setStatus = async (r: TriageRow, status: TriageRow["status"]) => {
+  const setStatus = (r: TriageRow, status: TriageRow["status"]) => guarded(async () => {
     const { status: http, data } = await triageSetStatus(pack, r.id, status);
-    setMsg(http === 200 ? null : (data.lint?.map((i) => i.message).join("; ") ?? data.error ?? "Failed."));
+    setMsg(http === 200 ? null : (data.error ?? "Failed."));
     await reload();
     onChanged();
-  };
+  });
 
   const saveEdit = async () => {
     if (!editing) return;
@@ -88,6 +98,7 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
   };
 
   const bad = (anchors ?? []).filter((a) => a.state !== "ok" && a.state !== "authored");
+  const unreadable = bad.some((a) => a.state === "unreadable");
 
   return (
     <div className="flex flex-col gap-6">
@@ -108,11 +119,14 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
           <article key={d.id} className="rounded border border-line p-3 text-sm">
             <h3 className="font-medium">{d.symptom} → {d.cause}</h3>
             <p className="text-ink-muted">Proof: {d.proves_it.map((p) => p.text).join(" + ")}</p>
+            <p className="text-ink-muted">Check: {d.next_command.length ? d.next_command.map((c) => <code key={c} className="mr-2">{c}</code>) : "none found in the source"}</p>
+            <p className="text-ink-muted">Fix: {d.fix || "none found in the source"}</p>
+            {d.examples.map((e, i) => <pre key={i} className="overflow-x-auto rounded bg-card/50 p-2 text-xs">{e.text}</pre>)}
             <p className="text-ink-muted">Source: “{d.sources[0]?.quote}”</p>
             {(d.lint_issues?.length ?? 0) > 0 && <p className="text-danger-ink">Lint: {d.lint_issues!.map((i) => i.message).join("; ")}</p>}
             <div className="mt-2 flex gap-2">
-              <button disabled={(d.lint_issues?.length ?? 0) > 0} onClick={() => saveDraft(d, "active")}>Accept</button>
-              <button onClick={() => saveDraft(d, "draft")}>Keep as draft</button>
+              <button disabled={(d.lint_issues?.length ?? 0) > 0} onClick={saveDraft(d, "active")}>Accept</button>
+              <button onClick={saveDraft(d, "draft")}>Keep as draft</button>
               <button onClick={() => setDrafts((ds) => ds.filter((x) => x.id !== d.id))}>Reject</button>
             </div>
           </article>
@@ -128,7 +142,7 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
             {r.seed_update && <p className="text-callout-ink">A newer seed version of this row is available (yours is kept).</p>}
             <div className="mt-1 flex flex-wrap gap-2">
               {ACTIONS.filter((a) => a.status !== r.status).map((a) => (
-                <button key={a.status} onClick={() => setStatus(r, a.status)}>{a.label}</button>
+                <button key={a.status} onClick={setStatus(r, a.status)}>{a.label}</button>
               ))}
               <button onClick={() => setEditing({ id: r.id, json: JSON.stringify(r, null, 2) })}>Edit</button>
             </div>
@@ -144,9 +158,12 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
 
       <section aria-label="Anchors" className="flex flex-col gap-2">
         <h2 className="font-semibold">Source anchors</h2>
-        <button className="self-start" onClick={async () => setAnchors(await triageAnchors(pack).catch(() => []))}>Check anchors</button>
+        <button className="self-start" onClick={guarded(async () => setAnchors(await triageAnchors(pack)))}>Check anchors</button>
         {anchors && (bad.length === 0 ? <p className="text-ink-muted">All anchors resolve.</p> : (
-          <ul>{bad.map((a, i) => <li key={i}>{a.row}: {a.state} ({a.source_id})</li>)}</ul>
+          <>
+            {unreadable && <p className="text-ink-muted">Some sources could not be read just now; check again before acting on those.</p>}
+            <ul>{bad.map((a, i) => <li key={i}>{a.row}: {a.state} ({a.source_id})</li>)}</ul>
+          </>
         ))}
       </section>
     </div>

@@ -5,7 +5,8 @@ already applies corrections. A missing quote is reported, never repaired; a row 
   ok        quote found, at about the recorded time
   moved     quote found, but at a different time (re-ingest shifted it)
   changed   source present, quote gone (a correction or re-ingest edited the text)
-  detached  source has no chunks (removed) or cannot be read
+  detached  source has no chunks (removed)
+  unreadable the digest could not be read just now (a transient failure is not a verdict)
   authored  no course source behind it (typed or pasted by hand)
 """
 import re
@@ -23,15 +24,16 @@ def _norm(s):
 
 
 def digest_chunks(source_id):
-    """Chunks of one source via the app's own /digest route (corrections applied). [] when unreadable."""
+    """Chunks of one source via the app's own /digest route (corrections applied). [] = the source has none
+    (removed); None = could not be read (do not conclude anything from that)."""
     srv = sys.modules.get("server")
     if srv is None:
-        return []
+        return None
     try:
         resp = srv.app.test_client().post("/digest", json={"source_id": source_id}, headers={"X-API-Key": srv.API_KEY})
-        return (resp.get_json() or {}).get("chunks") or [] if resp.status_code == 200 else []
+        return (resp.get_json() or {}).get("chunks") or [] if resp.status_code == 200 else None
     except Exception:  # noqa: BLE001
-        return []
+        return None
 
 
 def _t(ts):
@@ -42,16 +44,23 @@ def _t(ts):
 def resolve(source, chunks):
     if source["source_id"] in LOCAL_SOURCES:
         return "authored", None
+    if chunks is None:
+        return "unreadable", None
     if not chunks:
         return "detached", None
     needle = _norm(source["quote"])
-    for c in chunks:
+    try:
+        recorded = int(source.get("t_sec") or 0)
+    except (TypeError, ValueError):
+        recorded = 0
+    found = None
+    for c in chunks:   # a quote that occurs more than once is ok if ANY occurrence is where it was recorded
         if needle and needle in _norm(c.get("text")):
             t = _t(c.get("timestamp"))
-            if t is None or abs(t - int(source.get("t_sec") or 0)) <= MOVE_TOLERANCE_S:
+            if t is None or abs(t - recorded) <= MOVE_TOLERANCE_S:
                 return "ok", t
-            return "moved", t
-    return "changed", None
+            found = t if found is None else found
+    return ("moved", found) if found is not None else ("changed", None)
 
 
 def check_pack(pack, fetch=digest_chunks):

@@ -52,7 +52,7 @@ async function sendJson<T>(path: string, method: string, body: unknown): Promise
   }
 }
 
-export const triagePutRow = (row: Partial<TriageRow> & { id: string; pack: string }) =>
+export const triagePutRow = (row: Partial<TriageRow> & { id: string; pack: string; create_only?: boolean }) =>
   sendJson<{ row: TriageRow; lint: TriageLintIssue[]; demoted: boolean; error?: string }>(
     `/triage/rows/${row.id}`, "PUT", row);
 

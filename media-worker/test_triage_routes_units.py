@@ -94,6 +94,20 @@ class Routes(unittest.TestCase):
         m = self.c.post("/triage/match", headers=self.h, json={"pack": "netfix", "text": t, "truncated": "false"}).get_json()
         self.assertEqual([x["row"] for x in m["matches"]], ["no-connect/no-default-route"])
 
+    def test_create_only_refuses_to_overwrite_an_existing_row(self):
+        self.put_all()
+        r = dict(SECOND["rows"][0], pack="netfix", fix="MODEL TEXT", create_only=True)
+        out = self.c.put("/triage/rows/no-connect/dns", headers=self.h, json=r)
+        self.assertEqual(out.status_code, 409)
+        self.assertIn("already exists", out.get_json()["error"])
+        self.assertNotEqual(self.c.get("/triage/rows/no-connect/dns?pack=netfix", headers=self.h).get_json()["fix"], "MODEL TEXT")
+        fresh = dict(r, id="no-connect/new-one", create_only=True)
+        self.assertEqual(self.c.put("/triage/rows/no-connect/new-one", headers=self.h, json=fresh).status_code, 200)
+
+    def test_error_messages_carry_the_details(self):
+        bad = dict(SECOND["rows"][0], pack="netfix"); del bad["fix"]
+        self.assertIn("fix", self.c.put("/triage/rows/no-connect/dns", headers=self.h, json=bad).get_json()["error"])
+
     def test_server_py_registration_is_two_code_lines(self):
         src = open(os.path.join(HERE, "server.py")).read()
         code = [l for l in src.splitlines() if "triage" in l and not l.lstrip().startswith("#")]

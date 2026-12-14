@@ -13,6 +13,7 @@ SOURCE = """=== WINDOW 1/1 ===
 [00:20] $ ping example.com
 [00:21] ping: example.com: Temporary failure in name resolution
 [01:05] then check the resolver file and fix the address
+[01:06] $ cat /etc/resolv.conf
 [01:30] Routing table:
 [01:31]   10.0.0.0/24 dev eth0 proto kernel scope link
 """
@@ -81,13 +82,37 @@ class DraftLint(unittest.TestCase):
         r = out["triage_rows"][0]
         self.assertEqual([p["text"] for p in r["proves_it"]], ["Temporary failure in name resolution"])
         self.assertEqual(len(r["examples"]), 1)
-        self.assertEqual(out["dropped"], {"quote": 1, "no_proof": 1})
+        self.assertEqual(out["dropped"], {"quote": 1, "no_proof": 1, "commands": 0})
 
     def test_absent_item_needs_a_verbatim_section_marker(self):
         ok = run([draft(proves_it=[{"kind": "absent", "text": "default via", "within": "Routing table:"}])])
         self.assertEqual(ok["triage_rows"][0]["proves_it"][0]["within"], "Routing table:")
         bad = run([draft(proves_it=[{"kind": "absent", "text": "default via", "within": "Nonexistent:"}])])
         self.assertEqual(bad["triage_rows"], [])
+
+    def test_stored_text_is_the_sources_own_wording_not_the_models(self):
+        r = run([draft(proves_it=[{"kind": "contains", "text": "temporary FAILURE in   name resolution"}],
+                       source_quote="PING: EXAMPLE.COM: temporary failure in name resolution")])["triage_rows"][0]
+        self.assertEqual(r["proves_it"][0]["text"], "Temporary failure in name resolution")
+        self.assertEqual(r["sources"][0]["quote"], EX_DNS)
+
+    def test_commands_must_be_in_the_source_and_short_proofs_are_dropped(self):
+        r = run([draft(next_command=["cat /etc/resolv.conf", "rm -rf /"])])["triage_rows"][0]
+        self.assertEqual(r["next_command"], ["cat /etc/resolv.conf"])
+        out = run([draft(proves_it=[{"kind": "contains", "text": "ping"}])])
+        self.assertEqual(out["triage_rows"], [])
+
+    def test_renderer_scaffolding_is_not_source_text(self):
+        src = SOURCE + "(no indexed content in this window)\n=== WINDOW 9/9 ===\n"
+        out = run([draft(proves_it=[{"kind": "absent", "text": "default via", "within": "=== WINDOW 1/1 ==="}])], text=src)
+        self.assertEqual(out["triage_rows"], [])
+        out = run([draft(source_quote="=== WINDOW 1/1 ===")], text=src)
+        self.assertEqual(out["triage_rows"], [])
+
+    def test_an_absence_sign_that_is_present_in_the_section_is_dropped(self):
+        src = SOURCE + "[02:00] Routes:\n[02:01]   default via 10.0.0.1 dev eth0\n"
+        out = run([draft(proves_it=[{"kind": "absent", "text": "default via", "within": "Routes:"}])], text=src)
+        self.assertEqual(out["triage_rows"], [])
 
     def test_missing_pieces_show_up_as_lint_issues_not_as_invented_values(self):
         r = run([draft(fix="", next_command=[])])["triage_rows"][0]

@@ -54,7 +54,7 @@ describe("PackTab", () => {
     await runDraft({ ...row(), pack: "draft", lint_issues: [] });
     fireEvent.click(screen.getByText("Accept"));
     await waitFor(() => expect(client.triagePutRow).toHaveBeenCalled());
-    expect(client.triagePutRow.mock.calls[0][0]).toMatchObject({ pack: "p", status: "active", id: "f/a" });
+    expect(client.triagePutRow.mock.calls[0][0]).toMatchObject({ pack: "p", status: "active", id: "f/a", create_only: true });
     expect(client.triagePutRow.mock.calls[0][0].lint_issues).toBeUndefined();
   });
 
@@ -72,6 +72,23 @@ describe("PackTab", () => {
     fireEvent.change(await screen.findByLabelText("Course source"), { target: { value: "vid1" } });
     fireEvent.click(screen.getByText("Draft rows", { selector: "button" }));
     expect(await screen.findByText(/already in progress/)).toBeTruthy();
+  });
+
+  it("shows what the learner would be taught (check, fix, examples) and the server's refusal to overwrite", async () => {
+    await runDraft({ ...row({ next_command: ["cat /etc/x"], fix: "restart it" }), lint_issues: [] });
+    expect(screen.getByText("cat /etc/x")).toBeTruthy();
+    expect(screen.getByText(/Fix: restart it/)).toBeTruthy();
+    client.triagePutRow.mockResolvedValue({ status: 409, data: { error: "a row with the id f/a already exists in p; edit that row instead" } });
+    fireEvent.click(screen.getByText("Accept"));
+    expect(await screen.findByText(/already exists/)).toBeTruthy();
+  });
+
+  it("does not turn a failed anchors check into an all-clear", async () => {
+    client.triageAnchors.mockRejectedValue(new Error("Triage is unavailable."));
+    render(<PackTab pack="p" onChanged={() => undefined} />);
+    fireEvent.click(await screen.findByText("Check anchors"));
+    expect(await screen.findByText(/unavailable/)).toBeTruthy();
+    expect(screen.queryByText(/All anchors resolve/)).toBeNull();
   });
 
   it("lists stored rows with status actions, a seed-update notice, and anchor problems", async () => {

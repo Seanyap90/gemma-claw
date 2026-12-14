@@ -10,7 +10,7 @@ at run time with the substrate's own clear error (ADR-27 contract) and changes n
 import re
 import sys
 
-from . import lint
+from . import lint, match
 
 DRAFT_PACK = "draft"   # placeholder: the pack is chosen when the operator accepts a row
 _TS_RE = re.compile(r"\[(\d{1,3}):(\d{2})\]")
@@ -18,6 +18,28 @@ _TS_RE = re.compile(r"\[(\d{1,3}):(\d{2})\]")
 
 def _norm(s):
     return re.sub(r"\s+", " ", s or "").strip().lower()
+
+
+_SCAFFOLD = re.compile(r"^\s*(===|---\s*$|\(no indexed content|write one section|frame:|corrected:)", re.I)
+
+
+def _clean(text):
+    """The source as the learner's material, without the digest renderer's own scaffolding (window headers,
+    separators, frame paths, correction notes), so nothing is 'verified' against text the renderer wrote."""
+    return "\n".join(l for l in text.splitlines() if not _SCAFFOLD.match(l))
+
+
+def _exact(text, s):
+    """The source's own wording of `s` (whitespace/case-insensitive match), or None. Stored values come from here,
+    so they are byte-verbatim, not the model's re-typing."""
+    parts = (s or "").split()
+    if not parts:
+        return None
+    m = re.search(r"\s+".join(re.escape(p) for p in parts), text, re.I)
+    return m.group(0) if m else None
+
+
+MIN_PROOF_CHARS = 6
 
 
 def _slug(s):
@@ -41,35 +63,51 @@ def triage_draft_lint(context, source_id, args=None):
     verified = context.get("verified")
     if not isinstance(verified, dict):
         return None
-    text = ((context.get("windowed") or {}).get("text")) or ""
-    hay = _norm(text)
+    text = _clean(((context.get("windowed") or {}).get("text")) or "")
+    plain = re.sub(r"(?m)^\[\d{1,3}:\d{2}\]", "", text)   # same text without the time anchors: sections are judged on it
     sid = source_id or "pasted"
-    out, dropped, seen = [], {"quote": 0, "no_proof": 0}, set()
+    out, dropped, seen = [], {"quote": 0, "no_proof": 0, "commands": 0}, set()
     dropped["quote"] = int(verified.get("_quotes_dropped") or 0)
     for n, d in enumerate(verified.get("triage_rows") or []):
         if not isinstance(d, dict):
             continue
+        quote = _exact(text, d.get("source_quote"))
+        if not quote:
+            dropped["quote"] += 1
+            continue
         proves = []
         for p in d.get("proves_it") or []:
-            if not isinstance(p, dict) or not _norm(p.get("text")):
+            if not isinstance(p, dict) or p.get("kind") not in ("contains", "absent"):
                 continue
-            item = {"kind": p["kind"], "text": p["text"].strip()}
-            if p["kind"] == "absent":
-                # the text of an absence sign is by definition not in the output; the SECTION it is missing
-                # from must be in the source, and the operator reviews the claim before accepting
-                if not _norm(p.get("within")) or _norm(p["within"]) not in hay:
+            if p["kind"] == "contains":
+                exact = _exact(text, p.get("text"))
+                if exact and len(exact.strip()) >= MIN_PROOF_CHARS:
+                    proves.append({"kind": "contains", "text": exact})
+            else:
+                within = _exact(plain, p.get("within"))
+                needle = (p.get("text") or "").strip()
+                if not within or len(needle) < MIN_PROOF_CHARS:
                     continue
-                item["within"] = p["within"].strip()
-            elif _norm(p["text"]) not in hay:
-                continue
-            proves.append(item)
+                # an absence sign must really be absent: the text may not occur inside that section of the source
+                secs = match._sections(plain, within.strip())
+                if secs is None or any(b is None or needle.lower() in b.lower() for b in secs):
+                    continue
+                proves.append({"kind": "absent", "text": needle, "within": within.strip()})
         if not proves:
             dropped["no_proof"] += 1
             continue
         examples = []
         for e in d.get("examples") or []:
-            if isinstance(e, dict) and _norm(e.get("text")) and _norm(e["text"]) in hay:
-                examples.append({"text": e["text"], "from": {"source_id": sid, "t_sec": _t_sec(text, e["text"].splitlines()[0])}})
+            exact = _exact(text, e.get("text")) if isinstance(e, dict) else None
+            if exact:
+                examples.append({"text": exact, "from": {"source_id": sid, "t_sec": _t_sec(text, exact.splitlines()[0])}})
+        cmds = []
+        for c in d.get("next_command") or []:
+            exact = _exact(text, c) if isinstance(c, str) else None
+            if exact:
+                cmds.append(exact.strip())
+            else:
+                dropped["commands"] += 1
         base = f"{_slug(d.get('family'))}/{_slug(d.get('cause'))}"
         rid, k = base, 2
         while rid in seen:
@@ -81,9 +119,9 @@ def triage_draft_lint(context, source_id, args=None):
             "family": _slug(d.get("family")), "rank": max(1, int(d.get("rank") or n + 1)),
             "symptom": (d.get("symptom") or "").strip(), "cause": (d.get("cause") or "").strip(),
             "proves_it": proves, "confused_with": [],
-            "next_command": [c.strip() for c in d.get("next_command") or [] if isinstance(c, str) and c.strip()],
+            "next_command": cmds,
             "fix": (d.get("fix") or "").strip(), "verify": "", "docs": "none-known",
-            "sources": [{"source_id": sid, "t_sec": _t_sec(text, d["source_quote"]), "quote": d["source_quote"].strip()}],
+            "sources": [{"source_id": sid, "t_sec": _t_sec(text, quote.splitlines()[0]), "quote": quote.strip()}],
             "examples": examples,
         }
         row["lint_issues"] = lint.lint_row(row, [])

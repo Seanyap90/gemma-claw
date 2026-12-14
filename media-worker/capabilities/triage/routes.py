@@ -81,7 +81,9 @@ def row_put(row_id):
     body["status"] = want
     errs = store.validate_row(dict(body, version=body.get("version", 1)))
     if errs:
-        return jsonify(error="invalid row", fields=errs), 422
+        return jsonify(error="invalid row: " + "; ".join(f"{e['field']} {e['error']}" for e in errs), fields=errs), 422
+    if body.pop("create_only", False) and existing:
+        return jsonify(error=f"a row with the id {row_id} already exists in {body['pack']}; edit that row instead"), 409
     demoted, issues = False, []
     if want == "active":
         issues = _lint_gate(body)
@@ -103,7 +105,7 @@ def row_status(row_id):
     if status == "active":
         issues = _lint_gate(row)
         if issues:
-            return jsonify(error="lint failed", lint=issues), 409
+            return jsonify(error="lint failed: " + "; ".join(i["message"] for i in issues), lint=issues), 409
     return jsonify(row=store.set_status(pack, row_id, status))
 
 

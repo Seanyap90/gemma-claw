@@ -65,7 +65,7 @@ export interface TriageAnchor {
   source_id: string;
   recorded_t_sec: number;
   found_t_sec: number | null;
-  state: "ok" | "moved" | "changed" | "detached" | "authored";
+  state: "ok" | "moved" | "changed" | "detached" | "unreadable" | "authored";
 }
 
 /* a draft from draft_triage_rows: a row plus the lint issues the stage found */

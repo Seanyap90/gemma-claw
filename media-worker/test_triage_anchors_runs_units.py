@@ -46,10 +46,22 @@ class Anchors(unittest.TestCase):
         self.assertEqual(self.check(self.src(), [dict(chunk, timestamp="[09:00]")]), "moved")
         self.assertEqual(self.check(self.src(), [dict(chunk, text="the corrected line is different")]), "changed")
         self.assertEqual(self.check(self.src(), []), "detached")
+        self.assertEqual(self.check(self.src(), None), "unreadable")
         self.assertEqual(self.check(self.src(source_id="authored"), [chunk]), "authored")
 
     def test_whitespace_and_case_do_not_break_a_match(self):
         self.assertEqual(self.check(self.src(), [{"timestamp": "[02:10]", "text": Q.upper().replace(" ", "  ")}]), "ok")
+
+    def test_a_repeated_quote_is_ok_if_any_occurrence_is_where_it_was_recorded(self):
+        chunks = [{"timestamp": "[02:00]", "text": Q}, {"timestamp": "[20:00]", "text": Q}]
+        self.assertEqual(self.check(self.src(t_sec=1200), chunks), "ok")
+
+    def test_a_bad_recorded_time_does_not_crash_the_pack_check(self):
+        put_with_source(self.src())
+        conn = artifacts.connect()
+        raw = json.loads(conn.execute("SELECT raw_json FROM triage_rows").fetchone()[0])
+        conn.close()
+        self.assertEqual(anchors.resolve(dict(raw["sources"][0], t_sec="soon"), [{"timestamp": "[00:05]", "text": Q}])[0], "ok")
 
     def test_never_writes_or_retires(self):
         put_with_source(self.src())
@@ -57,8 +69,10 @@ class Anchors(unittest.TestCase):
         anchors.check_pack(P, fetch=lambda sid: [])
         self.assertEqual(store.get_row(P, "no-connect/dns"), before)
 
-    def test_unreadable_source_without_the_app_is_detached(self):
-        self.assertEqual(anchors.digest_chunks("x") if "server" not in __import__("sys").modules else [], [])
+    def test_unreadable_source_is_not_a_verdict(self):
+        import sys
+        if "server" not in sys.modules:
+            self.assertIsNone(anchors.digest_chunks("x"))
 
 
 class OneRun(unittest.TestCase):
@@ -66,8 +80,9 @@ class OneRun(unittest.TestCase):
         fresh()
 
     def run_row(self, state, name="draft_triage_rows"):
-        artifacts.create_run("r-" + state + name, name, 1, None, "2026-01-01T00:00:00Z")
-        artifacts.update_run("r-" + state + name, "2026-01-01T00:00:01Z", state=state)
+        now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+        artifacts.create_run("r-" + state + name, name, 1, None, now)
+        artifacts.update_run("r-" + state + name, now, state=state)
 
     def test_second_start_is_refused_while_one_is_queued_or_running(self):
         calls = []
@@ -86,10 +101,35 @@ class OneRun(unittest.TestCase):
         self.assertEqual(runs.in_flight(), [])
         self.assertEqual(runs.start_draft({"text": "t"}, post=lambda p, b: (202, {"state": "queued"}))[0], 202)
 
-    def test_only_known_input_fields_are_forwarded(self):
+    def test_only_known_input_fields_are_forwarded_and_trial_is_not(self):
         seen = {}
         runs.start_draft({"source_id": "v", "trial": True, "evil": 1}, post=lambda p, b: (seen.update(b) or (202, {})))
-        self.assertEqual(seen, {"source_id": "v", "trial": True})
+        self.assertEqual(seen, {"source_id": "v"})
+
+    def test_a_run_left_running_by_a_restart_does_not_block_for_ever(self):
+        self.run_row("running")
+        self.assertEqual(len(runs.in_flight()), 1)
+        saved = runs.STALE_AFTER_S
+        runs.STALE_AFTER_S = -1
+        try:
+            self.assertEqual(runs.in_flight(), [])
+        finally:
+            runs.STALE_AFTER_S = saved
+
+    def test_two_simultaneous_starts_enqueue_once(self):
+        import threading, time
+        n = []
+
+        def post(path, payload):
+            time.sleep(0.05)
+            artifacts.create_run("r-%d" % len(n), "draft_triage_rows", 1, None, __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat())
+            n.append(1)
+            return 202, {"state": "queued"}
+        res = []
+        ts = [threading.Thread(target=lambda: res.append(runs.start_draft({"text": "x"}, post=post)[0])) for _ in range(2)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(sorted(res), [202, 409])
+        self.assertEqual(len(n), 1)
 
 
 class Routes(unittest.TestCase):
@@ -100,7 +140,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(c.get("/triage/anchors?pack=x").status_code, 401)
         self.assertEqual(c.get("/triage/anchors?pack=x", headers=h).get_json()["anchors"], [])
         self.assertEqual(c.post("/triage/draft", headers=h, json={}).status_code, 400)
-        self.assertEqual(c.post("/triage/draft", headers=h, json={"text": "x"}).status_code in (202, 409, 503), True)
+        self.assertEqual(c.post("/triage/draft", headers=h, json={"text": "x"}).status_code, 409)  # manifest not promoted in a fresh DB
 
 
 if __name__ == "__main__":
