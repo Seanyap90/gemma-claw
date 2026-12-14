@@ -5,7 +5,7 @@ import { outputRenderer } from "../cko/outputRenderers";
 import "./index";
 
 const client = vi.hoisted(() => ({
-  triageRows: vi.fn(), triageLint: vi.fn(), triageExplainProgress: vi.fn(), triageAnchors: vi.fn(), triagePutRow: vi.fn(), triageSetStatus: vi.fn(), triageStartDraft: vi.fn(),
+  triageRows: vi.fn(), triageTidy: vi.fn(), triageLint: vi.fn(), triageExplainProgress: vi.fn(), triageAnchors: vi.fn(), triagePutRow: vi.fn(), triageSetStatus: vi.fn(), triageStartDraft: vi.fn(),
 }));
 vi.mock("./client", () => ({ ...client, TriageUnavailable: class extends Error {} }));
 vi.mock("../cko/client", () => ({
@@ -26,6 +26,7 @@ beforeEach(() => {
   Object.values(client).forEach((f) => f.mockReset());
   client.triageRows.mockResolvedValue([]);
   client.triageLint.mockResolvedValue([]);
+  client.triageTidy.mockImplementation(async (s: string) => s.replace(" b ", "\nb "));
   client.triageExplainProgress.mockResolvedValue({ total: 4, ready: 1 });
   client.triagePutRow.mockResolvedValue({ status: 200, data: { row: row({ status: "active" }), lint: [], demoted: false } });
   vi.mocked(ckoPollCapabilityRun).mockReset();
@@ -84,6 +85,23 @@ describe("PackTab", () => {
     client.triagePutRow.mockResolvedValue({ status: 409, data: { error: "a row with the id f/a already exists in p; edit that row instead" } });
     fireEvent.click(screen.getByText("Accept"));
     expect(await screen.findByText(/already exists/)).toBeTruthy();
+  });
+
+  it("lets you edit a proposed row (fix, check, proof, example, tidy lines) before accepting it", async () => {
+    await runDraft({ ...row({ fix: "old fix", examples: [{ text: "a b c", from: "authored" }] }), lint_issues: [{ row: "f/a", code: "x", message: "needs work" }] });
+    fireEvent.click(screen.getByText("Edit"));
+    fireEvent.change(screen.getByLabelText("Fix"), { target: { value: "use helm repo add" } });
+    fireEvent.change(screen.getByLabelText("Check"), { target: { value: "helm --help\nhelm repo add" } });
+    fireEvent.change(screen.getByLabelText("Proof phrases"), { target: { value: "unknown command" } });
+    fireEvent.click(screen.getByText("Tidy lines"));
+    await waitFor(() => expect((screen.getByLabelText("Example output") as HTMLTextAreaElement).value).toBe("a\nb c"));
+    fireEvent.click(screen.getByText("Done"));
+    expect(screen.getByText(/Fix: use helm repo add/)).toBeTruthy();
+    expect((screen.getByText("Accept") as HTMLButtonElement).disabled).toBe(false);   // lint is re-run by the server on save
+    fireEvent.click(screen.getByText("Accept"));
+    await waitFor(() => expect(client.triagePutRow).toHaveBeenCalled());
+    const sent = client.triagePutRow.mock.calls[0][0];
+    expect([sent.fix, sent.next_command, sent.proves_it[0].text, sent.examples[0].text]).toEqual(["use helm repo add", ["helm --help", "helm repo add"], "unknown command", "a\nb c"]);
   });
 
   it("does not turn a failed anchors check into an all-clear", async () => {

@@ -14,7 +14,7 @@ import time
 
 import artifacts
 
-from . import match, store
+from . import match, store, tidy
 
 SEP = "|"
 DAY = 86400
@@ -103,7 +103,7 @@ def make_a(row, fam_rows, idx, seed, stage):
     ex = row["examples"][idx]
     d = {"id": SEP.join(["A", row["id"], str(idx), str(seed)]), "type": "A",
          "prompt": "Which cause does this evidence show, and which line proves it?",
-         "paste": ex["text"],
+         "paste": tidy.tidy(ex["text"]),
          "options": [{"id": r["id"], "cause": r["cause"]} for r in sorted(fam_rows, key=lambda x: _rng(seed, "A", x["id"]).random())]}
     if stage == 1:
         d["card"] = _family_card(fam_rows)
@@ -130,7 +130,7 @@ def make_c(row, other, rows_by_id, seed, stage):
     rng = _rng(seed, "C", row["id"], other["id"])
     choices = [differs] + rng.sample(pool, min(2, len(pool)))
     rng.shuffle(choices)
-    pastes = [{"slot": "first", "text": row["examples"][0]["text"]}, {"slot": "second", "text": other["examples"][0]["text"]}]
+    pastes = [{"slot": "first", "text": tidy.tidy(row["examples"][0]["text"])}, {"slot": "second", "text": tidy.tidy(other["examples"][0]["text"])}]
     rng.shuffle(pastes)
     fam = [r for r in rows_by_id.values() if r["family"] == row["family"]]
     d = {"id": SEP.join(["C", row["id"], other["id"], str(seed)]), "type": "C",

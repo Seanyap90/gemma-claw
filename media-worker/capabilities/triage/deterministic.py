@@ -10,7 +10,7 @@ at run time with the substrate's own clear error (ADR-27 contract) and changes n
 import re
 import sys
 
-from . import lint, match
+from . import lint, match, tidy
 
 DRAFT_PACK = "draft"   # placeholder: the pack is chosen when the operator accepts a row
 _TS_RE = re.compile(r"\[(\d{1,3}):(\d{2})\]")
@@ -116,7 +116,7 @@ def triage_draft_lint(context, source_id, args=None):
         for e in d.get("examples") or []:
             exact = _exact(text, e.get("text")) if isinstance(e, dict) else None
             if exact:
-                examples.append({"text": exact, "from": {"source_id": sid, "t_sec": _t_sec(text, exact.splitlines()[0])}})
+                examples.append({"text": tidy.tidy(exact), "from": {"source_id": sid, "t_sec": _t_sec(text, exact.splitlines()[0])}})
         cmds = []
         for c in d.get("next_command") or []:
             exact = _exact(text, c.split("|")[0]) if isinstance(c, str) else None   # a pipeline is cut at the first pipe

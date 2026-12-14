@@ -78,3 +78,7 @@ export const triageExplain = (pack: string, row: string, other: string) =>
 
 export const triageExplainProgress = (pack: string) =>
   getJson<{ total: number; ready: number }>(`/triage/explain/progress?pack=${encodeURIComponent(pack)}`);
+
+/* only whitespace changes (see the server's tidy.py): run-together terminal text gets neat lines */
+export const triageTidy = async (text: string): Promise<string> =>
+  (await sendJson<{ text?: string }>("/triage/tidy", "POST", { text })).data.text ?? text;

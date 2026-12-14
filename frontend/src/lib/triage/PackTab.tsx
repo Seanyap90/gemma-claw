@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ckoGetSource, ckoGetSources, ckoPollCapabilityRun, type CkoSourceSummary } from "../cko/client";
 import {
-  triageAnchors, triageExplainProgress, triageLint, triagePutRow, triageRows, triageSetStatus, triageStartDraft, TriageUnavailable,
+  triageAnchors, triageExplainProgress, triageLint, triagePutRow, triageRows, triageSetStatus, triageStartDraft, triageTidy, TriageUnavailable,
 } from "./client";
 import type { TriageAnchor, TriageDraft, TriageLintIssue, TriageRow } from "./types";
 
@@ -32,6 +32,43 @@ const ACTIONS: Array<{ label: string; status: TriageRow["status"] }> = [
   { label: "Retire", status: "retired" },
 ];
 
+function DraftEditor({ draft, onDone, onCancel }: { draft: TriageDraft; onDone: (d: TriageDraft) => void; onCancel: () => void }) {
+  const [symptom, setSymptom] = useState(draft.symptom);
+  const [cause, setCause] = useState(draft.cause);
+  const [fix, setFix] = useState(draft.fix);
+  const [check, setCheck] = useState(draft.next_command.join("\n"));
+  const [proof, setProof] = useState(draft.proves_it.filter((p) => p.kind === "contains").map((p) => p.text ?? "").join("\n"));
+  const [example, setExample] = useState(draft.examples[0]?.text ?? "");
+  const lines = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean);
+  const field = "w-full rounded border border-line p-1 text-sm";
+  const done = () => {
+    const kept = draft.proves_it.filter((p) => p.kind !== "contains");
+    const proves = [...lines(proof).map((text) => ({ kind: "contains", text })), ...kept];
+    const examples = example.trim() ? [{ ...(draft.examples[0] ?? { from: "authored" }), text: example }, ...draft.examples.slice(1)] : draft.examples.slice(1);
+    /* the server lints again when the row is saved, so the old lint result is dropped */
+    onDone({ ...draft, symptom, cause, fix, next_command: lines(check), proves_it: proves, examples, lint_issues: undefined });
+  };
+  return (
+    <div className="mt-2 flex flex-col gap-2" aria-label="Edit draft">
+      <label className="text-xs">Symptom<input aria-label="Symptom" value={symptom} onChange={(e) => setSymptom(e.target.value)} className={field} /></label>
+      <label className="text-xs">Cause<input aria-label="Cause" value={cause} onChange={(e) => setCause(e.target.value)} className={field} /></label>
+      <label className="text-xs">Proof phrases (one per line; all must be in the paste)
+        <textarea aria-label="Proof phrases" value={proof} onChange={(e) => setProof(e.target.value)} rows={2} className={`${field} font-mono`} /></label>
+      <label className="text-xs">Check (one command per line)
+        <textarea aria-label="Check" value={check} onChange={(e) => setCheck(e.target.value)} rows={2} className={`${field} font-mono`} /></label>
+      <label className="text-xs">Fix
+        <textarea aria-label="Fix" value={fix} onChange={(e) => setFix(e.target.value)} rows={2} className={field} /></label>
+      <label className="text-xs">Example output
+        <textarea aria-label="Example output" value={example} onChange={(e) => setExample(e.target.value)} rows={6} className={`${field} font-mono`} /></label>
+      <div className="flex gap-2">
+        <button type="button" onClick={async () => setExample(await triageTidy(example).catch(() => example))}>Tidy lines</button>
+        <button type="button" onClick={done}>Done</button>
+        <button type="button" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 export default function PackTab({ pack, onChanged }: { pack: string; onChanged: () => void }) {
   const [rows, setRows] = useState<TriageRow[]>([]);
   const [explainP, setExplainP] = useState<{ total: number; ready: number } | null>(null);
@@ -45,6 +82,7 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
   const [msg, setMsg] = useState<string | null>(null);
   const [anchors, setAnchors] = useState<TriageAnchor[] | null>(null);
   const [editing, setEditing] = useState<{ id: string; json: string } | null>(null);
+  const [editingDraft, setEditingDraft] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -156,11 +194,17 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
             {d.examples.map((e, i) => <pre key={i} className="overflow-x-auto rounded bg-card/50 p-2 text-xs">{e.text}</pre>)}
             <p className="text-ink-muted">Source: “{d.sources[0]?.quote}”</p>
             {(d.lint_issues?.length ?? 0) > 0 && <p className="text-danger-ink">Lint: {d.lint_issues!.map((i) => i.message).join("; ")}</p>}
+            {editingDraft === d.id ? (
+              <DraftEditor draft={d} onCancel={() => setEditingDraft(null)}
+                onDone={(nd) => { setDrafts((ds) => ds.map((x) => (x.id === d.id ? nd : x))); setEditingDraft(null); }} />
+            ) : (
             <div className="mt-2 flex gap-2">
               <button disabled={(d.lint_issues?.length ?? 0) > 0} onClick={saveDraft(d, "active")}>Accept</button>
+              <button onClick={() => setEditingDraft(d.id)}>Edit</button>
               <button onClick={saveDraft(d, "draft")}>Keep as draft</button>
               <button onClick={() => setDrafts((ds) => ds.filter((x) => x.id !== d.id))}>Reject</button>
             </div>
+            )}
           </article>
         ))}
       </section>
@@ -198,7 +242,17 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
         {editing && (
           <div className="flex flex-col gap-2">
             <textarea aria-label="Row JSON" value={editing.json} onChange={(e) => setEditing({ ...editing, json: e.target.value })} rows={14} className="rounded border border-line p-2 font-mono text-xs" />
-            <div className="flex gap-2"><button onClick={saveEdit}>Save row</button><button onClick={() => setEditing(null)}>Cancel</button></div>
+            <div className="flex gap-2">
+              <button onClick={saveEdit}>Save row</button>
+              <button onClick={guarded(async () => {
+                try {
+                  const row = JSON.parse(editing.json) as TriageRow;
+                  const examples = await Promise.all(row.examples.map(async (e) => ({ ...e, text: await triageTidy(e.text) })));
+                  setEditing({ ...editing, json: JSON.stringify({ ...row, examples }, null, 2) });
+                } catch { setMsg("That is not valid JSON."); }
+              })}>Tidy example lines</button>
+              <button onClick={() => setEditing(null)}>Cancel</button>
+            </div>
           </div>
         )}
       </section>

@@ -9,7 +9,7 @@ import re
 
 from flask import Blueprint, jsonify, request
 
-from . import anchors, drills, explain, lint, match, runs, store
+from . import anchors, drills, explain, lint, match, runs, store, tidy
 
 bp = Blueprint("triage", __name__)
 log = logging.getLogger(__name__)
@@ -218,3 +218,11 @@ def explain_progress_route():
     if not pack:
         return jsonify(error="pack required"), 400
     return jsonify(pack=pack, **explain.progress(pack))
+
+
+@bp.post("/triage/tidy")
+def tidy_route():
+    text = (request.get_json(silent=True) or {}).get("text")
+    if not isinstance(text, str):
+        return jsonify(error="text required"), 400
+    return jsonify(text=tidy.tidy(text))
