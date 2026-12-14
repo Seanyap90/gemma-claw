@@ -1,14 +1,22 @@
 {
   "name": "draft_triage_rows",
-  "version": 1,
+  "version": 2,
   "status": "proposed",
   "input": {
     "type": "cko_source",
     "scope": "source",
-    "text_input": { "provides": "windowed", "max_chars": 60000 }
+    "text_input": {
+      "provides": "windowed",
+      "max_chars": 60000
+    }
   },
-  "output": { "type": "triage_rows", "schema": "schemas/triage_rows.schema.json" },
-  "worker_context": ["gemma"],
+  "output": {
+    "type": "triage_rows",
+    "schema": "schemas/triage_rows.schema.json"
+  },
+  "worker_context": [
+    "gemma"
+  ],
   "wall_clock_sec": 600,
   "stages": [
     {
@@ -16,14 +24,20 @@
       "op": "digest",
       "output_as": "digest",
       "timeout_sec": 30,
-      "failure_policy": { "retry": 1, "on_exhaustion": "fail" }
+      "failure_policy": {
+        "retry": 1,
+        "on_exhaustion": "fail"
+      }
     },
     {
       "kind": "render",
       "op": "window",
       "source": "digest",
       "output_as": "windowed",
-      "failure_policy": { "retry": 0, "on_exhaustion": "fail" }
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "fail"
+      }
     },
     {
       "kind": "llm",
@@ -37,25 +51,19 @@
       "repeat_penalty": 1.0,
       "timeout_sec": 300,
       "call_timeout_sec": 280,
-      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
-    },
-    {
-      "kind": "deterministic",
-      "fn": "verbatim_quotes",
-      "args": {
-        "source": "drafts",
-        "against": ["windowed.text"],
-        "lists": ["triage_rows"],
-        "field": "source_quote"
-      },
-      "output_as": "verified",
-      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      }
     },
     {
       "kind": "deterministic",
       "fn": "triage_draft_lint",
       "output_as": "triage",
-      "failure_policy": { "retry": 0, "on_exhaustion": "degrade" }
+      "failure_policy": {
+        "retry": 0,
+        "on_exhaustion": "degrade"
+      }
     }
   ]
 }

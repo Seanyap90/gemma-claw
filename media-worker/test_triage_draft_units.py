@@ -24,7 +24,7 @@ def draft(**kw):
     d = {"family": "no-connect", "layer": "host", "rank": 1, "symptom": "cannot reach a host by name",
          "cause": "name resolution fails", "proves_it": [{"kind": "contains", "text": "Temporary failure in name resolution"}],
          "next_command": ["cat /etc/resolv.conf"], "fix": "fix the resolver address",
-         "examples": [{"text": EX_DNS}], "source_quote": EX_DNS}
+         "examples": [{"text": EX_DNS}]}
     d.update(kw)
     return d
 
@@ -32,7 +32,6 @@ def draft(**kw):
 def run(rows, text=SOURCE, sid="vid1"):
     ctx = {"windowed": {"text": text}, "input": {"source_id": sid}}
     ctx["drafts"] = {"triage_rows": rows}
-    ctx["verified"] = server.verbatim_quotes(ctx, sid, {"source": "drafts", "against": ["windowed.text"], "lists": ["triage_rows"], "field": "source_quote"})
     return server.DETERMINISTIC_FNS["triage_draft_lint"](ctx, sid)
 
 
@@ -66,13 +65,12 @@ class DraftLint(unittest.TestCase):
         out = run([draft()])
         r = out["triage_rows"][0]
         self.assertEqual((r["status"], r["pack"], r["id"], r["docs"]), ("draft", "draft", "no-connect/name-resolution-fails", "none-known"))
-        self.assertEqual(r["sources"], [{"source_id": "vid1", "t_sec": 21, "quote": EX_DNS}])
+        self.assertEqual(r["sources"], [{"source_id": "vid1", "t_sec": 21, "quote": "Temporary failure in name resolution"}])
         self.assertEqual(r["examples"][0]["from"], {"source_id": "vid1", "t_sec": 21})
         self.assertEqual(r["lint_issues"], [])
 
     def test_unverifiable_text_is_dropped_everywhere(self):
         out = run([
-            draft(source_quote="a line the source never says"),                                   # row dropped by verbatim_quotes
             draft(cause="other", proves_it=[{"kind": "contains", "text": "invented output"}]),     # no proof left -> dropped
             draft(cause="third", proves_it=[{"kind": "contains", "text": "Temporary failure in name resolution"},
                                             {"kind": "contains", "text": "made up line"}],
@@ -82,7 +80,7 @@ class DraftLint(unittest.TestCase):
         r = out["triage_rows"][0]
         self.assertEqual([p["text"] for p in r["proves_it"]], ["Temporary failure in name resolution"])
         self.assertEqual(len(r["examples"]), 1)
-        self.assertEqual(out["dropped"], {"quote": 1, "no_proof": 1, "commands": 0})
+        self.assertEqual(out["dropped"], {"no_proof": 1, "commands": 0})
 
     def test_absent_item_needs_a_verbatim_section_marker(self):
         ok = run([draft(proves_it=[{"kind": "absent", "text": "default via", "within": "Routing table:"}])])
@@ -91,10 +89,9 @@ class DraftLint(unittest.TestCase):
         self.assertEqual(bad["triage_rows"], [])
 
     def test_stored_text_is_the_sources_own_wording_not_the_models(self):
-        r = run([draft(proves_it=[{"kind": "contains", "text": "temporary FAILURE in   name resolution"}],
-                       source_quote="PING: EXAMPLE.COM: temporary failure in name resolution")])["triage_rows"][0]
+        r = run([draft(proves_it=[{"kind": "contains", "text": "temporary FAILURE in   name resolution"}])])["triage_rows"][0]
         self.assertEqual(r["proves_it"][0]["text"], "Temporary failure in name resolution")
-        self.assertEqual(r["sources"][0]["quote"], EX_DNS)
+        self.assertEqual(r["sources"][0]["quote"], "Temporary failure in name resolution")  # the anchor is the proof itself
 
     def test_commands_must_be_in_the_source_and_short_proofs_are_dropped(self):
         r = run([draft(next_command=["cat /etc/resolv.conf", "rm -rf /"])])["triage_rows"][0]
@@ -106,7 +103,7 @@ class DraftLint(unittest.TestCase):
         src = SOURCE + "(no indexed content in this window)\n=== WINDOW 9/9 ===\n"
         out = run([draft(proves_it=[{"kind": "absent", "text": "default via", "within": "=== WINDOW 1/1 ==="}])], text=src)
         self.assertEqual(out["triage_rows"], [])
-        out = run([draft(source_quote="=== WINDOW 1/1 ===")], text=src)
+        out = run([draft(proves_it=[{"kind": "contains", "text": "=== WINDOW 1/1 ==="}])], text=src)
         self.assertEqual(out["triage_rows"], [])
 
     def test_an_absence_sign_that_is_present_in_the_section_is_dropped(self):

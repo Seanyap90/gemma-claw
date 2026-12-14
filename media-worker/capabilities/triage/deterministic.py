@@ -60,20 +60,15 @@ def _t_sec(text, snippet):
 
 
 def triage_draft_lint(context, source_id, args=None):
-    verified = context.get("verified")
+    verified = context.get("drafts")
     if not isinstance(verified, dict):
         return None
     text = _clean(((context.get("windowed") or {}).get("text")) or "")
     plain = re.sub(r"(?m)^\[\d{1,3}:\d{2}\]", "", text)   # same text without the time anchors: sections are judged on it
     sid = source_id or "pasted"
-    out, dropped, seen = [], {"quote": 0, "no_proof": 0, "commands": 0}, set()
-    dropped["quote"] = int(verified.get("_quotes_dropped") or 0)
+    out, dropped, seen = [], {"no_proof": 0, "commands": 0}, set()
     for n, d in enumerate(verified.get("triage_rows") or []):
         if not isinstance(d, dict):
-            continue
-        quote = _exact(text, d.get("source_quote"))
-        if not quote:
-            dropped["quote"] += 1
             continue
         proves = []
         for p in d.get("proves_it") or []:
@@ -96,6 +91,8 @@ def triage_draft_lint(context, source_id, args=None):
         if not proves:
             dropped["no_proof"] += 1
             continue
+        # the source anchor is the proving text itself (verbatim by construction), never a model-chosen quote
+        quote = next((p["text"] for p in proves if p["kind"] == "contains"), proves[0].get("within", ""))
         examples = []
         for e in d.get("examples") or []:
             exact = _exact(text, e.get("text")) if isinstance(e, dict) else None
