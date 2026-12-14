@@ -5,10 +5,11 @@ here calls a model (I-TR2) and nothing here writes the corpus, CKOs, corrections
 anchors, notes, cards or chat (I-TR1).
 """
 import logging
+import re
 
 from flask import Blueprint, jsonify, request
 
-from . import lint, match, store
+from . import drills, lint, match, store
 
 bp = Blueprint("triage", __name__)
 log = logging.getLogger(__name__)
@@ -122,3 +123,51 @@ def lint_route():
     if not pack:
         return jsonify(error="pack required"), 400
     return jsonify(pack=pack, **lint.lint_pack(store.list_rows(pack)))
+
+
+_SEED_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+@bp.get("/triage/drills")
+def drills_route():
+    pack = _pack_arg()
+    if not pack:
+        return jsonify(error="pack required"), 400
+    try:
+        stage, n = int(request.args.get("stage", 1)), int(request.args.get("n", 10))
+    except ValueError:
+        return jsonify(error="stage and n must be integers"), 400
+    seed = request.args.get("seed") or None
+    types = tuple(t for t in (request.args.get("types") or "A,B,C").split(",") if t in ("A", "B", "C"))
+    if stage not in (1, 2, 3) or not 1 <= n <= 50 or not types or (seed and not _SEED_RE.match(seed)):
+        return jsonify(error="stage must be 1-3, n 1-50, types from A,B,C, seed [A-Za-z0-9_-]{1,32}"), 400
+    result = drills.generate(pack, family=request.args.get("family") or None, stage=stage, n=n, seed=seed, types=types)
+    return jsonify(drills.issue(pack, result))
+
+
+@bp.post("/triage/drills/grade")
+def drills_grade():
+    body = request.get_json(silent=True) or {}
+    pack, token = body.get("pack"), body.get("drill_id")
+    if not pack or not isinstance(token, str):
+        return jsonify(error="pack and drill_id required"), 400
+    try:
+        did = drills.redeem(pack, token)
+    except KeyError:
+        return jsonify(error="this drill was already graded"), 409
+    except ValueError as e:
+        return jsonify(error=str(e)), 404
+    try:
+        res = drills.grade(pack, did, body.get("answer"))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    drills.record(pack, did.split(drills.SEP)[0], res.pop("row_id"), res.pop("family"), res["correct"], body.get("ms"))
+    return jsonify(res)
+
+
+@bp.get("/triage/progress")
+def progress_route():
+    pack = _pack_arg()
+    if not pack:
+        return jsonify(error="pack required"), 400
+    return jsonify(pack=pack, families=drills.stats(pack))

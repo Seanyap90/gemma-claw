@@ -120,6 +120,10 @@ def validate_row(row):
     docs = row.get("docs")
     if docs == "none-known":  # explicit "no docs page known" (I-TR6)
         errs = [e for e in errs if not e["field"].startswith("docs")]
+    if isinstance(row.get("docs"), list):
+        for i, d in enumerate(row["docs"]):
+            if isinstance(d, dict) and not re.match(r"^https?://", str(d.get("url", ""))):
+                errs.append({"field": f"docs[{i}].url", "error": "must be an http(s) URL"})
     for i, item in enumerate(row.get("proves_it") or []):
         if isinstance(item, dict):
             for k in ("text", "pattern", "key", "equals", "within"):
