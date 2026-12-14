@@ -61,3 +61,7 @@ export const triageSetStatus = (pack: string, id: string, status: TriageRow["sta
 
 export const triageStartDraft = (body: { source_id?: string; text?: string; trial?: boolean }) =>
   sendJson<{ run_id?: string; notice?: string; error?: string }>("/triage/draft", "POST", body);
+
+/* lint issues for every row of a pack (POST because it computes; nothing is stored) */
+export const triageLint = async (pack: string): Promise<TriageLintIssue[]> =>
+  (await sendJson<{ issues: TriageLintIssue[] }>(`/triage/lint?pack=${encodeURIComponent(pack)}`, "POST", {})).data.issues ?? [];

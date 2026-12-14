@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { ckoGetSources, ckoPollCapabilityRun, type CkoSourceSummary } from "../cko/client";
 import {
-  triageAnchors, triagePutRow, triageRows, triageSetStatus, triageStartDraft, TriageUnavailable,
+  triageAnchors, triageLint, triagePutRow, triageRows, triageSetStatus, triageStartDraft, TriageUnavailable,
 } from "./client";
-import type { TriageAnchor, TriageDraft, TriageRow } from "./types";
+import type { TriageAnchor, TriageDraft, TriageLintIssue, TriageRow } from "./types";
+
+const proofText = (p: TriageRow["proves_it"][number]) =>
+  p.kind === "absent" ? `absent: ${p.text} (in ${p.within})` : (p.text ?? p.pattern ?? `${p.key} = ${p.equals}`);
 
 const ACTIONS: Array<{ label: string; status: TriageRow["status"] }> = [
   { label: "Accept", status: "active" },
@@ -13,6 +16,7 @@ const ACTIONS: Array<{ label: string; status: TriageRow["status"] }> = [
 
 export default function PackTab({ pack, onChanged }: { pack: string; onChanged: () => void }) {
   const [rows, setRows] = useState<TriageRow[]>([]);
+  const [issues, setIssues] = useState<Record<string, TriageLintIssue[]>>({});
   const [drafts, setDrafts] = useState<TriageDraft[]>([]);
   const [sources, setSources] = useState<CkoSourceSummary[]>([]);
   const [sourceId, setSourceId] = useState("");
@@ -25,6 +29,9 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
   const reload = useCallback(async () => {
     try {
       setRows(await triageRows(pack));
+      const byRow: Record<string, TriageLintIssue[]> = {};
+      for (const i of await triageLint(pack).catch(() => [])) (byRow[i.row] ??= []).push(i);
+      setIssues(byRow);
     } catch (e) {
       setMsg(e instanceof TriageUnavailable ? e.message : "Could not load rows.");
     }
@@ -136,18 +143,30 @@ export default function PackTab({ pack, onChanged }: { pack: string; onChanged: 
       <section aria-label="Stored rows" className="flex flex-col gap-2">
         <h2 className="font-semibold">Rows in this pack</h2>
         {rows.length === 0 && <p className="text-ink-muted">No rows yet.</p>}
-        {rows.map((r) => (
-          <article key={r.id} className="rounded border border-line p-3 text-sm">
-            <h3 className="font-medium">{r.id} <span className="text-ink-muted">· {r.status} · v{r.version}</span></h3>
-            {r.seed_update && <p className="text-callout-ink">A newer seed version of this row is available (yours is kept).</p>}
-            <div className="mt-1 flex flex-wrap gap-2">
-              {ACTIONS.filter((a) => a.status !== r.status).map((a) => (
-                <button key={a.status} onClick={setStatus(r, a.status)}>{a.label}</button>
-              ))}
-              <button onClick={() => setEditing({ id: r.id, json: JSON.stringify(r, null, 2) })}>Edit</button>
-            </div>
-          </article>
-        ))}
+        {rows.map((r) => {
+          const problems = (issues[r.id] ?? []).filter((i) => i.code !== "family-first-command" || r.rank === 1);
+          return (
+            <article key={r.id} className="rounded border border-line p-3 text-sm">
+              <h3 className="font-medium">
+                {r.symptom} → {r.cause} <span className="text-ink-muted">· {r.status} · v{r.version}</span>
+              </h3>
+              <p className="text-xs text-ink-muted">{r.id}</p>
+              {r.seed_update && <p className="text-callout-ink">A newer seed version of this row is available (yours is kept).</p>}
+              <p className="mt-1 text-ink-muted">Proof: <code>{r.proves_it.map(proofText).join(" + ")}</code></p>
+              <p className="text-ink-muted">Check: {r.next_command.length ? r.next_command.map((c) => <code key={c} className="mr-2">{c}</code>) : "none"}</p>
+              <p className="text-ink-muted">Fix: {r.fix || "none"}</p>
+              {problems.length > 0 && (
+                <p className="text-danger-ink">Needs work: {problems.map((i) => i.message).join("; ")}</p>
+              )}
+              <div className="mt-1 flex flex-wrap gap-2">
+                {ACTIONS.filter((a) => a.status !== r.status).map((a) => (
+                  <button key={a.status} onClick={setStatus(r, a.status)}>{a.label}</button>
+                ))}
+                <button onClick={() => setEditing({ id: r.id, json: JSON.stringify(r, null, 2) })}>Edit</button>
+              </div>
+            </article>
+          );
+        })}
         {editing && (
           <div className="flex flex-col gap-2">
             <textarea aria-label="Row JSON" value={editing.json} onChange={(e) => setEditing({ ...editing, json: e.target.value })} rows={14} className="rounded border border-line p-2 font-mono text-xs" />

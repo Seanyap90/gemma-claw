@@ -5,7 +5,7 @@ import { outputRenderer } from "../cko/outputRenderers";
 import "./index";
 
 const client = vi.hoisted(() => ({
-  triageRows: vi.fn(), triageAnchors: vi.fn(), triagePutRow: vi.fn(), triageSetStatus: vi.fn(), triageStartDraft: vi.fn(),
+  triageRows: vi.fn(), triageLint: vi.fn(), triageAnchors: vi.fn(), triagePutRow: vi.fn(), triageSetStatus: vi.fn(), triageStartDraft: vi.fn(),
 }));
 vi.mock("./client", () => ({ ...client, TriageUnavailable: class extends Error {} }));
 vi.mock("../cko/client", () => ({
@@ -24,6 +24,7 @@ const row = (over = {}) => ({
 beforeEach(() => {
   Object.values(client).forEach((f) => f.mockReset());
   client.triageRows.mockResolvedValue([]);
+  client.triageLint.mockResolvedValue([]);
   client.triagePutRow.mockResolvedValue({ status: 200, data: { row: row({ status: "active" }), lint: [], demoted: false } });
   vi.mocked(ckoPollCapabilityRun).mockReset();
 });
@@ -89,6 +90,20 @@ describe("PackTab", () => {
     fireEvent.click(await screen.findByText("Check anchors"));
     expect(await screen.findByText(/unavailable/)).toBeTruthy();
     expect(screen.queryByText(/All anchors resolve/)).toBeNull();
+  });
+
+  it("shows each stored row's cause, proof, check, fix and what blocks it", async () => {
+    client.triageRows.mockResolvedValue([row({ rank: 1, next_command: ["cat /etc/x"], fix: "restart it" })]);
+    client.triageLint.mockResolvedValue([
+      { row: "f/a", code: "collision", message: "example 0 also matches row f/b" },
+      { row: "f/a", code: "family-first-command", message: "family f needs a first command" },
+    ]);
+    render(<PackTab pack="p" onChanged={() => undefined} />);
+    expect(await screen.findByText(/sym → the cause/)).toBeTruthy();
+    expect(screen.getByText("proof text")).toBeTruthy();
+    expect(screen.getByText("cat /etc/x")).toBeTruthy();
+    expect(screen.getByText(/Fix: restart it/)).toBeTruthy();
+    expect(screen.getByText(/Needs work: example 0 also matches row f\/b; family f needs a first command/)).toBeTruthy();
   });
 
   it("lists stored rows with status actions, a seed-update notice, and anchor problems", async () => {
