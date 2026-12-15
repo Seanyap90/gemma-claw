@@ -1,3 +1,4 @@
+import CitationSettings from "../components/CitationSettings";
 import { useEffect, useRef, useState } from "react";
 import {
   Camera,
@@ -419,6 +420,7 @@ export default function Settings() {
         </div>
 
         <div className="space-y-6">
+          <CitationSettings />
           <div className="rounded-card border border-edge bg-card p-4 shadow-soft sm:p-6">
             <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
               <div>

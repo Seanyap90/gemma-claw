@@ -6,6 +6,7 @@
 import { useRef, useState } from "react";
 import { ArrowUp, ChevronDown, ChevronRight, Lightbulb, Paperclip, ShieldCheck, ShieldAlert, X } from "lucide-react";
 import { renderMarkdown } from "../../lib/markdown";
+import CitedMarkdown from "./CitedMarkdown";
 import { ingest } from "../../lib/ingest";
 import type { CapabilityProposal, CapabilityGap } from "../../lib/chat/noteChat";
 import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../../lib/types";
@@ -42,10 +43,7 @@ export function Bubble({ turn }: { turn: { role: "user" | "assistant"; content: 
     );
   }
   return (
-    <div
-      className="prose-nitro max-w-none text-sm leading-relaxed break-words text-ink"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(turn.content) }}
-    />
+    <CitedMarkdown md={turn.content} className="prose-nitro max-w-none text-sm leading-relaxed break-words text-ink" />
   );
 }
 
