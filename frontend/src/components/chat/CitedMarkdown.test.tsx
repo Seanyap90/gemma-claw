@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const api = vi.hoisted(() => ({ ckoGetSource: vi.fn(), ckoDigest: vi.fn() }));
+const api = vi.hoisted(() => ({ ckoGetSource: vi.fn(), ckoDigest: vi.fn(), ckoGetSources: vi.fn().mockResolvedValue([]) }));
 vi.mock("../../lib/cko/client", () => ({ ...api, CkoError: class extends Error { status?: number; constructor(m: string, o?: { status?: number }) { super(m); this.status = o?.status; } } }));
 vi.mock("../../lib/app", () => ({ useApp: () => ({ repo: { listNotes: async () => [{ id: "n1", title: "My worker notes", sourceId: "vid1" }] } }) }));
 import { clearCitationCaches } from "../../lib/citations/resolver";

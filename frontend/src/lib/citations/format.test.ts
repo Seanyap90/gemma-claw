@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyCitations, findCitations, placeLabel, shortName, typeIcon, type SourceInfo } from "./format";
+import { applyCitations, findCitations, parseSourceField, placeLabel, shortName, typeIcon, type SourceInfo } from "./format";
 
 const VIDEO = "3xraEGGQJDY";
 const infoOf = (m: Record<string, SourceInfo>) => (id: string) => m[id];
@@ -124,5 +124,39 @@ describe("applyCitations", () => {
     expect(r.md).toContain("· 09:33, 10:12");
     expect(r.sources).toHaveLength(1);
     expect(r.sources[0].places).toEqual(["09:33", "10:12"]);
+  });
+});
+
+describe("the mangled separators models really write", () => {
+  const forms = [
+    "[source_id: Q9fHJLSyd7Q|chunk: 31]", "[source_id: Q9fHJLSyd7Q%7Cchunk: 31]", "[source_id: Q9fHJLSyd7Q %7Cchunk: 35]",
+    "[source_id: Q9fHJLSyd7Q/chunk: 16]", "[source_id: Q9fHJLSyd7Q /chunk: 35]", "[source_id: Q9fHJLSyd7Q| chunk: 35]",
+    "[source_id: Q9fHJLSyd7Q chunk: 36]", "[source_ID: Q9fHJLSyd7Q | chunk: 36]", "[Q9fHJLSyd7Q | chunk: 47]",
+  ];
+  it("reads every one of them as that source and chunk", () => {
+    for (const f of forms) {
+      const r = findCitations(`text ${f} more`);
+      expect(r, f).toHaveLength(1);
+      expect(r[0].sourceId, f).toBe("Q9fHJLSyd7Q");
+      expect(r[0].chunks.length, f).toBe(1);
+    }
+  });
+  it("keeps an id that starts with an underscore and ids that contain underscores", () => {
+    expect(findCitations("[source_id: _f9ql2Y5Xcc | chunk: 32] [source_id: pdfb-a_b1 | chunk: 4]").map((r) => r.sourceId)).toEqual(["_f9ql2Y5Xcc", "pdfb-a_b1"]);
+  });
+  it("does not mistake ordinary brackets for references", () => {
+    expect(findCitations("see [1], [13:12], [the docs | page 3] and (chunk 5)")).toEqual([]);
+  });
+  it("reads a structured source field, whatever the separator", () => {
+    for (const f of ["Q9fHJLSyd7Q/chunk: 31", "Q9fHJLSyd7Q /chunk: 31", "Q9fHJLSyd7Q_chunk: 31", "Q9fHJLSyd7Q_/chunk: 31", "source_id: Q9fHJLSyd7Q | chunk: 31"])
+      expect(parseSourceField(f), f).toEqual({ sourceId: "Q9fHJLSyd7Q", chunks: [31] });
+    expect(parseSourceField("the official docs")).toBeNull();
+    expect(parseSourceField("")).toBeNull();
+  });
+  it("merges a mistyped id with the real one when the lookup says so", () => {
+    const real: SourceInfo = { title: "Real video", type: "youtube_video", realId: "3xraEGGQJDY", locators: { 36: ["[10:12]"] } };
+    const r = applyCitations("[source_id: 3xraEGGQJDy | chunk: 36] and [source_id: 3xraEGGQJDY | chunk: 36]", (id) => (id === "3xraEGGQJDy" ? real : { ...real, realId: undefined }), "name");
+    expect(r.sources).toHaveLength(1);
+    expect(r.md).toContain("the model wrote 3xraEGGQJDy");
   });
 });

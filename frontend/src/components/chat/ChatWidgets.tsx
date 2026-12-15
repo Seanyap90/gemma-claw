@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { ArrowUp, ChevronDown, ChevronRight, Lightbulb, Paperclip, ShieldCheck, ShieldAlert, X } from "lucide-react";
 import { renderMarkdown } from "../../lib/markdown";
 import CitedMarkdown from "./CitedMarkdown";
+import CitedSource from "./CitedSource";
 import { ingest } from "../../lib/ingest";
 import type { CapabilityProposal, CapabilityGap } from "../../lib/chat/noteChat";
 import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../../lib/types";
@@ -210,7 +211,7 @@ export function SynthesizedAnswerCard({ result }: { result: SynthesizedAnswer })
           <ul className="mt-1 space-y-1 text-ink-dim">
             {notes.map((n, i) => (
               <li key={i} className="break-words">
-                • {n.point} {n.source && <span className="text-ink-faint">({n.source})</span>}
+                • {n.point} {n.source && <CitedSource source={n.source} />}
               </li>
             ))}
           </ul>

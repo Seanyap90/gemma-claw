@@ -3,13 +3,12 @@
    details have loaded, its reference stays as the model wrote it. */
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
-import { useApp } from "../../lib/app";
-import { applyCitations, findCitations, typeWord, type SourceInfo } from "../../lib/citations/format";
+import { applyCitations, findCitations, typeWord } from "../../lib/citations/format";
 import { loadCitePrefs, type CitePrefs } from "../../lib/citations/prefs";
-import { loadFacts, loadPlaces, type CkoFacts } from "../../lib/citations/resolver";
 import { renderMarkdown } from "../../lib/markdown";
+import { useCiteInfo } from "./useCiteInfo";
 
-function useCitePrefs(): CitePrefs {
+export function useCitePrefs(): CitePrefs {
   const [p, setP] = useState(loadCitePrefs);
   useEffect(() => {
     const on = () => setP(loadCitePrefs());
@@ -19,61 +18,13 @@ function useCitePrefs(): CitePrefs {
   return p;
 }
 
-function useRepoOrNull() {
-  try {
-    return useApp().repo;
-  } catch {
-    return null; // rendered outside the app shell (tests, previews)
-  }
-}
-
 export default function CitedMarkdown({ md, className }: { md: string; className?: string }) {
   const prefs = useCitePrefs();
-  const repo = useRepoOrNull();
   const inRouter = useInRouterContext();
   const navigate = inRouter ? useNavigate() : null; // eslint-disable-line react-hooks/rules-of-hooks
   const refs = useMemo(() => (prefs.enabled ? findCitations(md) : []), [md, prefs.enabled]);
-  const idsKey = useMemo(() => [...new Set(refs.map((r) => r.sourceId))].sort().join(","), [refs]);
-  const needPlaces = useMemo(() => new Set(refs.filter((r) => r.chunks.length).map((r) => r.sourceId)), [refs]);
-  const [facts, setFacts] = useState<Record<string, CkoFacts>>({});
-  const [notes, setNotes] = useState<Record<string, { id: string; title: string }>>({});
-
-  useEffect(() => {
-    if (!idsKey) return;
-    let alive = true;
-    for (const id of idsKey.split(",")) {
-      loadFacts(id)
-        .then(async (f) => {
-          const locators = !f.unknown && needPlaces.has(id) ? await loadPlaces(id) : undefined;
-          if (alive) setFacts((prev) => ({ ...prev, [id]: { ...f, locators } }));
-        })
-        .catch(() => undefined); // leave the raw reference
-    }
-    return () => { alive = false; };
-  }, [idsKey, needPlaces]);
-
-  useEffect(() => {
-    if (!idsKey || !repo) return;
-    let alive = true;
-    repo.listNotes().then((all) => {
-      if (!alive) return;
-      const m: Record<string, { id: string; title: string }> = {};
-      for (const n of all) if (n.sourceId) m[n.sourceId] = { id: n.id, title: n.title };
-      setNotes(m);
-    }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [idsKey, repo]);
-
-  const cited = useMemo(() => {
-    if (!refs.length) return null;
-    const info = (id: string): SourceInfo | undefined => {
-      const f = facts[id];
-      if (!f) return undefined;
-      const n = notes[id];
-      return { ...f, noteId: n?.id, noteTitle: n?.title };
-    };
-    return applyCitations(md, info, prefs.style);
-  }, [md, refs, facts, notes, prefs.style]);
+  const info = useCiteInfo(refs);
+  const cited = useMemo(() => (refs.length ? applyCitations(md, info, prefs.style) : null), [md, refs, info, prefs.style]);
 
   const onClick = (e: MouseEvent) => {
     const a = (e.target as HTMLElement).closest?.("a.cite-link") as HTMLAnchorElement | null;
