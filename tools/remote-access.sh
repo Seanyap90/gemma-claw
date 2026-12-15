@@ -41,7 +41,10 @@ write_caddyfile() {
     -Server
     X-Robots-Tag "noindex, nofollow"
   }
-  reverse_proxy $APP
+  # vite refuses unknown Host names; present the one it always accepts so the app needs no change
+  reverse_proxy $APP {
+    header_up Host 127.0.0.1:5173
+  }
 }
 CADDY
   )
