@@ -90,6 +90,8 @@ describe("applyCitations", () => {
     expect(applyCitations(`[source_id: ${VIDEO} | chunk: 15] [13:12] quoted`, infoOf(i), "name").md).toMatch(/T · 13:12</);
     expect(applyCitations(`[source_id: ${VIDEO} | chunk: 15] [15:12] quoted`, infoOf(i), "name").md).toMatch(/T · 15:12</);
     expect(applyCitations(`as shown [source_id: ${VIDEO} | chunk: 15].`, infoOf(i), "name").md).toMatch(/T · 13:12 \/ 15:12</);
+    expect(applyCitations(`At [15:12] the presenter says it. (Source: ${VIDEO} | chunk: 15)`, infoOf(i), "name").md).toMatch(/T · 15:12</);   // a time just before also counts
+    expect(applyCitations(`At [02:10] he explains. (Source: ${VIDEO} | chunk: 15)`, infoOf(i), "name").md).toMatch(/T · 13:12 \/ 15:12</); // a time that names neither is ignored
   });
 
   it("keeps two different sources with the same name apart", () => {
@@ -106,6 +108,10 @@ describe("applyCitations", () => {
     expect(r.sources[0].unknown).toBe(true);
   });
 
+  it("reads the loose label \"Source:\" when a chunk number comes with it, and never in plain prose", () => {
+    const md = "(Source: Q9fHJLSyd7Q | chunk: 31) and *[Source: Q9fHJLSyd7Q, chunk 35]* but Source: the official docs, and source: x";
+    expect(findCitations(md).map((r) => [r.sourceId, r.chunks])).toEqual([["Q9fHJLSyd7Q", [31]], ["Q9fHJLSyd7Q", [35]]]);
+  });
   it("leaves a reference as written until its details have loaded, and escapes titles", () => {
     expect(applyCitations("[source_id: a1 | chunk: 1]", infoOf({}), "name").md).toBe("[source_id: a1 | chunk: 1]");
     const r = applyCitations("[source_id: a1]", infoOf({ a1: { title: '<img src=x onerror=alert(1)> "q"', type: "article" } }), "name");

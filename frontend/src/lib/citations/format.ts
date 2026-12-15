@@ -53,8 +53,10 @@ export interface SourceEntry {
 
 /* Forms seen in real answers:
      [source_id: X | chunk: 34]   (source_id: X, chunk 34)   [source_id: X | chunks: 34, 36]   [source_id: X]
-     source_id: "pdfb-e309d\_632050b"   (quoted, with markdown-escaped underscores)   `source_id: X`   source_id: X */
-const BODY = String.raw`source_id:\s*["']?((?:[A-Za-z0-9-]|\\?_)+)["']?\s*(?:[|,;]\s*chunks?:?\s*(\d+(?:\s*(?:,|&|and|-|–)\s*\d+)*))?`;
+     (Source: X | chunk: 31)   (quoted, with markdown-escaped underscores)   `source_id: X`   source_id: X
+   A loose label ("Source:", "src:") is only taken together with a chunk number, so ordinary prose such as
+   "Source: the documentation" is never mistaken for a reference. */
+const BODY = String.raw`(source[_ ]id|sources?|src)\s*:\s*["']?((?:[A-Za-z0-9-]|\\?_)+)["']?\s*(?:[|,;]\s*chunks?:?\s*(\d+(?:\s*(?:,|&|and|-|–)\s*\d+)*))?`;
 const CITE_RE = new RegExp(String.raw`(?:[\[(]\s*${BODY}\s*[\])]|${BODY})`, "gi");
 
 /* Text inside fenced code blocks is code, not prose: citations there are left alone. */
@@ -70,6 +72,10 @@ export function findCitations(md: string): CiteRef[] {
   const refs: CiteRef[] = [];
   CITE_RE.lastIndex = 0;
   for (let m; (m = CITE_RE.exec(md)); ) {
+    const label = (m[1] ?? m[4]).toLowerCase();
+    const idText = m[2] ?? m[5];
+    const chunkText = m[3] ?? m[6];
+    if (!/^source[_ ]id$/.test(label) && !chunkText) continue; // loose label without a chunk number: just prose
     let start = m.index;
     let end = m.index + m[0].length;
     if (skip.some(([a, b]) => start >= a && start < b)) continue;
@@ -85,8 +91,8 @@ export function findCitations(md: string): CiteRef[] {
     }
     refs.push({
       raw: md.slice(start, end),
-      sourceId: (m[1] ?? m[3]).replace(/\\_/g, "_"),
-      chunks: (m[2] ?? m[4]) ? ((m[2] ?? m[4]).match(/\d+/g) ?? []).map(Number) : [],
+      sourceId: idText.replace(/\\_/g, "_"),
+      chunks: chunkText ? (chunkText.match(/\d+/g) ?? []).map(Number) : [],
       start,
       end,
       ...(reopen ? { reopen } : {}),
@@ -164,12 +170,14 @@ export function applyCitations(md: string, info: (id: string) => SourceInfo | un
   for (const ref of refs) {
     const i = info(ref.sourceId);
     if (!i || (i.title === undefined && !i.unknown)) continue; // not loaded yet: leave the raw text for now
-    /* when the model wrote the passage's own [mm:ss] right after the reference, that picks the right candidate */
-    const hint = /^\s*\[(\d+:\d{2})\]/.exec(md.slice(ref.end, ref.end + 14));
-    const hinted = hint ? placeLabel(hint[1]) : null;
+    /* a [mm:ss] the model wrote right after the reference, or just before it, picks the matching candidate */
+    const after = /^\s*\[(\d+:\d{2})\]/.exec(md.slice(ref.end, ref.end + 14));
+    const before = [...md.slice(Math.max(0, ref.start - 300), ref.start).matchAll(/\[(\d+:\d{2})\]/g)].pop();
+    const hints = [after?.[1], before?.[1]].map((h) => (h ? placeLabel(h) : null));
     const places = [...new Set(ref.chunks.map((c) => {
       const all = [...new Set((i.locators?.[c] ?? []).map((l) => placeLabel(l)).filter((p): p is string => !!p))];
-      return (hinted && all.includes(hinted) ? [hinted] : all).join(" / ");
+      const pick = hints.find((h) => h && all.includes(h)); // the first hint that names one of the candidates
+      return (pick ? [pick] : all).join(" / ");
     }).filter(Boolean))];
     let entry = entries.get(ref.sourceId);
     if (!entry) {

@@ -60,6 +60,12 @@ describe("CitedMarkdown", () => {
     expect(api.ckoGetSource).not.toHaveBeenCalled();
   });
 
+  it("reads the (Source: ID | chunk: N) form the model also writes, inside italics", async () => {
+    render(<MemoryRouter><CitedMarkdown md={"- Using it:\n  *At [02:10], the presenter explains*\n  *(Source: vid1 | chunk: 34)*"} /></MemoryRouter>);
+    expect(await screen.findByText("🎬 My worker notes · 09:33")).toBeTruthy();
+    expect(screen.queryByText(/Source: vid1/)).toBeNull();
+  });
+
   it("an answer with no citations renders as before", () => {
     render(<MemoryRouter><CitedMarkdown md="plain **answer**" /></MemoryRouter>);
     expect(screen.getByText("answer").tagName).toBe("STRONG");
