@@ -4,7 +4,7 @@
 #   internet -> Cloudflare (random https://*.trycloudflare.com) -> cloudflared -> gate (Caddy, password) -> vite :5173
 #
 # Why a gate: the app has no login and its /cko, /agent and /llm proxies add the media-worker key server-side, so anyone
-# who reaches the app borrows it. The gate listens on 127.0.0.1 only, so the tunnel is the ONLY way in from outside.
+# who reaches the app borrows it. The gate's port is published on 127.0.0.1 only, so the tunnel is the ONLY way in from outside.
 # Nothing in the app is changed. Everything this script creates lives in $STATE (outside the repo) and one container.
 #
 #   start       start gate + tunnel, print the URL (the URL changes every start)
@@ -16,7 +16,8 @@
 #   uninstall   stop everything and delete $STATE (the Caddy image stays; `docker rmi caddy:2-alpine` removes it)
 set -euo pipefail
 STATE="${KOS_REMOTE_STATE:-$HOME/.knowledgeos-remote}"
-APP="${KOS_APP_URL:-127.0.0.1:5173}"
+APP_HOST_CHECK="${KOS_APP_CHECK:-127.0.0.1:5173}"      # where THIS shell reaches the app
+APP="${KOS_APP_URL:-host.docker.internal:5173}"       # where the gate container reaches it
 GATE_PORT="${KOS_GATE_PORT:-5180}"
 USER_NAME="kos"
 NAME="knowledgeos-gate"
@@ -33,7 +34,6 @@ write_caddyfile() {
   auto_https off
 }
 :$GATE_PORT {
-  bind 127.0.0.1
   basic_auth {
     $USER_NAME $hash
   }
@@ -50,10 +50,10 @@ CADDY
 gate_up() { docker ps --format '{{.Names}}' | grep -qx "$NAME"; }
 
 start_gate() {
-  curl -fsS -o /dev/null "http://$APP/" || { echo "The app is not answering on $APP; start it first." >&2; exit 1; }
+  curl -fsS -o /dev/null "http://$APP_HOST_CHECK/" || { echo "The app is not answering on $APP_HOST_CHECK; start it first." >&2; exit 1; }
   gate_up && docker rm -f "$NAME" >/dev/null
   write_caddyfile
-  docker run -d --name "$NAME" --network host --restart no -v "$STATE/Caddyfile:/etc/caddy/Caddyfile:ro" "$IMG" >/dev/null
+  docker run -d --name "$NAME" --restart no --add-host host.docker.internal:host-gateway -p "127.0.0.1:$GATE_PORT:$GATE_PORT" -v "$STATE/Caddyfile:/etc/caddy/Caddyfile:ro" "$IMG" >/dev/null
   for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:$GATE_PORT/" && break; sleep 0.5; done
   local code; code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GATE_PORT/")
   [ "$code" = "401" ] || { echo "Gate check failed: expected 401 without a password, got $code. Stopping." >&2; docker rm -f "$NAME" >/dev/null; exit 1; }
