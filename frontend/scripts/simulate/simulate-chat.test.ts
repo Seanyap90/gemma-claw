@@ -68,6 +68,7 @@ test("simulate a learner conversation", async () => {
           general_reference: res.generalReference ?? null, synthesized: res.synthesized ?? null,
           passages: (res.passages ?? res.results ?? []).length,
           learner_text_trimmed: res.learnerTextTrimmed ?? null,
+          decision_notice: res.decisionNotice ?? null,
         };
         appendFileSync(`${out}/answers.jsonl`, JSON.stringify(row) + "\n");
         console.log(`[${arm} s${s}] ${turn.id}: ${(res.text ?? "").length} chars (${row.secs}s)${error ? " ERROR " + error : ""}`);
