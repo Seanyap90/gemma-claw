@@ -36,7 +36,7 @@ import {
   PASTE_ONLY_ASK,
 } from "./noteChat";
 import type { CkoRetrieveResult } from "../cko/client";
-import { ckoRetrieve, CkoError, ckoRunReasoningCapability, ckoPollCapabilityRun } from "../cko/client";
+import { ckoRetrieve, CkoError, ckoRunReasoningCapability, ckoPollCapabilityRun, ckoDecide } from "../cko/client";
 import { getEnginePrefs } from "../prefs";
 
 /* Mock ckoRetrieve so tests don't make real HTTP calls. CkoError is kept real
@@ -50,6 +50,7 @@ vi.mock("../cko/client", async (importOriginal) => {
     // the network and degrade to undefined -- same as a rejected mock.
     ckoRunReasoningCapability: vi.fn().mockRejectedValue(new Error("not in this test")),
     ckoPollCapabilityRun: vi.fn(),
+    ckoDecide: vi.fn().mockRejectedValue(new Error("not in this test")),
   };
 });
 
@@ -991,5 +992,79 @@ describe("paste-only ask (Day 48 sim t04: a bare paste got a recap of the video)
     expect(withPasteOnlyAsk("what does 0 packets mean?\n0 packets captured")).toBe("what does 0 packets mean?\n0 packets captured");
     mockPrefs.mockReset();
     mockPrefs.mockImplementation(() => ({ ...base }));
+  });
+});
+
+describe("cards middle path: a card is kept only when it differs from the answer", () => {
+  const realPrefs = getEnginePrefs();
+  const passages = [{ source_id: "src-1", chunk_index: 0, text: "t" }] as unknown as CkoRetrieveResult[];
+  const mockRun = vi.mocked(ckoRunReasoningCapability);
+  const mockPoll = vi.mocked(ckoPollCapabilityRun);
+  const mockDecide = vi.mocked(ckoDecide);
+  const verdict = (different: number, abstained = false) =>
+    [{ id: "answers_agree", answer: different >= 0.5 ? "different" : "same", probabilities: { same: 1 - different, different }, abstained }];
+  async function ask() {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "main answer" }, { type: "done" }]);
+    // a how-to question: the regex trigger attaches synthesize_with_knowledge
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return askAboutCorpus(client as any, "how do I expose my deployment?", "corpus-1");
+  }
+  beforeEach(() => {
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: false });
+    mockCkoRetrieve.mockResolvedValue(passages);
+    mockRun.mockReset();
+    mockRun.mockImplementation(async (name: string) => ({ run_id: name }) as never);
+    mockPoll.mockReset();
+    mockPoll.mockImplementation(async (runId: string) =>
+      ({ state: "succeeded", output: { answer: `from ${runId}`, recommendation: `from ${runId}` } }) as never);
+    mockDecide.mockReset();
+  });
+  afterEach(() => {
+    mockPrefs.mockReset();
+    mockPrefs.mockImplementation(() => ({ ...realPrefs }));
+  });
+
+  it("same -> the card is dropped", async () => {
+    mockDecide.mockResolvedValue(verdict(0.02) as never);
+    const r = await ask();
+    expect(mockRun.mock.calls.map((c) => c[0])).toEqual(["synthesize_with_knowledge"]);
+    expect(r.synthesized).toBeUndefined();
+    const [state, questions] = mockDecide.mock.calls[0];
+    expect(state).toContain("First answer:\nmain answer");
+    expect(state).toContain("Second answer:\nfrom synthesize_with_knowledge");
+    expect(questions[0].id).toBe("answers_agree");
+  });
+
+  it("different -> the card is kept and marked differs", async () => {
+    mockDecide.mockResolvedValue(verdict(0.97) as never);
+    const r = await ask();
+    expect(r.synthesized?.differs).toBe(true);
+  });
+
+  it("a failed or abstained check keeps the card exactly as before", async () => {
+    mockDecide.mockRejectedValue(new Error("down"));
+    expect((await ask()).synthesized).toMatchObject({ recommendation: "from synthesize_with_knowledge" });
+    expect((await ask()).synthesized?.differs).toBeUndefined();
+    mockDecide.mockResolvedValue(verdict(0.9, true) as never);
+    expect((await ask()).synthesized?.differs).toBeUndefined();
+  });
+
+  it("pref off -> no check, every card shown", async () => {
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: false, cardsOnlyWhenDifferEnabled: false });
+    const r = await ask();
+    expect(mockDecide).not.toHaveBeenCalled();
+    expect(r.synthesized).toBeDefined();
+  });
+
+  it("the zero-coverage general_reference answer is never gated (it is the answer, not a second one)", async () => {
+    mockCkoRetrieve.mockResolvedValue([]);
+    mockDecide.mockResolvedValue(verdict(0.0) as never);
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "x" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await askAboutCorpus(client as any, "what is a pod?", "corpus-1");
+    expect(mockDecide).not.toHaveBeenCalled();
+    expect(r.generalReference).toBeDefined();
   });
 });

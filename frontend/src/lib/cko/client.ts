@@ -531,3 +531,21 @@ export async function ckoPromoteCapability(
   });
   return res.json() as Promise<{ status: string; id?: string; version: number }>;
 }
+
+/* One synchronous decide readout (POST /v1/systemone): {state, questions} -> per-question probabilities.
+   Question ids and option keys are opaque to the substrate. */
+export interface CkoDecision {
+  id: string;
+  answer?: string;
+  probabilities?: Record<string, number>;
+  abstained?: boolean | string;
+}
+export async function ckoDecide(
+  state: string,
+  questions: Array<{ id: string; kind: "choice"; text: string; options: Array<{ key: string; text: string }> }>,
+  caller: string,
+): Promise<CkoDecision[]> {
+  const res = await ckoFetch("/v1/systemone", { method: "POST", body: JSON.stringify({ state, questions, caller }) });
+  const body = (await res.json()) as { decisions: CkoDecision[] };
+  return body.decisions;
+}

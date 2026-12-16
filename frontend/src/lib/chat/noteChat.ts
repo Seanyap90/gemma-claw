@@ -23,7 +23,7 @@
 
 import type { ChatEvent, ChatGrounding, Decision, GoclawClient } from "./goclawClient";
 import { sha256Hex } from "../generation/sha256";
-import { ckoDigest, ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
+import { ckoDecide, ckoDigest, ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
 import type { CkoDigestChunk, CkoRetrieveResult } from "../cko/client";
 import { getEnginePrefs } from "../prefs";
 import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../types";
@@ -1077,6 +1077,53 @@ async function maybeSynthesize(
   }
 }
 
+/* Cards middle path (cardsOnlyWhenDifferEnabled; eval/runs/relevance-probe/CARDS-REPORT.md). A knowledge card that
+ *  repeats the main answer adds nothing, and on how-to/diagnose turns cards were measured to make things worse more
+ *  often than better; but when a card recommends something different it was where the rescues were. So: ask one
+ *  topic-free decide question; "same" drops the card, "different" keeps it marked `differs` (the UI labels it). Any
+ *  failure or abstention keeps the card exactly as before -- this never hides a card it could not judge. */
+export const CARD_AGREEMENT_QUESTION = {
+  id: "answers_agree",
+  kind: "choice" as const,
+  text: "Do the two answers recommend the same steps or fix for the learner's question?",
+  options: [
+    { key: "same", text: "yes: they recommend essentially the same steps or fix (wording may differ)" },
+    { key: "different", text: "no: the second answer recommends different steps, commands or a different fix" },
+  ],
+};
+
+export function cardText(card: SynthesizedAnswer | GeneralReference): string {
+  return "recommendation" in card
+    ? [card.recommendation, card.from_general_knowledge].filter(Boolean).join("\n")
+    : card.answer;
+}
+
+/** true = differs, false = same, undefined = could not judge. */
+export async function cardDiffers(question: string, mainText: string, card: SynthesizedAnswer | GeneralReference): Promise<boolean | undefined> {
+  try {
+    const state =
+      `Learner's question:\n${question.slice(0, 1500)}\n\nFirst answer:\n${mainText.slice(0, 5000)}` +
+      `\n\nSecond answer:\n${cardText(card).slice(0, 3000)}`;
+    const [d] = await ckoDecide(state, [CARD_AGREEMENT_QUESTION], "card-agreement");
+    const p = d?.probabilities?.different;
+    if (!d || d.abstained || typeof p !== "number") return undefined;
+    return p >= 0.5;
+  } catch {
+    return undefined;
+  }
+}
+
+async function gateCardsOnAgreement(result: NoteChatResult, question: string): Promise<void> {
+  if (!getEnginePrefs().cardsOnlyWhenDifferEnabled || !result.text) return;
+  for (const key of ["synthesized", "generalReference"] as const) {
+    const card = result[key];
+    if (!card) continue;
+    const differs = await cardDiffers(question, result.text, card);
+    if (differs === false) result[key] = undefined;
+    else if (differs === true) card.differs = true;
+  }
+}
+
 function preFetchDegradeResult(e: unknown): NoteChatResult {
   const detail = e instanceof CkoError ? ` (${e.message})` : "";
   return {
@@ -1176,6 +1223,7 @@ export async function askAboutSource(
         // DD-2-6: passages came back but the decide stage judged them
         // insufficient -> also attach the fenced general_reference answer.
         result.generalReference = await maybeGeneralReference(q);
+      await gateCardsOnAgreement(result, q);
     }
   }
   return result;
@@ -1249,6 +1297,7 @@ export async function askAboutCorpus(
         // DD-2-6: passages came back but the decide stage judged them
         // insufficient -> also attach the fenced general_reference answer.
         result.generalReference = await maybeGeneralReference(q);
+      await gateCardsOnAgreement(result, q);
       // #1 capture loop: the dominant (most-cited) source is this answer's
       // topical home for captured cards (the caller resolves it to a note).
       result.groundingSourceId = dominantSourceId(results);
@@ -1351,6 +1400,7 @@ export async function askAboutScope(
         // DD-2-6: passages came back but the decide stage judged them
         // insufficient -> also attach the fenced general_reference answer.
         result.generalReference = await maybeGeneralReference(q);
+      await gateCardsOnAgreement(result, q);
       // #1 capture loop: same dominant-source topical home as the corpus path.
       result.groundingSourceId = dominantSourceId(results);
     }

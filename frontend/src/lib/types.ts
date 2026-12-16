@@ -278,6 +278,8 @@ export interface GeneralReference {
   recollection: string;
   answer: string;
   confidence: "high" | "medium" | "low";
+  /* set when the card was kept because it recommends something different from the main answer */
+  differs?: boolean;
 }
 
 /* ADR-CR9: synthesize_with_knowledge's output. The intelligent-librarian
@@ -296,6 +298,8 @@ export interface SynthesizedAnswer {
   from_general_knowledge: string;
   recommendation: string;
   confidence: "high" | "medium" | "low";
+  /* set when the card was kept because it recommends something different from the main answer */
+  differs?: boolean;
 }
 
 /* ---- Job pipeline ------------------------------------------------------- */
@@ -383,6 +387,11 @@ export interface EnginePrefs {
      learner's own message (their pasted file/output), so a correct diagnosis
      of what they pasted is not flagged "unsupported". */
   verifyAgainstLearnerMessageEnabled: boolean;
+  /* Cards middle path (2026-12-16, eval/runs/relevance-probe/CARDS-REPORT.md): on a turn that retrieved passages,
+     a knowledge card is shown only when a decide readout says it recommends different steps from the main answer
+     (then labelled as differing); a card that repeats the answer is dropped. If the check fails the card is shown as
+     before. false = every card shown, as before. */
+  cardsOnlyWhenDifferEnabled: boolean;
   /* ADR-RS2: a note whose whole source fits the budget is sent whole; off = top-8 only. */
   wholeSourceContextEnabled: boolean;
   /* Day 48 sim (eval/runs/sim-day48-gateway): a whole-source note turn that is only pasted output, with no

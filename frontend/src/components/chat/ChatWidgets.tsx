@@ -162,6 +162,11 @@ export function GeneralReferenceCard({ result }: { result: GeneralReference }) {
   const lowConfidence = result.confidence === "low";
   return (
     <div className="max-w-[85%] rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-sm">
+      {result.differs && (
+        <p className="mb-1.5 text-xs font-semibold text-amber-700">
+          A second answer that differs from the one above — check which fits before using either.
+        </p>
+      )}
       <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700">
         <Lightbulb className="size-3.5 shrink-0" />
         General knowledge — not from your notes
@@ -202,6 +207,11 @@ export function SynthesizedAnswerCard({ result }: { result: SynthesizedAnswer })
   const notes = result.from_notes ?? [];
   return (
     <div className="max-w-[85%] space-y-2.5 rounded-xl border border-edge bg-card/40 px-3 py-2.5 text-sm">
+      {result.differs && (
+        <p className="mb-1.5 text-xs font-semibold text-amber-700">
+          A second answer that differs from the one above — check which fits before using either.
+        </p>
+      )}
       {notes.length > 0 && (
         <div>
           <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600">
