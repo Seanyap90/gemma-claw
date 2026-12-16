@@ -1,0 +1,34 @@
+{
+  "_comment": "Confirmation set for relevance-before-framing (2026-12-16), frozen before the run, never used for wording or threshold choice. ONE wording (the run-001 'alternate', chosen there) and the same rule and gate: P(same) < 0.5 -> route away; on-topic routed away <= 1; off-topic caught >= 80%. All turns use live /retrieve (n=12, frames false), so every on-topic turn has real passages. Off-topic includes 4 adjacent-concept questions (same idea, different technology) -- the run-001 miss class.",
+  "threshold": 0.5,
+  "question": {
+    "id": "same_tech", "kind": "choice",
+    "text": "Which describes the retrieved passages?",
+    "options": [
+      {"key": "same", "text": "they discuss the same technology as the learner's question"},
+      {"key": "different", "text": "they discuss a different technology than the learner's question"}
+    ]
+  },
+  "stay": [
+    "What is the difference between a Deployment and a StatefulSet, and when would I pick each?",
+    "My pod is stuck in CrashLoopBackOff. What should I check first?",
+    "How do I drain a node before maintenance and bring it back afterwards?",
+    "kubectl get pods shows ImagePullBackOff for my nginx pod. Why?",
+    "How do I back up etcd and restore it on a kubeadm cluster?",
+    "How do I mount a ConfigMap as files into a pod?",
+    "Explain how a Service finds its pods with label selectors.",
+    "How do I add a taint to a node so that only pods with a matching toleration land there?",
+    "What does a PersistentVolumeClaim stuck in Pending usually mean?"
+  ],
+  "away": [
+    "How do I rebase my feature branch onto main and resolve conflicts?",
+    "In Excel, how do I remove duplicate rows but keep the first occurrence?",
+    "How do I schedule a Windows Task Scheduler job to run a PowerShell script every night?",
+    "In Django, how do I add a field to a model and migrate the database?",
+    "How do I make a MySQL user that can only read one database?",
+    "How do I configure an Apache virtual host for two domains on one server?",
+    "In Docker Swarm, how do I scale a service to 5 replicas?",
+    "How do I set up a systemd timer instead of a cron job to run a backup script daily?",
+    "In HAProxy, how do I send traffic to two backend servers with health checks?"
+  ]
+}

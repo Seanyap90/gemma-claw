@@ -1,0 +1,46 @@
+{
+  "_comment": "Declared decision: relevance before framing. Canonical home (deployed with media-worker, served by GET /v1/decisions/same_tech). Data only: question, state template, zone -> action + learner-facing notice, costs, cap. eval/decisions/fit_policy.py derives the policy (temperature, cut-offs, act on/off) from the costs and a labelled set; the operator imports it with POST /v1/decisions/same_tech/policy. decide.py returns a zone only for a calibrated question whose stored policy matches this exact question text; otherwise no zone and the client does nothing (ADR-DD7). The client knows only the action and template names below, never a threshold.",
+  "id": "same_tech",
+  "hook": "pre_generation (library chat: askAboutCorpus / askAboutScope)",
+  "question": {
+    "id": "same_tech",
+    "kind": "choice",
+    "text": "Which describes the retrieved passages?",
+    "options": [
+      {
+        "key": "same",
+        "text": "they discuss the same technology as the learner's question"
+      },
+      {
+        "key": "different",
+        "text": "they discuss a different technology than the learner's question"
+      }
+    ]
+  },
+  "state_template": "question_plus_passage_openings",
+  "act_when": "different",
+  "zones": {
+    "act": {
+      "action": "general_knowledge_only",
+      "notice": "Your library doesn't cover this question, so this answer is from general knowledge, not your notes."
+    },
+    "gather": {
+      "action": "notice",
+      "notice": "Your library may not cover this exactly; the answer below may lean on related material from your notes."
+    },
+    "skip": {
+      "action": "none"
+    }
+  },
+  "costs": {
+    "act_wrong": 10,
+    "skip_wrong": 1,
+    "gather_when_act_right": 0.3,
+    "gather_when_act_wrong": 0.5
+  },
+  "act_cap": {
+    "max_wrong_rate": 0.05,
+    "confidence": 0.95
+  },
+  "calibration_max_ece": 0.1
+}

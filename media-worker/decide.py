@@ -116,6 +116,10 @@ class Decision:
     latency_ms: int = 0
     flip: Optional[bool] = None
     mass: Optional[float] = None
+    # Declared-decision policy (decision_policies): "act" | "gather" | "skip", set ONLY for a calibrated decision
+    # whose imported policy matches this model and this exact question text. None = no policy applies, and the
+    # caller must not act on the decision beyond widening (ADR-DD7).
+    zone: Optional[str] = None
 
     def to_dict(self):
         return asdict(self)
@@ -361,6 +365,81 @@ def load_calibration(conn, question_type, backend, mid):
     return {"temperature": row[0], "ece": row[1]} if row else None
 
 
+# --- declared-decision policies ----------------------------------------------
+# A policy is DERIVED offline (eval/decisions/fit_policy.py: costs -> three-zone cut-offs on calibrated
+# probabilities, act zone checked against a declared error cap) and IMPORTED by the operator. Nothing here
+# chooses a threshold; it only applies a stored one.
+
+POLICY_DDL = """
+CREATE TABLE IF NOT EXISTS decision_policies (
+    question_type TEXT NOT NULL,
+    backend       TEXT NOT NULL,
+    model_id      TEXT NOT NULL,
+    question_hash TEXT NOT NULL,
+    act_when      TEXT NOT NULL,
+    act_at        REAL,
+    skip_at       REAL,
+    act_enabled   INTEGER NOT NULL,
+    policy_json   TEXT NOT NULL,
+    imported_at   TEXT NOT NULL,
+    PRIMARY KEY (question_type, backend, model_id)
+)
+"""
+
+
+def ensure_policy_table(conn):
+    conn.execute(POLICY_DDL)
+
+
+def load_policy(conn, question_type, backend, mid):
+    if conn is None:
+        return None
+    ensure_policy_table(conn)
+    row = conn.execute(
+        "SELECT question_hash, act_when, act_at, skip_at, act_enabled FROM decision_policies"
+        " WHERE question_type=? AND backend=? AND model_id=?", (question_type, backend, mid)).fetchone()
+    if not row:
+        return None
+    return {"question_hash": row[0], "act_when": row[1], "act_at": row[2], "skip_at": row[3],
+            "act_enabled": bool(row[4])}
+
+
+def import_policy(conn, policy, question):
+    """Store a fit_policy.py policy (and its temperature as the calibration). Refuses a policy that was fitted
+    for different question text. Returns the stored policy row."""
+    q = question if isinstance(question, Question) else question_from_dict(question)
+    q_hash = inputs_hash("", q)[1]
+    if policy.get("question_hash") != q_hash:
+        raise ValueError("policy was fitted for a different question text")
+    if policy.get("question_type") != q.id:
+        raise ValueError("policy is for a different decision")
+    cut = policy.get("cutoffs_on_p_act_when") or {}
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    ensure_policy_table(conn)
+    ensure_calibration_table(conn)
+    conn.execute("INSERT OR REPLACE INTO decision_calibrations VALUES (?,?,?,?,?,?,?)",
+                 (q.id, policy["backend"], policy["model_id"], float(policy["temperature"]),
+                  policy.get("ece_cv"), policy.get("n_fit"), policy.get("fitted_at") or at))
+    conn.execute("INSERT OR REPLACE INTO decision_policies VALUES (?,?,?,?,?,?,?,?,?,?)",
+                 (q.id, policy["backend"], policy["model_id"], q_hash, policy["act_when"],
+                  cut.get("act_at_or_above"), cut.get("skip_at_or_below"),
+                  1 if policy.get("act_enabled") else 0, json.dumps(policy), at))
+    conn.commit()
+    return load_policy(conn, q.id, policy["backend"], policy["model_id"])
+
+
+def zone_for(policy, probs):
+    """Apply a stored policy to calibrated probabilities. act disabled -> those turns gather (add-only)."""
+    p = (probs or {}).get(policy["act_when"])
+    if p is None:
+        return None
+    if policy["act_at"] is not None and p >= policy["act_at"]:
+        return "act" if policy["act_enabled"] else "gather"
+    if policy["skip_at"] is not None and p <= policy["skip_at"]:
+        return "skip"
+    return "gather"
+
+
 def import_calibration_json(conn, path, report_path=None, fitted_at=None):
     """Load eval/diagnosis/calibrate.py's calibration.json. Keys are
     "<question_type>|<backend>|<model_id>"; the stored ECE is the 2-fold CV
@@ -485,6 +564,10 @@ def _decide_admitted(state_text, questions, backend, conn, log, post, now, mid, 
                             probs = temper(probs, cal["temperature"])
                             d.calibrated = cal["ece"] is not None and cal["ece"] <= CALIBRATED_MAX_ECE
                         _finish(q, probs, d)
+                        if d.calibrated:
+                            pol = load_policy(conn, q.id, backend, mid)
+                            if pol and pol["question_hash"] == inputs_hash("", q)[1]:
+                                d.zone = zone_for(pol, probs)
                 elif backend == BACKEND_ENUM:
                     key = enum_answer(state_text, q, deadline, post=post)
                     if key is None:

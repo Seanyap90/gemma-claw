@@ -4296,6 +4296,70 @@ def systemone_endpoint():
                    latency_ms=int((time.monotonic() - t0) * 1000))
 
 
+# --- Declared decisions (eval/decisions/fit_policy.py; ADR-DD7) --------------
+# A declaration (media-worker/decisions/<id>.json) is data: question, state template name, zone -> action/notice,
+# costs. The client fetches it instead of hardcoding question text; the policy (derived offline, imported here by
+# the operator) lets /v1/systemone return a zone. No threshold lives in code.
+DECISIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "decisions")
+_DECISION_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def _declaration(did):
+    if not _DECISION_ID_RE.match(did or ""):
+        return None, None
+    path = os.path.join(DECISIONS_DIR, did + ".json")
+    if not os.path.isfile(path):
+        return None, None
+    raw = open(path, "rb").read()
+    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+@app.get("/v1/decisions/<did>")
+def get_decision_declaration(did):
+    decl, sha = _declaration(did)
+    if decl is None:
+        return jsonify(error="unknown decision"), 404
+    return jsonify(declaration=decl, sha256=sha)
+
+
+@app.get("/v1/decisions/<did>/policy")
+def get_decision_policy(did):
+    decl, _ = _declaration(did)
+    if decl is None:
+        return jsonify(error="unknown decision"), 404
+    conn = artifacts.connect()
+    try:
+        decide.ensure_policy_table(conn)
+        rows = conn.execute("SELECT backend, model_id, policy_json, imported_at FROM decision_policies"
+                            " WHERE question_type=?", (decl["question"]["id"],)).fetchall()
+    finally:
+        conn.close()
+    return jsonify(policies=[{"backend": b, "model_id": m, "imported_at": at, "policy": json.loads(pj)}
+                             for b, m, pj, at in rows])
+
+
+@app.post("/v1/decisions/<did>/policy")
+def import_decision_policy(did):
+    """Operator step: import a fit_policy.py policy.json. Refused unless it was fitted against this exact
+    declaration (sha256) and question text (decide.import_policy re-checks the question hash)."""
+    decl, sha = _declaration(did)
+    if decl is None:
+        return jsonify(error="unknown decision"), 404
+    policy = (request.get_json(force=True, silent=True) or {}).get("policy")
+    if not isinstance(policy, dict):
+        return jsonify(error="body must be {policy: <policy.json>}"), 400
+    if policy.get("declaration_sha256") != sha:
+        return jsonify(error="policy was fitted against a different version of this declaration"), 409
+    conn = artifacts.connect()
+    try:
+        row = decide.import_policy(conn, policy, decl["question"])
+    except (ValueError, KeyError) as e:
+        return jsonify(error=str(e)), 409
+    finally:
+        conn.close()
+    return jsonify(imported=row)
+
+
 # --- RETRIEVAL-SPEC A/T (RETRIEVAL-BACKLOG.md A-1..A-3, T-1) ----------------
 # Every change below is behind its own flag, default off. With all three env
 # flags off and no `frames` field in the body, /retrieve's response is

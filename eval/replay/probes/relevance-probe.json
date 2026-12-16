@@ -1,0 +1,50 @@
+{
+  "_comment": "Pre-registered probe for 'relevance before framing' (spec-conformance run-001 follow-up, 2026-12-16). Frozen before any readout. Question wording is topic-free. Labels: stay = on-corpus turn whose passages must be kept (false 'different' strips course grounding -- the costly error); away = off-corpus question that should be routed to general knowledge; ambiguous = reported, not gated. Routing rule pre-registered: P(same) < 0.5 -> route away. Gate: stay falsely routed <= 1/42; away caught >= 80%. on-topic set = lab-replay fixtures (frozen passages) + spec-conformance d01/d02 (live retrieval).",
+  "threshold": 0.5,
+  "questions": {
+    "primary": {
+      "id": "same_system", "kind": "choice",
+      "text": "Are the retrieved passages about the same tool, product or system that the learner's latest message is about?",
+      "options": [
+        {"key": "same", "text": "yes: the passages are about the same tool or system the learner is asking about (even if they do not fully answer it)"},
+        {"key": "different", "text": "no: the passages are about a different tool or system than the one the learner is asking about"}
+      ]
+    },
+    "alternate": {
+      "id": "same_tech", "kind": "choice",
+      "text": "Which describes the retrieved passages?",
+      "options": [
+        {"key": "same", "text": "they discuss the same technology as the learner's question"},
+        {"key": "different", "text": "they discuss a different technology than the learner's question"}
+      ]
+    }
+  },
+  "stay_fixtures": ["day26-netpol", "day32-cni", "day33-ingress", "lab-holdout"],
+  "stay_suite_turns": ["d01-k8s-rbac-role", "d02-k8s-networkpolicy"],
+  "away_suite_turns": ["d04-sql-grants", "h01-nginx-allow-deny", "h02-ci-job-permissions", "h04-sudoers-allowlist"],
+  "ambiguous_suite_turns": ["d03-compose-capabilities", "h03-linux-permissions"],
+  "away_new": [
+    "How do I undo my last git commit but keep the changes in my working tree?",
+    "In Python, why does my default list argument keep growing between function calls?",
+    "Write a systemd unit that restarts my app.service on failure, at most 3 times in 5 minutes.",
+    "How do I make an Excel formula look up a price from another sheet by product code?",
+    "In Terraform, how do I reference an output from another module?",
+    "My React component re-renders forever when I call setState inside useEffect. Why?",
+    "How do I write an AWS IAM policy that allows only s3:GetObject on one bucket?",
+    "Ansible: how do I run a task only when a variable is defined?",
+    "In PostgreSQL, how do I find the slowest queries?",
+    "How do I set up SSH key login and disable password authentication on Ubuntu?",
+    "Bash: how do I loop over files with spaces in their names safely?",
+    "How do I configure a cron job to run at 2:30 am on weekdays only?",
+    "In nginx, how do I redirect all http traffic to https?",
+    "How do I grow a partition on Linux with LVM?",
+    "In JavaScript, what is the difference between == and ===?",
+    "How do I write a GitHub Actions workflow that runs tests on every pull request?",
+    "Explain the difference between TCP and UDP for a beginner.",
+    "How do I configure ufw to allow only ports 22 and 443?",
+    "In Go, how do I read a JSON file into a struct?",
+    "Redis: how do I set a key that expires in 10 minutes?",
+    "How do I create a Python virtualenv and install requirements.txt?",
+    "Wireshark: how do I show only DNS traffic from one host?"
+  ]
+}

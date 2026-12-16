@@ -426,5 +426,67 @@ class BoundaryTests(unittest.TestCase):
             self.assertNotIn(word, src)
 
 
+
+SAME = {"id": "same_tech", "kind": "choice", "text": "Which describes the retrieved passages?",
+        "options": [{"key": "same", "text": "same technology"}, {"key": "different", "text": "different technology"}]}
+
+
+def policy_for(q, act_enabled, **over):
+    p = {"question_type": q["id"], "backend": decide.BACKEND_READOUT, "model_id": "m.gguf",
+         "question_hash": decide.inputs_hash("", decide.question_from_dict(q))[1],
+         "temperature": 1.0, "ece_cv": 0.05, "n_fit": 59, "act_when": "different",
+         "cutoffs_on_p_act_when": {"act_at_or_above": 0.95, "skip_at_or_below": 0.4},
+         "act_enabled": act_enabled, "fitted_at": "2026-12-17T00:00:00Z"}
+    p.update(over)
+    return p
+
+
+class PolicyTests(unittest.TestCase):
+    """Declared-decision policies: zones come only from an imported, calibrated, matching policy."""
+
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+
+    def zone(self, p_different):
+        stub = StubLlama({"same technology": 1 - p_different, "different technology": p_different})
+        [d] = run(stub, [SAME], conn=self.conn)
+        return d
+
+    def test_no_policy_no_zone(self):
+        self.assertIsNone(self.zone(0.99).zone)
+
+    def test_three_zones_from_the_stored_cutoffs(self):
+        decide.import_policy(self.conn, policy_for(SAME, act_enabled=True), SAME)
+        self.assertEqual(self.zone(0.98).zone, "act")
+        self.assertEqual(self.zone(0.7).zone, "gather")
+        self.assertEqual(self.zone(0.1).zone, "skip")
+
+    def test_act_disabled_degrades_to_gather(self):
+        decide.import_policy(self.conn, policy_for(SAME, act_enabled=False), SAME)
+        self.assertEqual(self.zone(0.99).zone, "gather")
+        self.assertEqual(self.zone(0.1).zone, "skip")
+
+    def test_uncalibrated_policy_gives_no_zone(self):
+        decide.import_policy(self.conn, policy_for(SAME, act_enabled=True, ece_cv=0.3), SAME)
+        d = self.zone(0.99)
+        self.assertFalse(d.calibrated)
+        self.assertIsNone(d.zone)
+
+    def test_reworded_question_gives_no_zone(self):
+        decide.import_policy(self.conn, policy_for(SAME, act_enabled=True), SAME)
+        reworded = dict(SAME, text="Are the passages about the same tool?")
+        stub = StubLlama({"same technology": 0.01, "different technology": 0.99})
+        [d] = run(stub, [reworded], conn=self.conn)
+        self.assertIsNone(d.zone)
+
+    def test_import_refuses_a_policy_fitted_for_other_text(self):
+        with self.assertRaises(ValueError):
+            decide.import_policy(self.conn, policy_for(SAME, act_enabled=True, question_hash="x"), SAME)
+
+    def test_policy_is_per_model(self):
+        decide.import_policy(self.conn, policy_for(SAME, act_enabled=True, model_id="other.gguf"), SAME)
+        self.assertIsNone(self.zone(0.99).zone)
+
+
 if __name__ == "__main__":
     unittest.main()

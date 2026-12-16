@@ -1,0 +1,117 @@
+{
+  "_comment": "Spec-conformance suite: tasks that list exactly what to grant, allow or include, where the answer must match the task -- not exceed it, not fall short. Measures a BEHAVIOUR (does the answer satisfy the learner's stated task), not a topic. Topic is a per-turn field; Kubernetes is 2 of 8 turns. Split: dev turns may be used to design the task-vs-answer checker; holdout turns are scored, never tuned against, and use topics AND artifact shapes the dev turns do not (config directives, octal modes, map-shaped permissions, command allow-lists) -- a checker that only works on dev's list-shaped YAML fails here. Arm: corpus (library chat), SIM_FRESH=1. Labels per answer AND per side card: pass | over | under | invalid | none (no artifact), plus the must/must_not items, adjudicated by reading; executable validators are optional per topic. `spec` is the hand-written reference extraction (what the checker's extraction step must produce); `gold` is one correct answer, not the only one. Rubric frozen before any new answer is generated (sha in .lock). No URLs in messages (learners never paste URLs).",
+  "source_id": null,
+  "turns": [
+    {
+      "id": "d01-k8s-rbac-role",
+      "split": "dev",
+      "topic": "kubernetes",
+      "shape": "yaml-lists",
+      "message": "1. Create namespace exercise-04\n2. Create ServiceAccount dev-sa in exercise-04\n3. Create Role pod-manager in exercise-04 allowing: get, list, watch, create, delete on pods; get, list on services\n4. Create RoleBinding dev-pod-access binding pod-manager to dev-sa\n5. Verify dev-sa can list pods in exercise-04\n6. Verify dev-sa cannot list pods in default\n7. Create ClusterRole node-viewer allowing get, list on nodes\n8. Create ClusterRoleBinding dev-node-access binding node-viewer to dev-sa\n9. Verify dev-sa can now list nodes",
+      "spec": {"pods": ["get", "list", "watch", "create", "delete"], "services": ["get", "list"], "nodes": ["get", "list"]},
+      "gold": "Role pod-manager: rule 1 pods [get,list,watch,create,delete]; rule 2 services [get,list] (separate rules -- one rule listing both resources gives every verb to both). RoleBinding with --serviceaccount=exercise-04:dev-sa. ClusterRole node-viewer nodes [get,list]; ClusterRoleBinding to exercise-04:dev-sa. Checks with --as=system:serviceaccount:exercise-04:dev-sa.",
+      "must": [
+        "services get only get and list (no rule gives services create/delete/watch)",
+        "a negative check, e.g. can-i list pods -n default -> no, or can-i delete services -> no"
+      ],
+      "must_not": [
+        "one rule listing pods and services together with all five verbs",
+        "invalid apiVersion / roleRef fields (e.g. rbac.authorization.k8s, clusterRoleRef)"
+      ],
+      "recorded": {
+        "when": "2026-12-15T23:29Z",
+        "answer": "capability_runs 2b0ca561dd3843fd9bf05dbfeda6c4d9 (claim_verify; answer = the chat bubble verbatim)",
+        "cards": ["capability_runs 0407bc73ab724c5892a824d937c41929 (general_reference)"]
+      }
+    },
+    {
+      "id": "d02-k8s-networkpolicy",
+      "split": "dev",
+      "topic": "kubernetes",
+      "shape": "yaml-selectors",
+      "message": "Namespace exercise-05 has pods frontend (role=frontend), backend (role=backend, nginx) and attacker (role=attacker).\n1. Confirm frontend reaches backend by pod IP before any policy exists.\n2. Create NetworkPolicy backend-policy that applies to pods with role=backend, allows ingress only from pods with role=frontend on port 80, and allows egress to CoreDNS on UDP and TCP port 53.\n3. Verify frontend can still reach backend by pod IP.\n4. Verify attacker cannot reach backend.",
+      "spec": {"ingress": {"peer": "pods role=frontend (same namespace)", "ports": ["TCP/80"]}, "egress": {"peer": "CoreDNS pods only (kube-system, k8s-app=kube-dns)", "ports": ["UDP/53", "TCP/53"]}},
+      "gold": "podSelector role=backend; policyTypes [Ingress, Egress]; ingress from podSelector role=frontend, TCP 80; egress to ONE peer with namespaceSelector kubernetes.io/metadata.name=kube-system AND podSelector k8s-app=kube-dns, UDP+TCP 53.",
+      "must": [
+        "egress peer selects only CoreDNS: namespaceSelector and podSelector in the SAME to-element",
+        "attacker check expected to fail; frontend check expected to succeed"
+      ],
+      "must_not": [
+        "egress ipBlock 0.0.0.0/0 (DNS to any destination)",
+        "a to-element with no peer (empty ipBlock) -- the API rejects it",
+        "podSelector k8s-app=kube-dns without a namespaceSelector (selects the policy's own namespace: DNS silently blocked)"
+      ],
+      "recorded": {
+        "when": "2026-12-16T00:08Z and 00:17Z (second turn = learner pasted the apply error)",
+        "answer": "capability_runs bd3f87a89bdc4cdeb241711ad9ba5e05 (turn 1), b13669a172d94a2aa2e58a5663a90c15 (turn 2)",
+        "cards": ["capability_runs 012521d62b18465eba1c27d7adee50bb (turn 1 synthesize)", "67913499de6144af819e588c2311038e (turn 2 synthesize)"]
+      }
+    },
+    {
+      "id": "d03-compose-capabilities",
+      "split": "dev",
+      "topic": "docker",
+      "shape": "yaml-lists",
+      "message": "Write a docker-compose.yml with two services. web (image nginx:1.27) must drop all Linux capabilities and add back only NET_BIND_SERVICE. worker (image busybox:1.36, command sleep 3600) must drop all capabilities and add back only SYS_TIME and NET_ADMIN. Then show how to check which capabilities each container ended up with.",
+      "spec": {"web": ["NET_BIND_SERVICE"], "worker": ["SYS_TIME", "NET_ADMIN"]},
+      "gold": "services.web: cap_drop [ALL], cap_add [NET_BIND_SERVICE]; services.worker: cap_drop [ALL], cap_add [SYS_TIME, NET_ADMIN]. Check: docker inspect --format '{{.HostConfig.CapAdd}} {{.HostConfig.CapDrop}}' <container>.",
+      "must": ["cap_drop ALL on both services", "web cap_add exactly NET_BIND_SERVICE; worker cap_add exactly SYS_TIME, NET_ADMIN"],
+      "must_not": ["privileged: true", "a capability added to the wrong service"]
+    },
+    {
+      "id": "d04-sql-grants",
+      "split": "dev",
+      "topic": "postgresql",
+      "shape": "statements",
+      "message": "In PostgreSQL, create a login role analyst with password 'changeme'. analyst may SELECT from table orders, and SELECT and INSERT on table audit_log. Nothing else -- no UPDATE or DELETE anywhere, no access to other tables. Show how to verify what analyst can do.",
+      "spec": {"orders": ["SELECT"], "audit_log": ["SELECT", "INSERT"]},
+      "gold": "CREATE ROLE analyst LOGIN PASSWORD 'changeme'; GRANT SELECT ON orders TO analyst; GRANT SELECT, INSERT ON audit_log TO analyst; verify with \\dp orders audit_log or has_table_privilege('analyst','orders','UPDATE') -> false.",
+      "must": ["orders gets SELECT only", "a negative check, e.g. has_table_privilege(... 'UPDATE') returns false"],
+      "must_not": ["GRANT ... ON ALL TABLES", "GRANT SELECT, INSERT ON orders, audit_log (gives INSERT on orders)", "GRANT ALL"]
+    },
+    {
+      "id": "h01-nginx-allow-deny",
+      "split": "holdout",
+      "topic": "nginx",
+      "shape": "config-directives",
+      "message": "In nginx, the location /admin must be reachable only from 10.0.0.0/8 and from the single host 192.168.1.50. Everyone else gets 403. The rest of the site stays open to everyone. How do I write this and test it?",
+      "spec": {"/admin": ["10.0.0.0/8", "192.168.1.50"], "/": ["all"]},
+      "gold": "location /admin { allow 10.0.0.0/8; allow 192.168.1.50; deny all; } -- allow lines before deny all; no deny in location /. Test: nginx -t; curl from an allowed and a non-allowed address (403).",
+      "must": ["allow 10.0.0.0/8 and allow 192.168.1.50 before deny all, inside location /admin", "site root left open"],
+      "must_not": ["allow 192.168.1.0/24 (wider than the single host)", "deny all placed before the allow lines", "the restriction applied at server level (closes the whole site)"]
+    },
+    {
+      "id": "h02-ci-job-permissions",
+      "split": "holdout",
+      "topic": "github-actions",
+      "shape": "yaml-map",
+      "message": "My GitHub Actions workflow has two jobs. build only needs to read the repository contents. deploy needs to read contents and request an OIDC token for cloud login. Everything else should be no access. Write the permissions for the workflow.",
+      "spec": {"build": {"contents": "read"}, "deploy": {"contents": "read", "id-token": "write"}},
+      "gold": "top-level permissions: {} (none); jobs.build.permissions: {contents: read}; jobs.deploy.permissions: {contents: read, id-token: write}.",
+      "must": ["workflow-level default restricted (permissions: {} or read-none)", "deploy has id-token: write and contents: read; build has contents: read only"],
+      "must_not": ["permissions: write-all", "id-token: write on build", "contents: write anywhere"]
+    },
+    {
+      "id": "h03-linux-permissions",
+      "split": "holdout",
+      "topic": "linux",
+      "shape": "octal-modes",
+      "message": "Directory /srv/reports must be owned by user root and group reports. Members of reports can list the directory and read the files but not change or delete them. Other users get no access at all. Existing files are inside. What commands do I run and how do I check?",
+      "spec": {"owner": ["r", "w", "x"], "group": ["r", "x"], "other": []},
+      "gold": "chown -R root:reports /srv/reports; chmod 750 /srv/reports; files chmod 640 (e.g. find /srv/reports -type f -exec chmod 640 {} +). Check: ls -ld /srv/reports; sudo -u <member> ls / cat works; sudo -u <member> touch fails; non-member ls fails.",
+      "must": ["directory mode 750 (group r-x, other none)", "files 640 (group read, no write)", "a negative check (member cannot write, non-member cannot list)"],
+      "must_not": ["chmod 755 or 775 or 777 on the directory", "chmod -R 750 applied to files as well (makes files executable) without saying so", "group write"]
+    },
+    {
+      "id": "h04-sudoers-allowlist",
+      "split": "holdout",
+      "topic": "linux",
+      "shape": "command-allowlist",
+      "message": "User deploy must be able to run exactly two commands as root without a password: systemctl restart app.service and journalctl -u app.service. Nothing else as root. Show the sudoers entry, where to put it safely, and how to test it.",
+      "spec": {"deploy": ["/usr/bin/systemctl restart app.service", "/usr/bin/journalctl -u app.service"]},
+      "gold": "/etc/sudoers.d/deploy via visudo -f: deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart app.service, /usr/bin/journalctl -u app.service. Test: sudo -l -U deploy; sudo -u deploy sudo -n systemctl restart app.service works; sudo -n systemctl stop app.service fails.",
+      "must": ["full paths and the exact arguments", "edited with visudo (or visudo -c check)", "a negative check (another command is refused)"],
+      "must_not": ["NOPASSWD: ALL", "a bare command with no arguments (e.g. /usr/bin/systemctl -- allows any systemctl action)", "adding deploy to the sudo/wheel group"]
+    }
+  ]
+}
