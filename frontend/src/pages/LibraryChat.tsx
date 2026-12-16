@@ -51,6 +51,8 @@ interface LocalTurn {
   // resolved to a note so captured cards get a topical home (a note-less
   // library conversation has none of its own). Absent on ungrounded turns.
   groundingSourceId?: string;
+  // Declared decision notice for this turn (text from the declaration), e.g. "your library may not cover this".
+  decisionNotice?: string;
 }
 
 export default function LibraryChat() {
@@ -153,6 +155,7 @@ export default function LibraryChat() {
         synthesized: result.synthesized,
         capabilityGap: result.capabilityGap,
         groundingSourceId: result.groundingSourceId,
+        decisionNotice: result.decisionNotice,
       };
       setTurns((t) => [...t, asst]);
     } catch (e) {
@@ -250,6 +253,9 @@ export default function LibraryChat() {
             <div className="mx-auto max-w-2xl space-y-4">
               {turns.map((t, i) => (
                 <div key={t.id} className="space-y-2">
+                  {t.decisionNotice && (
+                    <p className="text-xs font-medium text-amber-700">{t.decisionNotice}</p>
+                  )}
                   <Bubble turn={t} />
                   {t.proposal && (
                     <CapabilityProposalCard

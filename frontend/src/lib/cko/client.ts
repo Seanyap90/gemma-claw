@@ -539,6 +539,29 @@ export interface CkoDecision {
   answer?: string;
   probabilities?: Record<string, number>;
   abstained?: boolean | string;
+  /* set only for a calibrated decision with an imported policy (decide.py decision_policies) */
+  zone?: "act" | "gather" | "skip" | null;
+}
+
+/* A declared decision (media-worker/decisions/<id>.json): the question, the state template's NAME, and what each
+   zone means as an action + learner-facing notice. Fetched, never hardcoded; cached per page load. */
+export interface DecisionDeclaration {
+  id: string;
+  question: { id: string; kind: "choice"; text: string; options: Array<{ key: string; text: string }> };
+  state_template: string;
+  zones: Partial<Record<"act" | "gather" | "skip", { action: string; notice?: string }>>;
+}
+const declarationCache = new Map<string, Promise<DecisionDeclaration>>();
+export function ckoDecisionDeclaration(id: string): Promise<DecisionDeclaration> {
+  let p = declarationCache.get(id);
+  if (!p) {
+    p = ckoFetch(`/v1/decisions/${encodeURIComponent(id)}`)
+      .then((r) => r.json())
+      .then((b: { declaration: DecisionDeclaration }) => b.declaration);
+    p.catch(() => declarationCache.delete(id)); // a failed fetch is retried next time
+    declarationCache.set(id, p);
+  }
+  return p;
 }
 export async function ckoDecide(
   state: string,

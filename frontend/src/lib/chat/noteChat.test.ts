@@ -36,7 +36,7 @@ import {
   PASTE_ONLY_ASK,
 } from "./noteChat";
 import type { CkoRetrieveResult } from "../cko/client";
-import { ckoRetrieve, CkoError, ckoRunReasoningCapability, ckoPollCapabilityRun, ckoDecide } from "../cko/client";
+import { ckoRetrieve, CkoError, ckoRunReasoningCapability, ckoPollCapabilityRun, ckoDecide, ckoDecisionDeclaration } from "../cko/client";
 import { getEnginePrefs } from "../prefs";
 
 /* Mock ckoRetrieve so tests don't make real HTTP calls. CkoError is kept real
@@ -51,6 +51,7 @@ vi.mock("../cko/client", async (importOriginal) => {
     ckoRunReasoningCapability: vi.fn().mockRejectedValue(new Error("not in this test")),
     ckoPollCapabilityRun: vi.fn(),
     ckoDecide: vi.fn().mockRejectedValue(new Error("not in this test")),
+    ckoDecisionDeclaration: vi.fn().mockRejectedValue(new Error("not in this test")),
   };
 });
 
@@ -1067,5 +1068,88 @@ describe("card agreement check: labels a differing card, never hides one (ADR-DD
     const r = await askAboutCorpus(client as any, "what is a pod?", "corpus-1");
     expect(mockDecide).not.toHaveBeenCalled();
     expect(r.generalReference).toBeDefined();
+  });
+});
+
+describe("declared decisions: relevance before framing (same_tech)", () => {
+  const realPrefs = getEnginePrefs();
+  const passages = [{ source_id: "src-1", chunk_index: 0, text: "# Day 9 - Services\nClusterIP..." }] as unknown as CkoRetrieveResult[];
+  const mockDecide = vi.mocked(ckoDecide);
+  const mockDecl = vi.mocked(ckoDecisionDeclaration);
+  const decl = {
+    id: "same_tech", state_template: "question_plus_passage_openings",
+    question: { id: "same_tech", kind: "choice" as const, text: "Q?", options: [{ key: "same", text: "s" }, { key: "different", text: "d" }] },
+    zones: { act: { action: "general_knowledge_only", notice: "not covered" }, gather: { action: "notice", notice: "may not cover" }, skip: { action: "none" } },
+  };
+  async function ask(question = "how do I redirect http to https in nginx?") {
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "answer" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await askAboutCorpus(client as any, question, "corpus-1");
+    return { r, sent: client.lastParams };
+  }
+  beforeEach(() => {
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: false, generalReferenceFallbackEnabled: false });
+    mockCkoRetrieve.mockResolvedValue(passages);
+    mockDecl.mockReset(); mockDecl.mockResolvedValue(decl as never);
+    mockDecide.mockReset();
+  });
+  afterEach(() => { mockPrefs.mockReset(); mockPrefs.mockImplementation(() => ({ ...realPrefs })); });
+
+  it("sends the declared question over the named state template", async () => {
+    mockDecide.mockResolvedValue([{ id: "same_tech", zone: "skip" }] as never);
+    await ask();
+    const [state, questions, caller] = mockDecide.mock.calls[0];
+    expect(questions).toEqual([decl.question]);
+    expect(caller).toBe("decision:same_tech");
+    expect(state).toBe("Learner's latest message:\nhow do I redirect http to https in nginx?\n\nRetrieved passages (title and opening):\n[1] # Day 9 - Services ClusterIP...");
+  });
+
+  it("gather -> passages kept, the declared notice attached", async () => {
+    mockDecide.mockResolvedValue([{ id: "same_tech", zone: "gather" }] as never);
+    const { r, sent } = await ask();
+    expect(r.decisionNotice).toBe("may not cover");
+    expect(JSON.stringify(sent)).toContain("ClusterIP");
+  });
+
+  it("act -> passages dropped (zero-coverage path) and the act notice attached", async () => {
+    mockDecide.mockResolvedValue([{ id: "same_tech", zone: "act" }] as never);
+    const { r, sent } = await ask();
+    expect(r.decisionNotice).toBe("not covered");
+    expect(JSON.stringify(sent)).not.toContain("ClusterIP");
+  });
+
+  it("no zone (no policy / uncalibrated), abstained or failure -> exactly today's turn", async () => {
+    for (const reply of [[{ id: "same_tech", zone: null }], [{ id: "same_tech", zone: "act", abstained: true }]]) {
+      mockDecide.mockResolvedValue(reply as never);
+      const { r, sent } = await ask();
+      expect(r.decisionNotice).toBeUndefined();
+      expect(JSON.stringify(sent)).toContain("ClusterIP");
+    }
+    mockDecide.mockRejectedValue(new Error("down"));
+    expect((await ask()).r.decisionNotice).toBeUndefined();
+    mockDecl.mockRejectedValue(new Error("404"));
+    expect((await ask()).r.decisionNotice).toBeUndefined();
+  });
+
+  it("an unknown state template is ignored, and the pref turns the engine off", async () => {
+    mockDecl.mockResolvedValue({ ...decl, state_template: "no_such_template" } as never);
+    mockDecide.mockResolvedValue([{ id: "same_tech", zone: "act" }] as never);
+    expect((await ask()).r.decisionNotice).toBeUndefined();
+    expect(mockDecide).not.toHaveBeenCalled();
+    mockDecl.mockResolvedValue(decl as never);
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: false, generalReferenceFallbackEnabled: false, declaredDecisionsEnabled: false });
+    expect((await ask()).r.decisionNotice).toBeUndefined();
+    expect(mockDecide).not.toHaveBeenCalled();
+  });
+
+  it("a message that names a lesson (anchored retrieval) is not re-judged", async () => {
+    mockDecide.mockResolvedValue([{ id: "same_tech", zone: "act" }] as never);
+    const client = new FakeClient();
+    client.script([{ type: "text_delta", text: "a" }, { type: "done" }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await askAboutCorpus(client as any, "in Day 9, explain ClusterIP", "corpus-1", [], undefined,
+      [{ sourceId: "src-1", title: "Day 9/40 - Kubernetes Services" }]);
+    expect(r.decisionNotice).toBeUndefined();
   });
 });

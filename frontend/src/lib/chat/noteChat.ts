@@ -23,7 +23,7 @@
 
 import type { ChatEvent, ChatGrounding, Decision, GoclawClient } from "./goclawClient";
 import { sha256Hex } from "../generation/sha256";
-import { ckoDecide, ckoDigest, ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
+import { ckoDecide, ckoDecisionDeclaration, ckoDigest, ckoRetrieve, ckoRunReasoningCapability, ckoPollCapabilityRun, CkoError } from "../cko/client";
 import type { CkoDigestChunk, CkoRetrieveResult } from "../cko/client";
 import { getEnginePrefs } from "../prefs";
 import type { AnnotatedAnswer, GeneralReference, SynthesizedAnswer } from "../types";
@@ -129,6 +129,9 @@ export interface NoteChatResult {
   /** Set when the learner's message was collapsed or cut to fit the context (prepareLearnerText);
    *  the prompt carries a visible marker at each cut. Undefined when it was sent as typed. */
   learnerTextTrimmed?: { collapsedLines: number; omittedLines: number };
+  /** A declared decision's learner-facing notice for this turn (e.g. "your library may not cover this"), shown
+   *  above the answer. Text comes from the declaration, never from code. */
+  decisionNotice?: string;
   /** True when retrieval was attempted at least once and EVERY attempt
    *  failed -- I-NC11/§7.4's "stated outage, never the generated summary".
    *  False (not degraded) both when retrieval succeeded and when no
@@ -1123,6 +1126,57 @@ async function gateCardsOnAgreement(result: NoteChatResult, question: string): P
   }
 }
 
+/* ---- declared decisions (media-worker/decisions/<id>.json; eval/decisions/fit_policy.py) ----------------------
+ * The generic engine. A declaration names a state template and maps zones to actions; the decide endpoint returns
+ * a zone only when an imported, calibrated policy matches the model and the exact question text. This code holds
+ * no question text and no threshold -- only the finite vocabulary of state templates and actions below. Any
+ * failure, abstention or missing zone resolves to undefined: the turn proceeds exactly as before. */
+export interface DecisionInputs {
+  question: string;
+  passages: CkoRetrieveResult[];
+}
+
+export const DECISION_STATE_TEMPLATES: Record<string, (i: DecisionInputs) => string> = {
+  // Must match the state the policy was fitted on (eval/replay/relevance_probe.py state()).
+  question_plus_passage_openings: ({ question, passages }) =>
+    `Learner's latest message:\n${question.slice(0, 2000)}\n\nRetrieved passages (title and opening):\n` +
+    passages
+      .slice(0, 12)
+      .map((p, i) => `[${i + 1}] ${(p.text ?? "").slice(0, 300)}`.replace(/\n/g, " "))
+      .join("\n"),
+};
+
+export interface DecisionOutcome {
+  zone: "act" | "gather" | "skip";
+  action: string;
+  notice?: string;
+}
+
+export async function runDeclaredDecision(id: string, inputs: DecisionInputs): Promise<DecisionOutcome | undefined> {
+  if (!getEnginePrefs().declaredDecisionsEnabled) return undefined;
+  try {
+    const decl = await ckoDecisionDeclaration(id);
+    const template = DECISION_STATE_TEMPLATES[decl.state_template];
+    if (!template) return undefined;
+    const [d] = await ckoDecide(template(inputs), [decl.question], `decision:${id}`);
+    if (!d || d.abstained || !d.zone) return undefined;
+    const z = decl.zones[d.zone];
+    return z ? { zone: d.zone, action: z.action, notice: z.notice } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Relevance before framing (decision `same_tech`). "general_knowledge_only" drops the passages so the turn takes
+ *  the existing zero-coverage path; "notice" keeps them and only adds the declared notice. */
+async function relevanceBeforeFraming(q: string, results: CkoRetrieveResult[]) {
+  if (results.length === 0) return { results, notice: undefined as string | undefined };
+  const o = await runDeclaredDecision("same_tech", { question: q, passages: results });
+  if (o?.action === "general_knowledge_only") return { results: [] as CkoRetrieveResult[], notice: o.notice };
+  if (o?.action === "notice") return { results, notice: o.notice };
+  return { results, notice: undefined };
+}
+
 function preFetchDegradeResult(e: unknown): NoteChatResult {
   const detail = e instanceof CkoError ? ` (${e.message})` : "";
   return {
@@ -1252,6 +1306,9 @@ export async function askAboutCorpus(
   } catch (e) {
     return preFetchDegradeResult(e);
   }
+  // A message that names a lesson pinned retrieval itself; the learner chose the material, so it is not re-judged.
+  const relevance = anchor.length ? { results, notice: undefined } : await relevanceBeforeFraming(q, results);
+  results = relevance.results;
 
   const result = await withOverflowRetry(
     () =>
@@ -1273,6 +1330,7 @@ export async function askAboutCorpus(
   );
   if (prepared.collapsedLines || prepared.omittedLines)
     result.learnerTextTrimmed = { collapsedLines: prepared.collapsedLines, omittedLines: prepared.omittedLines };
+  if (relevance.notice) result.decisionNotice = relevance.notice;
   if (!result.degraded && !result.capabilityGap) {
     if (results.length === 0) {
       // No corpus coverage at all -> pure general_reference (ADR-CR9).
@@ -1355,6 +1413,8 @@ export async function askAboutScope(
   } catch (e) {
     return preFetchDegradeResult(e);
   }
+  const relevance = await relevanceBeforeFraming(q, results);
+  results = relevance.results;
 
   const result = await withOverflowRetry(
     () =>
@@ -1376,6 +1436,7 @@ export async function askAboutScope(
   );
   if (prepared.collapsedLines || prepared.omittedLines)
     result.learnerTextTrimmed = { collapsedLines: prepared.collapsedLines, omittedLines: prepared.omittedLines };
+  if (relevance.notice) result.decisionNotice = relevance.notice;
   if (!result.degraded && !result.capabilityGap) {
     if (results.length === 0) {
       // No corpus coverage at all -> pure general_reference (ADR-CR9).

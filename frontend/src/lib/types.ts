@@ -391,6 +391,9 @@ export interface EnginePrefs {
      readout labels a knowledge card that recommends different steps from the main answer. Add-only (ADR-DD7): every
      card is still shown. false = no check, no label. */
   cardAgreementCheckEnabled: boolean;
+  /* Declared decisions (media-worker/decisions/*.json): act on a decide zone when an imported policy gives one.
+     Without an imported policy nothing happens either way. false = never ask (one decide call fewer per turn). */
+  declaredDecisionsEnabled: boolean;
   /* ADR-RS2: a note whose whole source fits the budget is sent whole; off = top-8 only. */
   wholeSourceContextEnabled: boolean;
   /* Day 48 sim (eval/runs/sim-day48-gateway): a whole-source note turn that is only pasted output, with no

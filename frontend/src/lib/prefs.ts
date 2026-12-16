@@ -27,6 +27,7 @@ const defaults: EnginePrefs = {
   chitChatSkipClaimVerifyEnabled: true,
   verifyAgainstLearnerMessageEnabled: true,
   cardAgreementCheckEnabled: true,
+  declaredDecisionsEnabled: true,
   wholeSourceContextEnabled: true,
   pasteOnlyAskEnabled: false,
 };
