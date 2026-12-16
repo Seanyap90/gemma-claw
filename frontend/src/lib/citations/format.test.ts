@@ -24,6 +24,16 @@ describe("findCitations", () => {
     expect(out).toMatch(/<span[^>]*>🎬 Etcd backup · 13:12<\/span>` \[13:12\] \.\.\. volumes: - hostPath` y/);
     expect(findCitations("`quoted text then [source_id: A1 | chunk: 2] then more`")).toEqual([]);
   });
+  it("reads markdown-escaped references (escaped label and brackets), as the model writes them in many answers", () => {
+    const md = String.raw`all pods talk (\[source\_id: EkAzMGldC5M | chunk: 32]). b \[source\_id: eVtnevr3Rao | chunk: 32\] c [source\_id: DswQe7shSa4 | chunk: 15; source\_id: k2iCq7IlMKM | chunk: 2]`;
+    expect(findCitations(md).map((r) => [r.raw, r.sourceId, r.chunks])).toEqual([
+      [String.raw`\[source\_id: EkAzMGldC5M | chunk: 32]`, "EkAzMGldC5M", [32]],
+      [String.raw`\[source\_id: eVtnevr3Rao | chunk: 32\]`, "eVtnevr3Rao", [32]],
+      [String.raw`source\_id: DswQe7shSa4 | chunk: 15`, "DswQe7shSa4", [15]],
+      [String.raw`source\_id: k2iCq7IlMKM | chunk: 2`, "k2iCq7IlMKM", [2]],
+    ]);
+    expect(findCitations(String.raw`escaped prose \[1\] and source\_id alone`)).toEqual([]);
+  });
   it("ignores citations inside fenced code", () => {
     const md = "text [source_id: a1 | chunk: 1]\n```\n[source_id: b2 | chunk: 2]\n```\nend";
     expect(findCitations(md).map((r) => r.sourceId)).toEqual(["a1"]);

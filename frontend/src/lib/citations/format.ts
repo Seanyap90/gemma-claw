@@ -57,14 +57,16 @@ export interface SourceEntry {
      [source_id: X | chunk: 34]   (source_id: X, chunk 34)   [source_id: X | chunks: 34, 36]   [source_id: X]
      (Source: X | chunk: 31)   [source_id: X%7Cchunk: 31]   [source_id: X /chunk: 35]   [X | chunk: 47]   [source_ID: X chunk: 36]
      (quoted, with markdown-escaped underscores)   `source_id: X`   source_id: X
+   The model also writes markdown-escaped forms -- `\[source\_id: X | chunk: 32\]`, escaped bracket and label -- in
+   close to half of stored answers; a rendered page hides the backslashes, so they are read the same way.
    A reference with no `source_id` label is only taken inside brackets and together with a chunk number, so ordinary
    prose such as "Source: the official docs" or "[1]" is never mistaken for one. */
 const SEP = String.raw`(?:\s|%7C|[|,;/_])*`;
 const ID = String.raw`(?:[A-Za-z0-9-]|\\?_(?!${SEP}chunks?\b))+`;
 const CHUNKS = String.raw`chunks?:?\s*(\d+(?:\s*(?:,|&|and|-|–)\s*\d+)*)`;
-const LABELED = String.raw`(source[_ ]id|sources?|src)\s*:\s*["']?(${ID})["']?(?:${SEP}${CHUNKS})?`;
+const LABELED = String.raw`(source\\?[_ ]id|sources?|src)\s*:\s*["']?(${ID})["']?(?:${SEP}${CHUNKS})?`;
 const UNLABELED = String.raw`["']?(${ID})["']?${SEP}${CHUNKS}`;
-const CITE_RE = new RegExp(String.raw`(?:[\[(]\s*(?:${LABELED}|${UNLABELED})\s*[\])]|${LABELED})`, "gi");
+const CITE_RE = new RegExp(String.raw`(?:\\?[\[(]\s*(?:${LABELED}|${UNLABELED})\s*\\?[\])]|${LABELED})`, "gi");
 /* capture groups: enclosed+labeled 1-3, enclosed+unlabeled 4-5, bare+labeled 6-8 */
 
 /* Text inside fenced code blocks is code, not prose: citations there are left alone. */
@@ -80,7 +82,7 @@ export function findCitations(md: string): CiteRef[] {
   const refs: CiteRef[] = [];
   CITE_RE.lastIndex = 0;
   for (let m; (m = CITE_RE.exec(md)); ) {
-    const label = (m[1] ?? m[6] ?? "").toLowerCase();
+    const label = (m[1] ?? m[6] ?? "").toLowerCase().replace(/\\/g, "");
     const idText = m[2] ?? m[4] ?? m[7];
     const chunkText = m[3] ?? m[5] ?? m[8];
     if (!idText) continue;
