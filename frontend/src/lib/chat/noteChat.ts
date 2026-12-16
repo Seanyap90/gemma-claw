@@ -1077,11 +1077,11 @@ async function maybeSynthesize(
   }
 }
 
-/* Cards middle path (cardsOnlyWhenDifferEnabled; eval/runs/relevance-probe/CARDS-REPORT.md). A knowledge card that
- *  repeats the main answer adds nothing, and on how-to/diagnose turns cards were measured to make things worse more
- *  often than better; but when a card recommends something different it was where the rescues were. So: ask one
- *  topic-free decide question; "same" drops the card, "different" keeps it marked `differs` (the UI labels it). Any
- *  failure or abstention keeps the card exactly as before -- this never hides a card it could not judge. */
+/* Card agreement check (cardAgreementCheckEnabled; eval/runs/relevance-probe/CARDS-REPORT.md). One topic-free decide
+ *  question asks whether the knowledge card recommends different steps from the main answer; "different" marks the
+ *  card `differs` and the UI labels it. ADD-ONLY: `answers_agree` is uncalibrated, and ADR-DD7 / I-DD3 let an
+ *  uncalibrated decision only widen a rule -- so it never hides a card. Hiding repeating cards waits for a calibrated
+ *  policy (eval/decisions/fit_policy.py) that puts the turn in an `act` zone. Any failure leaves the card unchanged. */
 export const CARD_AGREEMENT_QUESTION = {
   id: "answers_agree",
   kind: "choice" as const,
@@ -1114,13 +1114,12 @@ export async function cardDiffers(question: string, mainText: string, card: Synt
 }
 
 async function gateCardsOnAgreement(result: NoteChatResult, question: string): Promise<void> {
-  if (!getEnginePrefs().cardsOnlyWhenDifferEnabled || !result.text) return;
+  if (!getEnginePrefs().cardAgreementCheckEnabled || !result.text) return;
   for (const key of ["synthesized", "generalReference"] as const) {
     const card = result[key];
     if (!card) continue;
     const differs = await cardDiffers(question, result.text, card);
-    if (differs === false) result[key] = undefined;
-    else if (differs === true) card.differs = true;
+    if (differs === true) card.differs = true;
   }
 }
 

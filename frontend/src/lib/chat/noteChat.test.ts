@@ -995,7 +995,7 @@ describe("paste-only ask (Day 48 sim t04: a bare paste got a recap of the video)
   });
 });
 
-describe("cards middle path: a card is kept only when it differs from the answer", () => {
+describe("card agreement check: labels a differing card, never hides one (ADR-DD7)", () => {
   const realPrefs = getEnginePrefs();
   const passages = [{ source_id: "src-1", chunk_index: 0, text: "t" }] as unknown as CkoRetrieveResult[];
   const mockRun = vi.mocked(ckoRunReasoningCapability);
@@ -1025,11 +1025,12 @@ describe("cards middle path: a card is kept only when it differs from the answer
     mockPrefs.mockImplementation(() => ({ ...realPrefs }));
   });
 
-  it("same -> the card is dropped", async () => {
+  it("same -> the card is kept, unlabelled (an uncalibrated decision may not hide it)", async () => {
     mockDecide.mockResolvedValue(verdict(0.02) as never);
     const r = await ask();
     expect(mockRun.mock.calls.map((c) => c[0])).toEqual(["synthesize_with_knowledge"]);
-    expect(r.synthesized).toBeUndefined();
+    expect(r.synthesized).toMatchObject({ recommendation: "from synthesize_with_knowledge" });
+    expect(r.synthesized?.differs).toBeUndefined();
     const [state, questions] = mockDecide.mock.calls[0];
     expect(state).toContain("First answer:\nmain answer");
     expect(state).toContain("Second answer:\nfrom synthesize_with_knowledge");
@@ -1051,7 +1052,7 @@ describe("cards middle path: a card is kept only when it differs from the answer
   });
 
   it("pref off -> no check, every card shown", async () => {
-    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: false, cardsOnlyWhenDifferEnabled: false });
+    mockPrefs.mockReturnValue({ ...realPrefs, claimVerifyEnabled: false, cardAgreementCheckEnabled: false });
     const r = await ask();
     expect(mockDecide).not.toHaveBeenCalled();
     expect(r.synthesized).toBeDefined();
